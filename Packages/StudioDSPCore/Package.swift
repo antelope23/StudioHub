@@ -6,9 +6,12 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "StudioDSPCore", targets: ["StudioDSPCore"]),
+        .library(name: "CStudioDSP", targets: ["CStudioDSP"]),
     ],
     targets: [
-        .target(name: "StudioDSPCore"),
-        .testTarget(name: "StudioDSPCoreTests", dependencies: ["StudioDSPCore"]),
-    ]
+        .target(name: "CStudioDSP"),
+        .target(name: "StudioDSPCore", dependencies: ["CStudioDSP"]),
+        .testTarget(name: "StudioDSPCoreTests", dependencies: ["StudioDSPCore", "CStudioDSP"]),
+    ],
+    cxxLanguageStandard: .cxx20
 )
