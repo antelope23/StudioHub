@@ -1,0 +1,115 @@
+import io
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+
+@pytest.fixture
+def separation(tmp_path, monkeypatch):
+    from studio_worker import worker
+    from studio_worker.storage import SSD
+
+    ssd = SSD(tmp_path)
+    (tmp_path / "tmp").mkdir()
+    source = tmp_path / "beat.wav"
+    t = np.arange(4096, dtype=np.float32) / 44100
+    mix = np.column_stack((0.75 * np.cos(2 * np.pi * 123 * t),
+                           0.5 * np.sin(2 * np.pi * 321 * t)))
+    sf.write(source, mix, 44100, subtype="FLOAT")
+    observed = []
+
+    def fake_run(catalog, model, source, directory, stems, quality):
+        data, sr = sf.read(source, dtype="float32", always_2d=True)
+        observed.append((model, source.name, stems, quality, data))
+        scales = {"vocals": 0.25 if model == "viperx-1297" else 0.5, "drums": 0.25,
+                  "bass": 0.25, "guitar": 0.125, "piano": 0.125}
+        result = {}
+        for stem in stems:
+            result[stem] = directory / f"{stem}.wav"
+            sf.write(result[stem], data * scales[stem], sr, subtype="FLOAT")
+        return result
+
+    monkeypatch.setattr(worker, "run_model", fake_run)
+    return worker, ssd, source, mix, observed
+
+
+def test_subtraction_and_waveform_ensemble_use_the_previous_residual(separation):
+    worker, ssd, source, mix, runs = separation
+    request = {"id": "mix-1", "input": str(source), "output_dir": "project/stems",
+               "vocal_models": ["bs-roformer-sw-fp16", "viperx-1297"]}
+    events = []
+    result = worker.run_job(request, ssd, events.append)
+
+    assert [(model, source, stems) for model, source, stems, _, _ in runs] == [
+        ("bs-roformer-sw-fp16", "mix.wav", ("vocals",)),
+        ("viperx-1297", "mix.wav", ("vocals",)),
+        ("bs-roformer-sw-fp16", "vocal_free.wav", ("drums",)),
+        ("bs-roformer-sw-fp16", "drum_free.wav", ("bass", "guitar", "piano")),
+    ]
+    np.testing.assert_allclose(runs[2][4], mix * 0.625, atol=1e-7)
+    np.testing.assert_allclose(runs[3][4], mix * 0.46875, atol=1e-7)
+    stems = result["stems"]
+    np.testing.assert_allclose(sf.read(stems["vocals"])[0], mix * 0.375, atol=1e-7)
+    recombined = sum(sf.read(stems[s])[0] for s in ("vocals", "drums", "bass", "guitar", "piano", "other"))
+    np.testing.assert_allclose(recombined, mix, atol=1e-7)
+    assert sf.info(stems["other"]).subtype == "FLOAT"
+    assert all(Path(path).parent == ssd.root / "project/stems" for path in stems.values())
+    milestones = [event["progress"] for event in events if event["event"] == "progress"]
+    assert milestones == sorted(milestones)
+
+
+@pytest.mark.parametrize(("mode", "tta", "precision", "overlap"), [
+    ("balanced", False, "float16", 4),
+    ("ultra", False, "float32", 8),
+    ("ultra", True, "float32", 8),
+])
+def test_quality_applies_to_every_model(separation, mode, tta, precision, overlap):
+    worker, ssd, source, _, runs = separation
+    result = worker.run_job({"input": str(source), "quality": mode, "tta": tta}, ssd, lambda event: None)
+    assert all((quality.precision, quality.overlap, quality.tta) == (precision, overlap, tta)
+               for _, _, _, quality, _ in runs)
+    assert Path(result["output_dir"]).is_relative_to(ssd.root)
+
+
+def test_rejects_tta_in_balanced_and_output_paths_off_ssd(separation):
+    worker, ssd, source, _, runs = separation
+    with pytest.raises(ValueError, match="Ultra"):
+        worker.run_job({"input": str(source), "tta": True}, ssd, lambda event: None)
+    with pytest.raises(ValueError, match="inside STUDIOHUB_SSD_ROOT"):
+        worker.run_job({"input": str(source), "output_dir": "../escape"}, ssd, lambda event: None)
+    assert not runs
+
+
+def test_failed_model_leaves_no_partially_published_job(separation, monkeypatch):
+    worker, ssd, source, _, _ = separation
+
+    def fail(*args):
+        raise RuntimeError("model failed")
+
+    monkeypatch.setattr(worker, "run_model", fail)
+    with pytest.raises(RuntimeError, match="model failed"):
+        worker.run_job({"input": str(source), "output_dir": "export"}, ssd, lambda event: None)
+    assert not (ssd.root / "export").exists()
+    assert not list((ssd.root / "tmp").iterdir())
+
+
+def test_ndjson_survives_bad_requests_and_reports_completion(separation):
+    worker, ssd, source, _, _ = separation
+    requests = io.StringIO("{broken json\n" + json.dumps({"input": str(source), "id": "demo"}) + "\n")
+    protocol = io.StringIO()
+    worker.serve(requests, protocol, ssd)
+    events = [json.loads(line) for line in protocol.getvalue().splitlines()]
+    assert events[0]["event"] == "error"
+    assert events[-1]["event"] == "result"
+    assert events[-1]["id"] == "demo"
+    assert Path(events[-1]["stems"]["drums"]).is_file()
+
+
+def test_ssd_lock_prevents_overlapping_model_jobs(separation):
+    worker, ssd, source, _, runs = separation
+    with ssd.inference_lock(), pytest.raises(RuntimeError, match="already running"):
+        worker.run_job({"input": str(source)}, ssd, lambda event: None)
+    assert not runs
