@@ -24,8 +24,9 @@ def provisioning(tmp_path):
     diskutil.chmod(0o755)
     uv = commands / "uv"
     uv.write_text(
-        f"#!{sys.executable}\n"
-        """import json, os, sys
+        """#!/bin/sh
+exec "$PYTHON" - "$@" <<'PYTHON_SCRIPT'
+import json, os, sys
 from pathlib import Path
 
 with open(os.environ["UV_COMMANDS"], "a") as log:
@@ -40,6 +41,7 @@ if sys.argv[2] == "venv":
     python.chmod(0o755)
     (venv / "bin/python").symlink_to(python)
     (venv / "pyvenv.cfg").write_text(f"home = {python.parent}\\nrelocatable = true\\n")
+PYTHON_SCRIPT
 """
     )
     uv.chmod(0o755)
@@ -47,6 +49,7 @@ if sys.argv[2] == "venv":
     env = {
         "STUDIOHUB_SSD_ROOT": str(root),
         "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
+        "PYTHON": sys.executable,
         "UV_COMMANDS": str(log),
         "DISK_INFO": str(disk_info),
         "UV_CACHE_DIR": str(tmp_path / "outside-cache"),
