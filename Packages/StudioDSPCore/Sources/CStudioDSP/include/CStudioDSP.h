@@ -1,0 +1,100 @@
+#ifndef CSTUDIODSP_H
+#define CSTUDIODSP_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct StudioDSPRing StudioDSPRing;
+
+typedef struct {
+    size_t frames_read;
+    uint64_t frames_overrun;
+} StudioDSPRingReadResult;
+
+// Allocates interleaved Float32 storage. Capacity must be a power of two, and
+// reader_count must be in 1...63. Each reader index has its own cursor starting
+// at frame zero. Create and destroy on a control thread with no I/O in flight.
+StudioDSPRing *studio_dsp_ring_create(size_t capacity_frames, size_t channel_count,
+                                     size_t reader_count);
+void studio_dsp_ring_destroy(StudioDSPRing *ring);
+
+// Call from the single producer. Oversized writes retain the newest frames.
+// Returns false without publishing if the write would overlap frames reserved
+// by a reader. The caller may drop that block or retry off the audio thread.
+bool studio_dsp_ring_write(StudioDSPRing *ring, const float *input, size_t frame_count);
+
+// Serialize calls for each reader index. Copies up to frame_capacity interleaved
+// frames and reports how many older frames this reader missed since its last read.
+// A write in progress or a contended reader registration returns {0, 0}
+// without moving the cursor.
+StudioDSPRingReadResult studio_dsp_ring_read(StudioDSPRing *ring, size_t reader_index,
+                                           float *output, size_t frame_capacity);
+
+typedef struct StudioDSPMeter StudioDSPMeter;
+
+typedef enum {
+    STUDIO_DSP_METER_MONO,
+    STUDIO_DSP_METER_STEREO,
+    STUDIO_DSP_METER_5_0, // L, R, C, Ls, Rs
+    STUDIO_DSP_METER_5_1, // L, R, C, LFE, Ls, Rs
+} StudioDSPMeterLayout;
+
+typedef struct {
+    double momentary_lufs;
+    double short_term_lufs;
+    double max_momentary_lufs;
+    double max_short_term_lufs;
+} StudioDSPLoudnessLevels;
+
+typedef struct {
+    double lufs;
+    bool history_truncated;
+} StudioDSPIntegratedLoudness;
+
+// Supports 44100, 48000, 88200 and 96000 Hz. Preallocates space for the specified
+// positive number of 400 ms blocks, with one new block every 100 ms. Create,
+// reset and destroy on the control thread with all processing and reads stopped.
+StudioDSPMeter *studio_dsp_meter_create(uint32_t sample_rate, StudioDSPMeterLayout layout,
+                                       size_t integrated_block_capacity);
+void studio_dsp_meter_reset(StudioDSPMeter *meter);
+void studio_dsp_meter_destroy(StudioDSPMeter *meter);
+
+// Process interleaved Float32 PCM without allocating. Nonfinite values are
+// treated as silence. Serialize processing with the window and true-peak reads.
+void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t frame_count);
+// Silence and windows that have not filled yet return -infinity.
+StudioDSPLoudnessLevels studio_dsp_meter_read_loudness(const StudioDSPMeter *meter);
+// Linear in retained block count. Call off the audio thread, including during
+// processing. If history_truncated is true, lufs describes the retained prefix.
+StudioDSPIntegratedLoudness studio_dsp_meter_read_integrated_loudness(const StudioDSPMeter *meter);
+// Maximum in dBTP since reset. Include the filter tail for an end-of-file reading
+// without changing the live meter state. Silence returns -infinity.
+double studio_dsp_meter_read_true_peak(const StudioDSPMeter *meter, bool include_filter_tail);
+
+typedef struct StudioDSPSpectrum StudioDSPSpectrum;
+
+// Prepares a real FFT for a power of two frame count of at least two.
+// Create and destroy on the control thread. Serialize calls for each instance.
+StudioDSPSpectrum *studio_dsp_spectrum_create(size_t frame_count);
+void studio_dsp_spectrum_destroy(StudioDSPSpectrum *spectrum);
+
+// Transforms one mono block of the configured length into frame_count/2 + 1
+// linear peak amplitudes, from DC through Nyquist, using preallocated storage.
+// Apply any desired window before calling. Invalid buffers leave output intact.
+bool studio_dsp_spectrum_analyze(StudioDSPSpectrum *spectrum, const float *input,
+                                 size_t frame_count, float *magnitudes, size_t bin_capacity);
+
+// Normalized zero-lag correlation of interleaved stereo PCM in [-1, 1].
+// Empty blocks, silent channels and nonfinite input yield zero.
+double studio_dsp_stereo_correlation(const float *interleaved, size_t frame_count);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
