@@ -28,7 +28,7 @@ public actor BeatIndexer {
         let ticket: UInt64
     }
 
-    private let library: BeatLibrary
+    let library: BeatLibrary
     private let analyzer: any BeatAnalyzing
     private let onEvent: @Sendable (BeatIndexEvent) -> Void
     private var pending: [URL: Job] = [:]
@@ -121,6 +121,7 @@ public actor BeatIndexer {
     private func index(_ job: Job) async throws -> BeatTrack? {
         let version = try BeatFileVersion(at: job.url)
         if let existing = try await library.track(atPath: job.url.path),
+           !existing.isMissing,
            existing.indexedFileSize == version.size,
            existing.indexedModificationTime == version.modifiedAt,
            existing.analysisMode == job.mode || existing.analysisMode == .ultra {
@@ -158,6 +159,7 @@ extension BeatLibrary {
             track.bpm = tempo?.bpm(useHalfSpeed: track.usesHalfSpeed)
             track.dropSeconds = drop
             track.analysisMode = mode
+            track.fileMissing = nil
             track.indexedFileSize = version.size
             track.indexedModificationTime = version.modifiedAt
             let id = try Self.save(&track, in: db)

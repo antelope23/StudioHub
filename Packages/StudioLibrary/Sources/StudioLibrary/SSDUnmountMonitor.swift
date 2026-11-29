@@ -51,3 +51,24 @@ final class SSDUnmountMonitor {
         queue.sync {}
     }
 }
+
+func whileSSDIsMounted<Result: Sendable>(
+    root: URL, operation: @escaping @Sendable () async throws -> Result
+) async throws -> Result {
+    let (events, signal) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+    let monitor = try SSDUnmountMonitor(root: root) { signal.yield(()) }
+    defer {
+        signal.finish()
+        withExtendedLifetime(monitor) {}
+    }
+    return try await withThrowingTaskGroup(of: Result.self) { group in
+        group.addTask {
+            for await _ in events { throw SSDBeatAnalysisError.volumeUnavailable }
+            throw CancellationError()
+        }
+        group.addTask(operation: operation)
+        defer { group.cancelAll() }
+        guard let result = try await group.next() else { throw CancellationError() }
+        return result
+    }
+}

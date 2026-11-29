@@ -79,6 +79,16 @@ extension BeatLibrary {
                 WHERE analysisMode IS NOT NULL
                 """)
         }
+        migrator.registerMigration("v5_telegram_offsets") { db in
+            try db.create(table: "telegram_offsets") { table in
+                table.primaryKey("botID", .integer)
+                table.column("nextUpdateID", .integer).notNull()
+                table.column("processedAt", .double).notNull()
+            }
+        }
+        migrator.registerMigration("v6_file_availability") { db in
+            try db.alter(table: "tracks") { $0.add(column: "fileMissing", .boolean) }
+        }
         return migrator
     }
 }

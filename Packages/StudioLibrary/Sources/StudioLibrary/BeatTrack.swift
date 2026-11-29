@@ -17,6 +17,7 @@ public struct BeatTrack: Codable, Equatable, Identifiable, Sendable {
     var detectedBPM: Double?
     var halfTimeCandidate: Bool?
     var halfSpeedOverride: Bool?
+    var fileMissing: Bool?
     public internal(set) var dropSeconds: Double?
 
     public var tempo: BeatTempo? {
@@ -27,6 +28,8 @@ public struct BeatTrack: Codable, Equatable, Identifiable, Sendable {
     public var usesHalfSpeed: Bool {
         halfTimeCandidate == true && halfSpeedOverride == true
     }
+
+    public var isMissing: Bool { fileMissing == true }
 
     public init(
         path: String,

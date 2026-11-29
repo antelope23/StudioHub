@@ -48,7 +48,7 @@ public struct BeatLibrary: Sendable {
             try BeatTrack.fetchAll(db, sql: """
                 SELECT tracks.*
                 FROM tracks_fts JOIN tracks ON tracks.id = tracks_fts.rowid
-                WHERE tracks_fts MATCH ?
+                WHERE tracks_fts MATCH ? AND tracks.fileMissing IS NOT 1
                 ORDER BY tracks_fts.rank, tracks.id
                 LIMIT ?
                 """, arguments: [pattern, limit])
@@ -88,6 +88,62 @@ public struct BeatLibrary: Sendable {
             track.bpm = tempo.bpm(useHalfSpeed: enabled)
             try track.update(db)
             return track
+        }
+    }
+
+    func telegramOffset(for botID: Int64) async throws -> Int64 {
+        // Telegram retains updates for 24 hours and can randomize IDs after a week of inactivity.
+        let expiration = Date.now.timeIntervalSinceReferenceDate - 86_400
+        return try await pool.read { db in
+            try Int64.fetchOne(db, sql: """
+                SELECT nextUpdateID FROM telegram_offsets WHERE botID = ? AND processedAt >= ?
+                """, arguments: [botID, expiration]) ?? 0
+        }
+    }
+
+    func saveTelegramOffset(_ offset: Int64, for botID: Int64) async throws {
+        let now = Date.now.timeIntervalSinceReferenceDate
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO telegram_offsets (botID, nextUpdateID, processedAt) VALUES (?, ?, ?)
+                ON CONFLICT(botID) DO UPDATE SET nextUpdateID = excluded.nextUpdateID,
+                    processedAt = excluded.processedAt
+                """, arguments: [botID, offset, now])
+        }
+    }
+
+    func reconcileWatchedFiles(in directory: URL, present: Set<String>) async throws {
+        let prefix = directory.path + "/"
+        try await pool.write { db in
+            let currentDirectory = URL(fileURLWithPath: directory.path, isDirectory: true)
+            guard try currentDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw BeatFolderWatcherError.folderUnavailable(directory)
+            }
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT id, path, fileMissing FROM tracks
+                WHERE analysisMode IS NOT NULL AND substr(path, 1, length(?)) = ?
+                """, arguments: [prefix, prefix])
+            for row in rows {
+                let path: String = row["path"]
+                let wasMissing: Bool = (row["fileMissing"] as Bool?) == true
+                let missing: Bool
+                if present.contains(path) {
+                    missing = false
+                } else {
+                    do {
+                        let info = try FileManager.default.attributesOfItem(atPath: path)
+                        missing = (info[.type] as? FileAttributeType) != .typeRegular
+                    } catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile {
+                        missing = true
+                    } catch {
+                        continue
+                    }
+                }
+                if missing != wasMissing {
+                    let id: Int64 = row["id"]
+                    try db.execute(sql: "UPDATE tracks SET fileMissing = ? WHERE id = ?", arguments: [missing, id])
+                }
+            }
         }
     }
 
