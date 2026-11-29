@@ -1,1 +1,0 @@
-// StudioLibrary module scaffold.
