@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#151411">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="studiohub-websocket-port" content="__STUDIOHUB_SOCKET_PORT__">
+  <title>Camp Teleprompter</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --stage: #151411;
+      --text: #faf4e8;
+      --muted: #c4baaa;
+      --rule: #39352d;
+      --cue: #ffe1a4;
+      --cue-surface: #312819;
+      --live: #a4d8b4;
+      font-family: system-ui, sans-serif;
+      background: var(--stage);
+      color: var(--text);
+      scroll-padding-block-start: 6rem;
+    }
+    ::selection { color: var(--stage); background: var(--cue); }
+    body { margin: 0; min-height: 100vh; min-height: 100dvh; }
+    header {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background: var(--stage);
+      border-block-end: 1px solid var(--rule);
+      padding: calc(0.75rem + env(safe-area-inset-top))
+        max(1rem, env(safe-area-inset-right)) 0.75rem max(1rem, env(safe-area-inset-left));
+    }
+    .header-content {
+      max-width: 52rem;
+      margin-inline: auto;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 1rem;
+    }
+    h1 { margin: 0; font-size: 1rem; font-weight: 650; overflow-wrap: anywhere; }
+    #beat { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.875rem; overflow-wrap: anywhere; }
+    #status { margin: 0; font-size: 0.8125rem; color: var(--cue); white-space: nowrap; }
+    #status[data-live="true"] { color: var(--live); }
+    main {
+      max-width: 52rem;
+      margin-inline: auto;
+      padding: 1.5rem max(1rem, env(safe-area-inset-right))
+        calc(20vh + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+    }
+    #empty { margin: 2rem 0; color: var(--muted); font-size: 1.125rem; }
+    .line {
+      margin: 0;
+      padding: 0.25em 0.4em;
+      border: 1px solid transparent;
+      border-radius: 0.35em;
+      font-size: clamp(1.75rem, 7.5vw, 3.75rem);
+      font-weight: 630;
+      line-height: 1.25;
+      letter-spacing: -0.022em;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .line[aria-current="true"] { border-color: var(--cue); background: var(--cue-surface); color: var(--cue); }
+    @media (orientation: landscape) and (max-height: 32rem) {
+      main { padding-block-start: 0.9rem; }
+      .line { font-size: clamp(1.75rem, 8dvh, 2.5rem); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-content">
+      <div>
+        <h1 id="project">Camp Teleprompter</h1>
+        <p id="beat" hidden></p>
+      </div>
+      <p id="status" role="status">Connecting…</p>
+    </div>
+  </header>
+  <main aria-label="Lyrics">
+    <p id="empty" hidden>Waiting for lyrics</p>
+    <div id="lyrics" dir="auto"></div>
+  </main>
+  <script>
+    const project = document.getElementById("project");
+    const beat = document.getElementById("beat");
+    const connectionStatus = document.getElementById("status");
+    const empty = document.getElementById("empty");
+    const lyrics = document.getElementById("lyrics");
+    const socketPort = document.querySelector('meta[name="studiohub-websocket-port"]').content;
+    const token = location.pathname.slice(1);
+
+    let socket;
+    let retryTimer;
+    let retryDelay = 500;
+    let previousCue = null;
+    let active = !document.hidden;
+
+    function showStatus(text, live) {
+      connectionStatus.textContent = text;
+      connectionStatus.dataset.live = String(live);
+    }
+
+    function render(snapshot) {
+      const title = snapshot.projectTitle || "Camp Teleprompter";
+      const beatTitle = snapshot.beatTitle || "";
+      const changedProject = project.textContent !== title || beat.textContent !== beatTitle;
+      project.textContent = title;
+      beat.textContent = beatTitle;
+      beat.hidden = !beatTitle;
+
+      const lines = snapshot.text ? snapshot.text.split("\n") : [];
+      empty.hidden = lines.length > 0;
+      const cue = snapshot.punchInLine ?? null;
+      for (let index = 0; index < lines.length; index += 1) {
+        let line = lyrics.children[index];
+        if (!line) {
+          line = document.createElement("p");
+          line.className = "line";
+          line.dir = "auto";
+          lyrics.append(line);
+        }
+        const text = lines[index] || "\u00a0";
+        if (line.textContent !== text) line.textContent = text;
+        if (index === cue) line.setAttribute("aria-current", "true");
+        else line.removeAttribute("aria-current");
+      }
+      while (lyrics.children.length > lines.length) lyrics.lastElementChild.remove();
+
+      if (cue !== null && (cue !== previousCue || changedProject)) {
+        lyrics.children[cue]?.scrollIntoView({ block: "center", behavior: "auto" });
+      } else if (changedProject) {
+        window.scrollTo(0, 0);
+      }
+      previousCue = cue;
+    }
+
+    function connect() {
+      if (!active) return;
+      const endpoint = new URL("/", location.href);
+      endpoint.protocol = "ws:";
+      endpoint.port = socketPort;
+      const connection = new WebSocket(endpoint, `studiohub-${token}`);
+      socket = connection;
+      connection.addEventListener("message", event => {
+        if (socket !== connection) return;
+        try {
+          render(JSON.parse(event.data));
+          retryDelay = 500;
+          showStatus("Live", true);
+        } catch {
+          showStatus("Waiting for update…", false);
+        }
+      });
+      connection.addEventListener("close", () => {
+        if (!active || socket !== connection) return;
+        showStatus("Reconnecting…", false);
+        retryTimer = window.setTimeout(connect, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 4000);
+      });
+    }
+
+    function disconnect() {
+      active = false;
+      window.clearTimeout(retryTimer);
+      socket?.close();
+      socket = undefined;
+    }
+
+    function resume() {
+      if (active || document.hidden) return;
+      active = true;
+      showStatus("Reconnecting…", false);
+      connect();
+    }
+
+    window.addEventListener("pagehide", disconnect);
+    window.addEventListener("pageshow", event => { if (event.persisted) resume(); });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) disconnect();
+      else resume();
+    });
+    window.matchMedia("(orientation: landscape)").addEventListener("change", () => {
+      if (previousCue !== null) lyrics.children[previousCue]?.scrollIntoView({ block: "center" });
+    });
+    window.addEventListener("offline", () => {
+      disconnect();
+      showStatus("Offline", false);
+    });
+    window.addEventListener("online", () => {
+      disconnect();
+      resume();
+    });
+    connect();
+  </script>
+</body>
+</html>
