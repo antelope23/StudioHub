@@ -11,9 +11,13 @@ let package = Package(
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
     ],
     targets: [
-        .target(name: "StudioLibrary", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
+        .target(
+            name: "StudioLibrary",
+            dependencies: [.product(name: "GRDB", package: "GRDB.swift")],
+            resources: [.copy("Resources/beat_analysis.py")]),
         .testTarget(
             name: "StudioLibraryTests",
-            dependencies: ["StudioLibrary", .product(name: "GRDB", package: "GRDB.swift")]),
+            dependencies: ["StudioLibrary", .product(name: "GRDB", package: "GRDB.swift")],
+            resources: [.copy("Fixtures/structure_adapter_check.py")]),
     ]
 )

@@ -10,6 +10,10 @@ public struct BeatTrack: Codable, Equatable, Identifiable, Sendable {
     public var musicalKey: String?
     public var bitrateKbps: Int?
     public var isClipped: Bool?
+    public internal(set) var keyStrength: Double?
+    public internal(set) var analysisMode: BeatAnalysisMode?
+    var indexedFileSize: Int64?
+    var indexedModificationTime: Double?
 
     public init(
         path: String,

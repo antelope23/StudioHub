@@ -58,6 +58,14 @@ extension BeatLibrary {
                 table.column("tagText")
             }
         }
+        migrator.registerMigration("v3_indexing") { db in
+            try db.alter(table: "tracks") { table in
+                table.add(column: "keyStrength", .double)
+                table.add(column: "analysisMode", .text)
+                table.add(column: "indexedFileSize", .integer)
+                table.add(column: "indexedModificationTime", .double)
+            }
+        }
         return migrator
     }
 }
