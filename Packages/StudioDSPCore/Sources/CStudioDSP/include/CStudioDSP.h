@@ -33,7 +33,48 @@ bool studio_dsp_ring_write(StudioDSPRing *ring, const float *input, size_t frame
 // A write in progress or a contended reader registration returns {0, 0}
 // without moving the cursor.
 StudioDSPRingReadResult studio_dsp_ring_read(StudioDSPRing *ring, size_t reader_index,
-                                            float *output, size_t frame_capacity);
+                                           float *output, size_t frame_capacity);
+
+typedef struct StudioDSPMeter StudioDSPMeter;
+
+typedef enum {
+    STUDIO_DSP_METER_MONO,
+    STUDIO_DSP_METER_STEREO,
+    STUDIO_DSP_METER_5_0, // L, R, C, Ls, Rs
+    STUDIO_DSP_METER_5_1, // L, R, C, LFE, Ls, Rs
+} StudioDSPMeterLayout;
+
+typedef struct {
+    double momentary_lufs;
+    double short_term_lufs;
+    double max_momentary_lufs;
+    double max_short_term_lufs;
+} StudioDSPLoudnessLevels;
+
+typedef struct {
+    double lufs;
+    bool history_truncated;
+} StudioDSPIntegratedLoudness;
+
+// Supports 44100, 48000, 88200 and 96000 Hz. Preallocates space for the specified
+// positive number of 400 ms blocks, with one new block every 100 ms. Create,
+// reset and destroy on the control thread with all processing and reads stopped.
+StudioDSPMeter *studio_dsp_meter_create(uint32_t sample_rate, StudioDSPMeterLayout layout,
+                                       size_t integrated_block_capacity);
+void studio_dsp_meter_reset(StudioDSPMeter *meter);
+void studio_dsp_meter_destroy(StudioDSPMeter *meter);
+
+// Process interleaved Float32 PCM without allocating. Nonfinite values are
+// treated as silence. Serialize processing with the window and true-peak reads.
+void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t frame_count);
+// Silence and windows that have not filled yet return -infinity.
+StudioDSPLoudnessLevels studio_dsp_meter_read_loudness(const StudioDSPMeter *meter);
+// Linear in retained block count. Call off the audio thread, including during
+// processing. If history_truncated is true, lufs describes the retained prefix.
+StudioDSPIntegratedLoudness studio_dsp_meter_read_integrated_loudness(const StudioDSPMeter *meter);
+// Maximum in dBTP since reset. Include the filter tail for an end-of-file reading
+// without changing the live meter state. Silence returns -infinity.
+double studio_dsp_meter_read_true_peak(const StudioDSPMeter *meter, bool include_filter_tail);
 
 #ifdef __cplusplus
 }
