@@ -1,6 +1,7 @@
 import CoreAudio
 import CStudioCapture
 import Foundation
+import Synchronization
 
 public enum AudioCaptureError: Error, Equatable, Sendable {
     case missingAudioCaptureUsageDescription
@@ -19,12 +20,15 @@ public final class ProcessTapEngine: @unchecked Sendable {
     private let hasUsageDescription: @Sendable () -> Bool
     private let now: @Sendable () -> ContinuousClock.Instant
     private let automaticallyPoll: Bool
+    private let keyProfile: LiveKeyProfile
     private let controlQueue = DispatchQueue(label: "com.studiohub.capture.control")
     private let queueKey = DispatchSpecificKey<UInt8>()
     private var session = Session()
     private var captureRequested = false
     private var captureStatus: ProcessTapStatus = .stopped
     private var health: CaptureHealth?
+    private var consumers: CaptureConsumers?
+    let shadowPlayExportInProgress = Atomic(false)
     private var timer: DispatchSourceTimer?
     private var needsReconnect = false
     private var retryAt: ContinuousClock.Instant?
@@ -36,8 +40,8 @@ public final class ProcessTapEngine: @unchecked Sendable {
     private var outputProcesses: [AudioObjectID] = []
     private var expectsSignal = false
 
-    public convenience init() {
-        self.init(hal: CoreAudioHAL(), automaticallyPoll: true, hasUsageDescription: {
+    public convenience init(keyProfile: LiveKeyProfile = .bgate) {
+        self.init(hal: CoreAudioHAL(), automaticallyPoll: true, keyProfile: keyProfile, hasUsageDescription: {
             guard let description = Bundle.main.object(forInfoDictionaryKey: "NSAudioCaptureUsageDescription") as? String
             else { return false }
             return !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -47,11 +51,13 @@ public final class ProcessTapEngine: @unchecked Sendable {
     init(
         hal: any ProcessTapHAL,
         automaticallyPoll: Bool = false,
+        keyProfile: LiveKeyProfile = .bgate,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         hasUsageDescription: @escaping @Sendable () -> Bool = { true }
     ) {
         self.hal = hal
         self.automaticallyPoll = automaticallyPoll
+        self.keyProfile = keyProfile
         self.now = now
         self.hasUsageDescription = hasUsageDescription
         controlQueue.setSpecific(key: queueKey, value: 1)
@@ -86,6 +92,28 @@ public final class ProcessTapEngine: @unchecked Sendable {
             controlQueue.async {
                 self.poll()
                 continuation.resume(returning: self.captureStatus)
+            }
+        }
+    }
+
+    /// The metering reader processes PCM on its own 60 Hz queue.
+    public func meteringSnapshot() async -> MeteringSnapshot? {
+        await activeConsumers()?.metering.read { $0.snapshot }
+    }
+
+    public func liveMusicSnapshot() async -> LiveMusicSnapshot? {
+        await activeConsumers()?.music?.read { $0.snapshot }
+    }
+
+    func shadowPlaySnapshot() async -> ShadowPlaySnapshot? {
+        await activeConsumers()?.shadowPlay.read { $0.snapshot() }
+    }
+
+    private func activeConsumers() async -> CaptureConsumers? {
+        await withCheckedContinuation { continuation in
+            controlQueue.async {
+                self.poll()
+                continuation.resume(returning: self.consumers)
             }
         }
     }
@@ -157,6 +185,7 @@ public final class ProcessTapEngine: @unchecked Sendable {
     private func closeSession() throws {
         dispatchPrecondition(condition: .onQueue(controlQueue))
         health = nil
+        consumers = nil
         session.source?.detach()
         if let device = session.aggregate, hal.objectExists(device) {
             if let ioProc = session.ioProc {
@@ -281,6 +310,7 @@ public final class ProcessTapEngine: @unchecked Sendable {
             session.source?.detach()
             session = Session()
             health = nil
+            consumers = nil
             watches.removeAll()
             watchesDirty = true
         default:
@@ -300,6 +330,9 @@ public final class ProcessTapEngine: @unchecked Sendable {
         if let updated = health?.update(studio_capture_source_observe(source.storage), at: now(),
                                         expectingSignal: expectsSignal) {
             captureStatus = updated
+        }
+        if consumers == nil, let rate = health?.sampleRate?.effective {
+            consumers = CaptureConsumers(source: source, sampleRate: rate, keyProfile: keyProfile)
         }
     }
 

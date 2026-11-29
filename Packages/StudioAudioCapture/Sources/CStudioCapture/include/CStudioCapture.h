@@ -28,6 +28,16 @@ typedef struct {
 
 StudioCaptureObservation studio_capture_source_observe(const StudioCaptureSource *source);
 
+typedef struct {
+    size_t frames_read;
+    size_t prefix_to_skip;
+    bool discontinuity;
+} StudioCaptureRead;
+
+// Serialize reads for each of the three reader indices.
+StudioCaptureRead studio_capture_source_read(StudioCaptureSource *source, size_t reader,
+                                             float *output, size_t frame_capacity);
+
 // Control queue only. Applies and verifies the complete mask for one direction.
 OSStatus studio_capture_set_stream_usage(AudioObjectID device, AudioDeviceIOProcID io_proc,
                                         AudioObjectPropertyScope scope, const bool *enabled,

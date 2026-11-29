@@ -2,11 +2,22 @@
 #include "CStudioDSP.h"
 
 #include <CoreAudio/HostTime.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <new>
 #include <thread>
+
+namespace {
+constexpr size_t channelCount = 2;
+constexpr size_t readerCount = 3;
+
+struct alignas(64) ReaderPosition {
+    uint64_t nextFrame = 0;
+    uint64_t lossBoundary = 0;
+};
+}  // namespace
 
 struct StudioCaptureSource {
     const uint32_t inputBufferIndex;
@@ -18,6 +29,9 @@ struct StudioCaptureSource {
     std::atomic<double> measuredRate{0};
     std::atomic<bool> hasSignal{false};
     uintptr_t cookie = 0;
+    uint64_t publishedFrames = 0;
+    std::atomic<uint64_t> lossBoundary{0};
+    std::array<ReaderPosition, readerCount> readers{};
 
     void observeTimestamp(const AudioTimeStamp &timestamp) {
         if (!std::isfinite(timestamp.mSampleTime) || timestamp.mHostTime == 0) return;
@@ -39,15 +53,14 @@ struct StudioCaptureSource {
     }
 
     void receive(const AudioBuffer &buffer, const AudioTimeStamp &timestamp) {
-        constexpr size_t channels = 2;
-        constexpr size_t frameBytes = channels * sizeof(float);
-        if (buffer.mData == nullptr || buffer.mNumberChannels != channels ||
+        constexpr size_t frameBytes = channelCount * sizeof(float);
+        if (buffer.mData == nullptr || buffer.mNumberChannels != channelCount ||
             buffer.mDataByteSize == 0 || buffer.mDataByteSize % frameBytes != 0) return;
 
         const auto *samples = static_cast<const float *>(buffer.mData);
         const size_t frames = buffer.mDataByteSize / frameBytes;
         if (!hasSignal.load(std::memory_order_relaxed)) {
-            for (size_t i = 0; i < frames * channels; ++i) {
+            for (size_t i = 0; i < frames * channelCount; ++i) {
                 if (samples[i] == 0 || !std::isfinite(samples[i])) continue;
                 hasSignal.store(true, std::memory_order_release);
                 break;
@@ -56,14 +69,16 @@ struct StudioCaptureSource {
         if ((timestamp.mFlags & kAudioTimeStampSampleHostTimeValid) == kAudioTimeStampSampleHostTimeValid) {
             observeTimestamp(timestamp);
         }
-        studio_dsp_ring_write(pcm, samples, frames);
+        if (studio_dsp_ring_write(pcm, samples, frames)) {
+            publishedFrames += frames;
+        } else {
+            lossBoundary.store(publishedFrames, std::memory_order_release);
+        }
         receivedFrames.fetch_add(frames, std::memory_order_release);
     }
 };
 
 namespace {
-constexpr size_t channelCount = 2;
-constexpr size_t readerCount = 3;
 constexpr size_t ringFrames = 1 << 15;
 constexpr size_t slotBits = 6;
 constexpr size_t slotCount = size_t{1} << slotBits;
@@ -136,6 +151,20 @@ StudioCaptureObservation studio_capture_source_observe(const StudioCaptureSource
     return {source->receivedFrames.load(std::memory_order_acquire),
             source->measuredRate.load(std::memory_order_acquire),
             source->hasSignal.load(std::memory_order_acquire)};
+}
+
+StudioCaptureRead studio_capture_source_read(StudioCaptureSource *source, size_t index,
+                                             float *output, size_t frameCapacity) {
+    if (index >= readerCount) return {};
+    auto &reader = source->readers[index];
+    const auto result = studio_dsp_ring_read(source->pcm, index, output, frameCapacity);
+    const uint64_t start = reader.nextFrame + result.frames_overrun;
+    const uint64_t boundary = source->lossBoundary.load(std::memory_order_acquire);
+    const auto skip = boundary > start ? std::min<uint64_t>(boundary - start, result.frames_read) : 0;
+    const bool discontinuity = result.frames_overrun > 0 || boundary != reader.lossBoundary;
+    reader.nextFrame = start + result.frames_read;
+    reader.lossBoundary = boundary;
+    return {result.frames_read, static_cast<size_t>(skip), discontinuity};
 }
 
 OSStatus studio_capture_io_proc(AudioObjectID, const AudioTimeStamp *now, const AudioBufferList *input,

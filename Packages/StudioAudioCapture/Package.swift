@@ -16,7 +16,11 @@ let package = Package(
             dependencies: [.product(name: "CStudioDSP", package: "StudioDSPCore")],
             linkerSettings: [.linkedFramework("CoreAudio")]
         ),
-        .target(name: "StudioAudioCapture", dependencies: ["CStudioCapture"]),
+        .target(
+            name: "StudioAudioCapture",
+            dependencies: ["CStudioCapture", .product(name: "CStudioDSP", package: "StudioDSPCore")],
+            linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("DiskArbitration")]
+        ),
         .testTarget(name: "StudioAudioCaptureTests", dependencies: ["StudioAudioCapture"]),
     ],
     cxxLanguageStandard: .cxx20
