@@ -7,8 +7,17 @@ let package = Package(
     products: [
         .library(name: "StudioAudioCapture", targets: ["StudioAudioCapture"]),
     ],
+    dependencies: [
+        .package(path: "../StudioDSPCore"),
+    ],
     targets: [
-        .target(name: "StudioAudioCapture"),
+        .target(
+            name: "CStudioCapture",
+            dependencies: [.product(name: "CStudioDSP", package: "StudioDSPCore")],
+            linkerSettings: [.linkedFramework("CoreAudio")]
+        ),
+        .target(name: "StudioAudioCapture", dependencies: ["CStudioCapture"]),
         .testTarget(name: "StudioAudioCaptureTests", dependencies: ["StudioAudioCapture"]),
-    ]
+    ],
+    cxxLanguageStandard: .cxx20
 )
