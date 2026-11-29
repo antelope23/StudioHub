@@ -2,6 +2,7 @@
 #define CSTUDIOCAPTURE_H
 
 #include <CoreAudio/AudioHardware.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -18,6 +19,11 @@ void studio_capture_source_destroy(StudioCaptureSource *source);
 // Register and retire on the control queue. The returned cookie is never dereferenced.
 void * _Nullable studio_capture_source_attach(StudioCaptureSource *source);
 void studio_capture_source_detach(StudioCaptureSource *source);
+
+// Control queue only. Applies and verifies the complete mask for one direction.
+OSStatus studio_capture_set_stream_usage(AudioObjectID device, AudioDeviceIOProcID io_proc,
+                                        AudioObjectPropertyScope scope, const bool *enabled,
+                                        size_t stream_count);
 
 OSStatus studio_capture_io_proc(AudioObjectID device, const AudioTimeStamp *now,
                                const AudioBufferList *input, const AudioTimeStamp *input_time,

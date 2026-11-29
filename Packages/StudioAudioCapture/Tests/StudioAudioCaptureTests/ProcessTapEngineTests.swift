@@ -19,7 +19,8 @@ import Testing
     #expect(tapList?.first?[kAudioSubTapUIDKey] as? String == "test-tap")
     #expect(tapList?.first?[kAudioSubTapDriftCompensationKey] as? Bool == true)
     #expect(configuration.description[kAudioAggregateDeviceIsPrivateKey] as? Bool == true)
-    #expect(hal.events == ["tap", "aggregate", "ioProc", "start", "stop", "destroyIOProc", "destroyAggregate", "destroyTap"])
+    #expect(hal.events == ["tap", "aggregate", "ioProc", "inputUsage", "start", "stop",
+                           "destroyIOProc", "destroyAggregate", "destroyTap"])
 }
 
 @Test func missingHostProcessPreventsTapCreation() async throws {
@@ -72,6 +73,58 @@ import Testing
     #expect(hal.events.suffix(4) == ["stop", "destroyIOProc", "destroyAggregate", "destroyTap"])
 }
 
+@Test func streamUsageDisablesHardwareInputsAndOutputsBeforeStart() async throws {
+    let hal = MockHAL()
+    hal.inputStreamCount = 3
+    hal.outputStreamCount = 2
+    let engine = ProcessTapEngine(hal: hal)
+
+    try await engine.start()
+    try await engine.stop()
+
+    #expect(hal.outputUsage == [false, false])
+    #expect(hal.inputUsage == [false, false, true])
+    #expect(hal.events.prefix(6).suffix(3) == ["outputUsage", "inputUsage", "start"])
+}
+
+@Test func rejectingTheInputMaskUnwindsBeforeStartingAudio() async throws {
+    let hal = MockHAL()
+    hal.inputStreamCount = 2
+    hal.outputStreamCount = 1
+    hal.failedOperation = "inputUsage"
+    let engine = ProcessTapEngine(hal: hal)
+
+    await #expect(throws: MockHAL.Failure.self) { try await engine.start() }
+    #expect(hal.events == ["tap", "aggregate", "ioProc", "outputUsage", "inputUsage",
+                           "destroyIOProc", "destroyAggregate", "destroyTap"])
+}
+
+@Test func identifiesTapAfterHardwareStreamsEvenWithReservedChannelNumbers() throws {
+    let plan = try TapStreamPlan(
+        hardwareInputs: [.init(channels: 2, terminalType: 0x201)],
+        aggregateInputs: [
+            .init(layout: .init(channels: 2, terminalType: 0x201), startingChannel: 1, stereoFloatPCM: true),
+            .init(layout: .init(channels: 2, terminalType: 0), startingChannel: 8, stereoFloatPCM: true),
+        ],
+        outputCount: 1, activeTapCount: 1
+    )
+    #expect(plan.tapIndex == 1)
+    #expect(plan.inputUsage == [false, true])
+}
+
+@Test func unexpectedAggregateLayoutFailsClosed() {
+    #expect(throws: AudioCaptureError.tapStreamUnavailable) {
+        try TapStreamPlan(
+            hardwareInputs: [.init(channels: 2, terminalType: 0x201)],
+            aggregateInputs: [
+                .init(layout: .init(channels: 2, terminalType: 0), startingChannel: 1, stereoFloatPCM: true),
+                .init(layout: .init(channels: 2, terminalType: 0x201), startingChannel: 3, stereoFloatPCM: true),
+            ],
+            outputCount: 1, activeTapCount: 1
+        )
+    }
+}
+
 final class MockHAL: ProcessTapHAL, @unchecked Sendable {
     struct Failure: Error {}
 
@@ -79,6 +132,10 @@ final class MockHAL: ProcessTapHAL, @unchecked Sendable {
     var subdevices: [AudioObjectID: [AudioObjectID]] = [:]
     var process: AudioObjectID = 77
     var failedOperation: String?
+    var inputStreamCount = 1
+    var outputStreamCount = 0
+    private(set) var outputUsage: [Bool] = []
+    private(set) var inputUsage: [Bool] = []
     private(set) var configuration: CaptureAggregateConfiguration?
     private(set) var translatedPID: pid_t?
     private(set) var excludedProcess: AudioObjectID?
@@ -116,11 +173,32 @@ final class MockHAL: ProcessTapHAL, @unchecked Sendable {
         return 22
     }
 
-    func tapInputIndex(device: AudioObjectID, tapFormat: AudioStreamBasicDescription) throws -> Int { 0 }
+    func tapStreamPlan(device: AudioObjectID) throws -> TapStreamPlan {
+        let hardware = Array(repeating: TapStreamPlan.Layout(channels: 1, terminalType: 0x201),
+                             count: inputStreamCount - 1)
+        let inputs = hardware.enumerated().map {
+            TapStreamPlan.Input(layout: $0.element, startingChannel: UInt32($0.offset + 1), stereoFloatPCM: false)
+        } + [.init(layout: .init(channels: 2, terminalType: 0), startingChannel: UInt32(inputStreamCount),
+                   stereoFloatPCM: true)]
+        return try TapStreamPlan(hardwareInputs: hardware, aggregateInputs: inputs,
+                                 outputCount: outputStreamCount, activeTapCount: 1)
+    }
 
     func createIOProc(device: AudioObjectID, context: UnsafeMutableRawPointer) throws -> AudioDeviceIOProcID {
         try record("ioProc")
         return mockIOProc
+    }
+
+    func setStreamUsage(
+        device: AudioObjectID, ioProc: AudioDeviceIOProcID, scope: AudioObjectPropertyScope, enabled: [Bool]
+    ) throws {
+        if scope == kAudioObjectPropertyScopeOutput {
+            outputUsage = enabled
+            try record("outputUsage")
+        } else {
+            inputUsage = enabled
+            try record("inputUsage")
+        }
     }
 
     func start(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws { try record("start") }

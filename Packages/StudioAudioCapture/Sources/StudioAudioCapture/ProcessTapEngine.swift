@@ -88,11 +88,17 @@ public final class ProcessTapEngine: @unchecked Sendable {
         let aggregate = try hal.createAggregate(configuration)
         session.aggregate = aggregate
 
-        let bufferIndex = try hal.tapInputIndex(device: aggregate, tapFormat: format)
-        let source = try CaptureSource(bufferIndex: bufferIndex)
+        let streams = try hal.tapStreamPlan(device: aggregate)
+        let source = try CaptureSource(bufferIndex: streams.tapIndex)
         session.source = source
         let ioProc = try hal.createIOProc(device: aggregate, context: source.attach())
         session.ioProc = ioProc
+        if !streams.outputUsage.isEmpty {
+            try hal.setStreamUsage(device: aggregate, ioProc: ioProc, scope: kAudioObjectPropertyScopeOutput,
+                                   enabled: streams.outputUsage)
+        }
+        try hal.setStreamUsage(device: aggregate, ioProc: ioProc, scope: kAudioObjectPropertyScopeInput,
+                               enabled: streams.inputUsage)
         try hal.start(device: aggregate, ioProc: ioProc)
         session.started = true
         capturing = true

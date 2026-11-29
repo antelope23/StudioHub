@@ -11,8 +11,10 @@ protocol ProcessTapHAL: Sendable {
     func tapUID(_ tap: AudioObjectID) throws -> String
     func tapFormat(_ tap: AudioObjectID) throws -> AudioStreamBasicDescription
     func createAggregate(_ configuration: CaptureAggregateConfiguration) throws -> AudioObjectID
-    func tapInputIndex(device: AudioObjectID, tapFormat: AudioStreamBasicDescription) throws -> Int
+    func tapStreamPlan(device: AudioObjectID) throws -> TapStreamPlan
     func createIOProc(device: AudioObjectID, context: UnsafeMutableRawPointer) throws -> AudioDeviceIOProcID
+    func setStreamUsage(device: AudioObjectID, ioProc: AudioDeviceIOProcID, scope: AudioObjectPropertyScope,
+                        enabled: [Bool]) throws
     func start(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws
     func stop(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws
     func destroyIOProc(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws
@@ -97,18 +99,20 @@ struct CoreAudioHAL: ProcessTapHAL {
         return device
     }
 
-    func tapInputIndex(device: AudioObjectID, tapFormat: AudioStreamBasicDescription) throws -> Int {
-        let inputs = try objectIDs(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
-        let outputs = try objectIDs(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
-        guard inputs.count == 1, outputs.isEmpty else { throw AudioCaptureError.tapStreamUnavailable }
-        return 0
-    }
-
     func createIOProc(device: AudioObjectID, context: UnsafeMutableRawPointer) throws -> AudioDeviceIOProcID {
         var ioProc: AudioDeviceIOProcID?
         try check(AudioDeviceCreateIOProcID(device, studio_capture_io_proc, context, &ioProc))
         guard let ioProc else { throw AudioCaptureError.coreAudio(kAudioHardwareIllegalOperationError) }
         return ioProc
+    }
+
+    func setStreamUsage(
+        device: AudioObjectID, ioProc: AudioDeviceIOProcID, scope: AudioObjectPropertyScope, enabled: [Bool]
+    ) throws {
+        try enabled.withUnsafeBufferPointer { flags in
+            guard let base = flags.baseAddress, !flags.isEmpty else { return }
+            try check(studio_capture_set_stream_usage(device, ioProc, scope, base, flags.count))
+        }
     }
 
     func start(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws {
