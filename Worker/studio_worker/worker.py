@@ -126,6 +126,8 @@ def run_job(request, ssd, emit):
     restore = _boolean(request, "restore")
     delimit = _boolean(request, "delimit")
     invert_clean = _boolean(request, "invert_clean", default=True)
+    drum_to_midi = _boolean(request, "drum_to_midi")
+    drumsep = _boolean(request, "drumsep") or drum_to_midi
     try:
         source_info = probe_source(source)
     except (RuntimeError, ValueError) as exc:
@@ -152,6 +154,9 @@ def run_job(request, ssd, emit):
     if not isinstance(requested_output, str) or not requested_output:
         raise ValueError("output_dir must be an SSD directory path.")
     destination = ssd.path(requested_output)
+    drum_stems = {}
+    midi = None
+    bpm = None
 
     with ssd.inference_lock():
         if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
@@ -180,6 +185,21 @@ def run_job(request, ssd, emit):
                 [(drum_free, 1.0), *((stems[stem], -1.0) for stem in remaining)], output / "other.wav",
             )
             stems.update(vocal_free=vocal_free, drum_free=drum_free)
+            if drumsep:
+                emit({"event": "progress", "stage": "drumsep", "progress": 0.82})
+                drum_dir = output / "drumsep"
+                drum_dir.mkdir()
+                drum_stems = run_model(catalog, "drumsep", stems["drums"], drum_dir, None, quality)
+                if drum_to_midi:
+                    from .drum_to_midi import detect_tempo, write_drum_midi
+
+                    emit({"event": "progress", "stage": "drum_to_midi", "progress": 0.92})
+                    bpm = request.get("bpm")
+                    if bpm is None:
+                        bpm, beat_offset = detect_tempo(mix, stems, ssd, run_child)
+                    else:
+                        beat_offset = request.get("beat_offset", 0.0)
+                    midi = write_drum_midi(drum_stems, bpm, drum_dir, beat_offset=beat_offset)
             destination.parent.mkdir(parents=True, exist_ok=True)
             output.rename(ssd.path(destination))
     return {
@@ -187,6 +207,9 @@ def run_job(request, ssd, emit):
         "source": source_info.as_dict() if source_info is not None else None,
         "restored_mix": str(destination / "restored_mix.wav") if restore else None,
         "stems": {stem: str(destination / file.name) for stem, file in stems.items()},
+        "drum_stems": {stem: str(destination / "drumsep" / path.name) for stem, path in drum_stems.items()},
+        "drums_midi": str(destination / "drumsep" / midi.name) if midi else None,
+        "bpm": bpm,
     }
 
 

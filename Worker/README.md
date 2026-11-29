@@ -50,6 +50,20 @@ instrumental. Use `"invert_clean":false` to keep the Apollo/Delimit result
 directly. The worker exposes the restored float WAV as `restored_mix` and
 warns when a lossless source is given with restoration enabled.
 
+## Drum-to-MIDI
+
+Set `"drum_to_midi":true` to split the drums and write `drumsep/drums.mid`
+next to the component WAVs. Use `"drumsep":true` for component WAVs alone.
+The worker uses the single `allin1-mlx` Harmonix fold 0 to detect BPM and the
+beat grid from the separated stems in both quality modes. It verifies the
+weights in the SSD cache before analysis. For long recordings, it analyzes
+a 90-second excerpt and accounts for its offset. You can also pass a
+measured `bpm` and an optional `beat_offset` in seconds.
+
+MIDI exports use GM channel 10, a 1/64-note grid and peak RMS for velocity
+within each stem. When DrumSep supplies combined toms or cymbals, pitch
+and spectral flatness estimate the individual GM notes.
+
 ```sh
 TMPDIR="$STUDIOHUB_SSD_ROOT/tmp" PYTHONDONTWRITEBYTECODE=1 \
   "$STUDIOHUB_SSD_ROOT/.venv/bin/pytest" Worker/tests -v
