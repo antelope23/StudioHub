@@ -9,7 +9,7 @@ let package = Package(
         .library(name: "CStudioDSP", targets: ["CStudioDSP"]),
     ],
     targets: [
-        .target(name: "CStudioDSP"),
+        .target(name: "CStudioDSP", linkerSettings: [.linkedFramework("Accelerate")]),
         .target(name: "StudioDSPCore", dependencies: ["CStudioDSP"]),
         .testTarget(name: "StudioDSPCoreTests", dependencies: ["StudioDSPCore", "CStudioDSP"]),
     ],

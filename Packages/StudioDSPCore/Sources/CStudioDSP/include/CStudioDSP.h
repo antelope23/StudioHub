@@ -76,6 +76,23 @@ StudioDSPIntegratedLoudness studio_dsp_meter_read_integrated_loudness(const Stud
 // without changing the live meter state. Silence returns -infinity.
 double studio_dsp_meter_read_true_peak(const StudioDSPMeter *meter, bool include_filter_tail);
 
+typedef struct StudioDSPSpectrum StudioDSPSpectrum;
+
+// Prepares a real FFT for a power of two frame count of at least two.
+// Create and destroy on the control thread. Serialize calls for each instance.
+StudioDSPSpectrum *studio_dsp_spectrum_create(size_t frame_count);
+void studio_dsp_spectrum_destroy(StudioDSPSpectrum *spectrum);
+
+// Transforms one mono block of the configured length into frame_count/2 + 1
+// linear peak amplitudes, from DC through Nyquist, using preallocated storage.
+// Apply any desired window before calling. Invalid buffers leave output intact.
+bool studio_dsp_spectrum_analyze(StudioDSPSpectrum *spectrum, const float *input,
+                                 size_t frame_count, float *magnitudes, size_t bin_capacity);
+
+// Normalized zero-lag correlation of interleaved stereo PCM in [-1, 1].
+// Empty blocks, silent channels and nonfinite input yield zero.
+double studio_dsp_stereo_correlation(const float *interleaved, size_t frame_count);
+
 #ifdef __cplusplus
 }
 #endif

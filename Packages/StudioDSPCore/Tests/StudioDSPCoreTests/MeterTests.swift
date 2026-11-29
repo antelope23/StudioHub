@@ -7,12 +7,15 @@ func feedMeterTone(
     frames: Int,
     sampleRate: UInt32 = 48_000,
     frequency: Double = 1_000,
-    amplitudes: [Double]
+    amplitudes: [Double],
+    phase: Double = 0,
+    fadeFrames: Int = 0
 ) {
     let phaseStep = 2 * Double.pi * frequency / Double(sampleRate)
     var interleaved = [Float](repeating: 0, count: frames * amplitudes.count)
     for frame in 0..<frames {
-        let sample = sin(Double(frame) * phaseStep)
+        let fade = fadeFrames > 0 ? Double(min(frame, frames - 1 - frame, fadeFrames)) / Double(fadeFrames) : 1
+        let sample = fade * sin(Double(frame) * phaseStep + phase)
         for (channel, amplitude) in amplitudes.enumerated() {
             interleaved[frame * amplitudes.count + channel] = Float(sample * amplitude)
         }
