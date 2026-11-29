@@ -89,6 +89,12 @@ extension BeatLibrary {
         migrator.registerMigration("v6_file_availability") { db in
             try db.alter(table: "tracks") { $0.add(column: "fileMissing", .boolean) }
         }
+        migrator.registerMigration("v7_catalog_root") { db in
+            try db.create(table: "catalog_root") { table in
+                table.primaryKey("id", .integer)
+                table.column("path", .text).notNull()
+            }
+        }
         return migrator
     }
 }

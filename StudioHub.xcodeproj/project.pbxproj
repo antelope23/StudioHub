@@ -15,6 +15,16 @@
 		A50000000000000000000006 /* StudioLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000003 /* StudioLibrary */; };
 		A50000000000000000000007 /* StudioMLBridge in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000004 /* StudioMLBridge */; };
 		A50000000000000000000008 /* StudioCampTools in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000005 /* StudioCampTools */; };
+		A50000000000000000000009 /* StudioHubModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* StudioHubModel.swift */; };
+		A5000000000000000000000A /* StudioSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000A /* StudioSettings.swift */; };
+		A5000000000000000000000B /* LiveCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000B /* LiveCapture.swift */; };
+		A5000000000000000000000C /* BeatCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000C /* BeatCatalog.swift */; };
+		A5000000000000000000000D /* BeatFinderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* BeatFinderView.swift */; };
+		A5000000000000000000000E /* StemStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* StemStudio.swift */; };
+		A5000000000000000000000F /* CampTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* CampTools.swift */; };
+		A50000000000000000000010 /* studio_worker in Copy Worker */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* studio_worker */; };
+		A50000000000000000000011 /* presets in Copy Worker */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* presets */; };
+		A50000000000000000000012 /* ssd_env.sh in Copy Worker Launcher */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* ssd_env.sh */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -28,6 +38,29 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+		A40000000000000000000008 /* Copy Worker */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Worker;
+			dstSubfolderSpec = 7;
+			files = (
+				A50000000000000000000010 /* studio_worker in Copy Worker */,
+				A50000000000000000000011 /* presets in Copy Worker */,
+			);
+			name = "Copy Worker";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A40000000000000000000009 /* Copy Worker Launcher */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Scripts;
+			dstSubfolderSpec = 7;
+			files = (
+				A50000000000000000000012 /* ssd_env.sh in Copy Worker Launcher */,
+			);
+			name = "Copy Worker Launcher";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A40000000000000000000004 /* Embed App Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -50,6 +83,16 @@
 		A20000000000000000000006 /* StudioHubMeterAU.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = StudioHubMeterAU.entitlements; sourceTree = "<group>"; };
 		A20000000000000000000007 /* StudioHub.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = StudioHub.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000008 /* StudioHubMeterAU.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = StudioHubMeterAU.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000009 /* StudioHubModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubModel.swift; sourceTree = "<group>"; };
+		A2000000000000000000000A /* StudioSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioSettings.swift; sourceTree = "<group>"; };
+		A2000000000000000000000B /* LiveCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveCapture.swift; sourceTree = "<group>"; };
+		A2000000000000000000000C /* BeatCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatCatalog.swift; sourceTree = "<group>"; };
+		A2000000000000000000000D /* BeatFinderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatFinderView.swift; sourceTree = "<group>"; };
+		A2000000000000000000000E /* StemStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StemStudio.swift; sourceTree = "<group>"; };
+		A2000000000000000000000F /* CampTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CampTools.swift; sourceTree = "<group>"; };
+		A20000000000000000000010 /* studio_worker */ = {isa = PBXFileReference; lastKnownFileType = folder; name = studio_worker; path = Worker/studio_worker; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000011 /* presets */ = {isa = PBXFileReference; lastKnownFileType = folder; name = presets; path = Worker/presets; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000012 /* ssd_env.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; name = ssd_env.sh; path = Scripts/ssd_env.sh; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -80,6 +123,7 @@
 			children = (
 				A10000000000000000000004 /* StudioHub */,
 				A10000000000000000000005 /* StudioHubMeterAU */,
+				A10000000000000000000006 /* Worker Runtime */,
 				A10000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -97,6 +141,13 @@
 			isa = PBXGroup;
 			children = (
 				A20000000000000000000001 /* StudioHubApp.swift */,
+				A20000000000000000000009 /* StudioHubModel.swift */,
+				A2000000000000000000000A /* StudioSettings.swift */,
+				A2000000000000000000000B /* LiveCapture.swift */,
+				A2000000000000000000000C /* BeatCatalog.swift */,
+				A2000000000000000000000D /* BeatFinderView.swift */,
+				A2000000000000000000000E /* StemStudio.swift */,
+				A2000000000000000000000F /* CampTools.swift */,
 				A20000000000000000000002 /* Info.plist */,
 				A20000000000000000000003 /* StudioHub.entitlements */,
 			);
@@ -115,6 +166,16 @@
 			path = Extensions/StudioHubMeterAU;
 			sourceTree = "<group>";
 		};
+		A10000000000000000000006 /* Worker Runtime */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000010 /* studio_worker */,
+				A20000000000000000000011 /* presets */,
+				A20000000000000000000012 /* ssd_env.sh */,
+			);
+			name = "Worker Runtime";
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -125,6 +186,8 @@
 				A40000000000000000000001 /* Sources */,
 				A40000000000000000000002 /* Frameworks */,
 				A40000000000000000000003 /* Resources */,
+				A40000000000000000000008 /* Copy Worker */,
+				A40000000000000000000009 /* Copy Worker Launcher */,
 				A40000000000000000000004 /* Embed App Extensions */,
 			);
 			buildRules = (
@@ -226,6 +289,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				A50000000000000000000001 /* StudioHubApp.swift in Sources */,
+				A50000000000000000000009 /* StudioHubModel.swift in Sources */,
+				A5000000000000000000000A /* StudioSettings.swift in Sources */,
+				A5000000000000000000000B /* LiveCapture.swift in Sources */,
+				A5000000000000000000000C /* BeatCatalog.swift in Sources */,
+				A5000000000000000000000D /* BeatFinderView.swift in Sources */,
+				A5000000000000000000000E /* StemStudio.swift in Sources */,
+				A5000000000000000000000F /* CampTools.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

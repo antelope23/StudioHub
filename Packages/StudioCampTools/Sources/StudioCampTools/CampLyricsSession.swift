@@ -58,6 +58,27 @@ public enum CampLyricsSharingState {
         server.publish(snapshot)
     }
 
+    /// Keep the draft in memory while its project volume is disconnected.
+    public func suspendProjectStorage() {
+        autosave?.cancel()
+        autosave = nil
+        autosaveID = nil
+        stopSharing()
+    }
+
+    /// Rebind the same project after remounting, retaining any unsaved text.
+    public func resumeProjectStorage(at folder: URL) throws {
+        let restored = CampLyricsProject(folder: folder, title: project.title,
+                                         beatID: project.beatID, beatTitle: project.beatTitle)
+        guard try restored.folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw CampLyricsError.projectFolderUnavailable
+        }
+        if !needsSave { draft = try CampLyricsDraft.load(for: restored) }
+        project = restored
+        try save()
+        server.publish(snapshot)
+    }
+
     public func setText(_ text: String) {
         let edited = CampLyricsDraft(text: text, punchInLine: punchInLine)
         guard edited != draft else { return }

@@ -1,0 +1,320 @@
+import AppKit
+import Observation
+import StudioAudioCapture
+import StudioLibrary
+import StudioMLBridge
+import Synchronization
+
+struct StudioNotice {
+    let text: String
+    var isError = false
+}
+
+@MainActor @Observable
+final class StudioHubModel: NSObject, NSWindowDelegate {
+    let capture = LiveCapture()
+    let beats = BeatCatalog()
+    let stem = StemStudio()
+    let camp = CampTools()
+
+    var tab: StudioTab = .beats
+    private(set) var preferences = StudioPreferences.load()
+    private(set) var ssdStatus: SSDStatus = .offline
+    private(set) var recordingActive = false
+    private(set) var settingsNotice: StudioNotice?
+    private(set) var isHUDVisible = false
+
+    @ObservationIgnored private let tokenStore = TelegramBotTokenStore()
+    @ObservationIgnored private let recordingRoute = RecordingRoute()
+    @ObservationIgnored private var monitor: DAWRecordingMonitor?
+    @ObservationIgnored private var recordingTask: Task<Void, Never>?
+    @ObservationIgnored private var bridge: StudioMLBridge?
+    @ObservationIgnored private var ssdTask: Task<Void, Never>?
+    @ObservationIgnored private var hudPanel: NSPanel?
+
+    var ssdRoot: URL? {
+        if case .online(let root) = ssdStatus { return root }
+        return nil
+    }
+
+    var ssdTitle: String {
+        switch ssdStatus {
+        case .offline: "SSD Offline"
+        case .unmounted: "SSD Offline · Unmounted"
+        case .online: "SSD Online"
+        }
+    }
+
+    func start() {
+        guard monitor == nil else { return }
+        let route = recordingRoute
+        let monitor = DAWRecordingMonitor(setMLJobsPaused: route.recordingChanged)
+        self.monitor = monitor
+        camp.configure(chatID: preferences.campChatID)
+        camp.setProjectFolder(resolve(preferences.lyrics))
+        configureBounce()
+        capture.start()
+        recordingTask = Task { [weak self] in
+            await monitor.start()
+            guard let self, !Task.isCancelled else { return }
+            recordingActive = route.isRecording
+            configureSSD()
+            for await active in route.changes {
+                recordingActive = active
+                await beats.setRecordingActive(active)
+            }
+        }
+    }
+
+    func prepareToQuit() async {
+        camp.prepareToQuit()
+        stem.cancel()
+        ssdTask?.cancel()
+        recordingTask?.cancel()
+        recordingRoute.install(nil)
+        beats.connect(root: nil, folder: nil, downloads: nil, recording: false)
+        await beats.waitForConnection()
+        await stem.waitForRender()
+        await monitor?.stop()
+        await capture.stop()
+    }
+
+    func chooseSSD() {
+        chooseFolder(title: "Choose the StudioHub SSD root", startingAt: ssdRoot) { [weak self] folder in
+            guard let self, !stem.isBusy else { return }
+            do {
+                let location = try SSDBookmark(root: folder)
+                if preferences.ssd?.identity != location.identity { preferences.beatsRelativePath = "Beats" }
+                preferences.ssd = location
+                preferences.save()
+                settingsNotice = nil
+                configureSSD()
+            } catch {
+                settingsNotice = StudioNotice(text: error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    func chooseBeats() {
+        guard let root = ssdRoot else { return }
+        chooseFolder(title: "Choose the Beats folder on the SSD", startingAt: beatsFolder) { [weak self] folder in
+            guard let self, ssdRoot == root, !stem.isBusy else { return }
+            guard let relative = StudioFolder.relativePath(of: folder, in: root), !relative.isEmpty,
+                  (try? SSDBookmark(root: folder).volumeUUID) == preferences.ssd?.volumeUUID else {
+                settingsNotice = StudioNotice(text: "Choose a folder inside the StudioHub SSD root.", isError: true)
+                return
+            }
+            preferences.beatsRelativePath = relative
+            preferences.save()
+            settingsNotice = nil
+            configureBeats()
+        }
+    }
+
+    var beatsFolder: URL? {
+        ssdRoot?.appending(path: preferences.beatsRelativePath, directoryHint: .isDirectory)
+    }
+
+    func chooseDownloads() {
+        chooseFolder(title: "Choose Telegram Downloads", startingAt: resolve(preferences.downloads)) { [weak self] folder in
+            guard let self, !stem.isBusy else { return }
+            preferences.downloads = remember(folder)
+            preferences.save()
+            settingsNotice = nil
+            configureBeats()
+        }
+    }
+
+    func chooseBounces() {
+        chooseFolder(title: "Choose the Logic Bounces folder", startingAt: resolve(preferences.bounces)) { [weak self] folder in
+            guard let self else { return }
+            preferences.bounces = remember(folder)
+            preferences.save()
+            configureBounce()
+        }
+    }
+
+    func setBeatAnalysisMode(_ mode: BeatAnalysisMode) {
+        guard !stem.isBusy, mode != preferences.beatAnalysisMode else { return }
+        preferences.beatAnalysisMode = mode
+        preferences.save()
+        configureBeats()
+    }
+
+    func chooseLyricsProject() {
+        chooseFolder(title: "Choose the Lyrics project folder", startingAt: camp.lyrics?.project.folder) { [weak self] folder in
+            guard let self, camp.setProjectFolder(folder) else { return }
+            preferences.lyrics = remember(folder)
+            preferences.save()
+        }
+    }
+
+    func saveTelegram(channel: String, campChat: String, token: String) -> Bool {
+        let channel = channel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let campChat = campChat.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard channel.isEmpty || (Int64(channel).map { $0 < 0 } == true) else {
+            settingsNotice = StudioNotice(text: "Enter the beats channel’s negative numeric chat ID.", isError: true)
+            return false
+        }
+        guard campChat.isEmpty || Int64(campChat).map({ $0 != 0 }) == true ||
+                campChat.wholeMatch(of: /@[a-zA-Z0-9_]+/) != nil else {
+            settingsNotice = StudioNotice(text: "Enter the camp’s numeric chat ID or @username.", isError: true)
+            return false
+        }
+        let updatedToken = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if updatedToken {
+            do { try tokenStore.save(token) } catch {
+                settingsNotice = StudioNotice(text: telegramError(error), isError: true)
+                return false
+            }
+        }
+        preferences.channelID = channel
+        preferences.campChatID = campChat
+        preferences.save()
+        camp.configure(chatID: campChat)
+        beats.setTelegramChannel(Int64(channel), tokenStore: tokenStore)
+        settingsNotice = StudioNotice(text: updatedToken ? "Telegram settings saved. The token is in Keychain." : "Telegram settings saved.")
+        return true
+    }
+
+    func selectBeat(_ track: BeatTrack) {
+        beats.promote(track)
+        updateActiveBeat(track)
+    }
+
+    func setHalfSpeed(_ enabled: Bool, for track: BeatTrack) async {
+        if let updated = await beats.changeHalfSpeed(enabled, track: track), camp.activeBeat?.path == track.path {
+            updateActiveBeat(updated)
+        }
+    }
+
+    private func updateActiveBeat(_ track: BeatTrack) {
+        let identity = preferences.ssd?.identity ?? ""
+        camp.setBeat(track, id: "\(identity):\(track.id.map(String.init) ?? track.path)")
+    }
+
+    func sendToStemStudio(_ track: BeatTrack) {
+        guard !stem.isBusy else { return }
+        stem.select(URL(fileURLWithPath: track.path))
+        tab = .stems
+    }
+
+    func renderStems() {
+        guard let bridge, ssdRoot != nil else { return }
+        stem.render(using: bridge, catalog: beats)
+    }
+
+    func toggleHUD() {
+        if isHUDVisible {
+            hudPanel?.close()
+            return
+        }
+        if hudPanel == nil { hudPanel = makeMeteringPanel(capture, delegate: self) }
+        hudPanel?.orderFrontRegardless()
+        isHUDVisible = true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        isHUDVisible = false
+        hudPanel = nil
+    }
+
+    private func configureSSD() {
+        ssdTask?.cancel()
+        recordingRoute.install(nil)
+        bridge = nil
+        updateSSD(.offline)
+        guard let location = preferences.ssd else { return }
+        do {
+            guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileReadNoSuchFile) }
+            let bridge = try StudioMLBridge(workerDirectory: resources.appending(path: "Worker"), ssd: location.configuration,
+                                            environment: StudioWorkerEnvironment.values)
+            self.bridge = bridge
+            recordingRoute.install(bridge)
+            updateSSD(bridge.ssdStatus)
+            let updates = bridge.ssdStatuses()
+            ssdTask = Task { [weak self] in
+                for await status in updates {
+                    guard !Task.isCancelled, let self else { break }
+                    if ssdStatus != status { updateSSD(status) }
+                }
+            }
+        } catch {
+            settingsNotice = StudioNotice(text: error.localizedDescription, isError: true)
+        }
+    }
+
+    private func updateSSD(_ status: SSDStatus) {
+        ssdStatus = status
+        capture.ssdRoot = ssdRoot
+        configureBeats()
+        configureBounce()
+        if case .onSSD = preferences.lyrics {
+            camp.updateLyricsStorage(resolve(preferences.lyrics))
+        }
+    }
+
+    private func configureBeats() {
+        beats.connect(root: ssdRoot, folder: beatsFolder, downloads: resolve(preferences.downloads),
+                      mode: preferences.beatAnalysisMode ?? .balanced,
+                      recording: recordingRoute.isRecording)
+        beats.setTelegramChannel(Int64(preferences.channelID), tokenStore: tokenStore)
+    }
+
+    private func configureBounce() {
+        camp.watch(resolve(preferences.bounces),
+                   tokenStore: .init(account: tokenStore.account, service: TelegramBotTokenStore.service))
+    }
+
+    private func remember(_ folder: URL) -> StudioFolder {
+        StudioFolder(folder, root: ssdRoot, ssdIdentity: preferences.ssd?.identity)
+    }
+
+    func resolve(_ folder: StudioFolder?) -> URL? {
+        folder?.resolve(on: ssdRoot, identity: preferences.ssd?.identity)
+    }
+
+    private func chooseFolder(title: String, startingAt: URL?, selected: @escaping @MainActor (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = startingAt
+        panel.begin { response in
+            if response == .OK, let folder = panel.url {
+                selected(folder.resolvingSymlinksInPath().standardizedFileURL)
+            }
+        }
+    }
+}
+
+// The recording monitor calls this on its control queue. Setting the bridge's
+// pause state stays on that path even when SwiftUI is busy.
+private final class RecordingRoute: Sendable {
+    private struct State {
+        var bridge: StudioMLBridge?
+        var recording = false
+    }
+
+    private let state = Mutex(State())
+    private let updates = AsyncStream.makeStream(of: Bool.self)
+
+    var isRecording: Bool { state.withLock { $0.recording } }
+    var changes: AsyncStream<Bool> { updates.stream }
+
+    func install(_ bridge: StudioMLBridge?) {
+        state.withLock {
+            $0.bridge = bridge
+            bridge?.setDAWRecordingActive($0.recording)
+        }
+    }
+
+    func recordingChanged(_ active: Bool) {
+        state.withLock {
+            $0.recording = active
+            $0.bridge?.setDAWRecordingActive(active)
+            updates.continuation.yield(active)
+        }
+    }
+}

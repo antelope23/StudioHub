@@ -12,6 +12,18 @@ public enum ShadowPlayError: Error, Equatable, Sendable {
     case hotKeyRegistrationFailed(Int32)
 }
 
+public struct ShadowPlayMetadata: Sendable {
+    public var key: String?
+    public var bpm: Double?
+    public var integratedLUFS: Double?
+
+    public init(key: String? = nil, bpm: Double? = nil, integratedLUFS: Double? = nil) {
+        self.key = key
+        self.bpm = bpm
+        self.integratedLUFS = integratedLUFS
+    }
+}
+
 struct ShadowPlaySnapshot: Sendable {
     let sampleRate: Int
     let frameCount: Int
@@ -74,7 +86,7 @@ final class ShadowHistory: PCMProcessor {
 
 extension ProcessTapEngine {
     /// Saves the most recent uninterrupted capture to the configured external SSD.
-    public func exportShadowPlay(to ssdRoot: URL? = nil) async throws -> URL {
+    public func exportShadowPlay(to ssdRoot: URL? = nil, metadata: ShadowPlayMetadata = .init()) async throws -> URL {
         let root: URL
         if let ssdRoot {
             root = ssdRoot
@@ -91,7 +103,9 @@ extension ProcessTapEngine {
         let export = Task.detached(priority: .utility) {
             try Task.checkCancellation()
             let guardVolume = try ShadowPlaySSD(root: root)
-            return try ShadowPlayWAV.write(snapshot, to: guardVolume.directory, expectedDevice: guardVolume.device) {
+            return try ShadowPlayWAV.write(
+                snapshot, to: guardVolume.directory, expectedDevice: guardVolume.device, metadata: metadata
+            ) {
                 try Task.checkCancellation()
                 try guardVolume.checkAvailable()
             }
@@ -107,6 +121,7 @@ extension ProcessTapEngine {
 enum ShadowPlayWAV {
     static func write(
         _ snapshot: ShadowPlaySnapshot, to directory: URL, expectedDevice: dev_t? = nil,
+        metadata: ShadowPlayMetadata = .init(),
         checkAvailable: () throws -> Void = {}
     ) throws -> URL {
         try checkAvailable()
@@ -131,8 +146,10 @@ enum ShadowPlayWAV {
             if !published { unlinkat(directoryFD, partial, 0) }
         }
 
-        try writeBytes(header(for: snapshot), to: file, checkAvailable: checkAvailable)
+        let info = infoChunk(metadata)
+        try writeBytes(header(for: snapshot, trailingBytes: info.count), to: file, checkAvailable: checkAvailable)
         try writeBytes(snapshot.pcm, to: file, checkAvailable: checkAvailable)
+        try writeBytes(info, to: file, checkAvailable: checkAvailable)
         guard fsync(file) == 0 else { throw ShadowPlayError.waveWriteFailed(errno) }
         try checkAvailable()
         guard renameatx_np(directoryFD, partial, directoryFD, name, UInt32(RENAME_EXCL)) == 0 else {
@@ -142,7 +159,7 @@ enum ShadowPlayWAV {
         return directory.appendingPathComponent(name)
     }
 
-    private static func header(for snapshot: ShadowPlaySnapshot) -> Data {
+    private static func header(for snapshot: ShadowPlaySnapshot, trailingBytes: Int) -> Data {
         let rate = UInt32(snapshot.sampleRate)
         let bytes = UInt32(snapshot.pcm.count)
         var data = Data()
@@ -150,7 +167,7 @@ enum ShadowPlayWAV {
             withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
         }
         data.append(contentsOf: "RIFF".utf8)
-        append(bytes + 50)
+        append(bytes + 50 + UInt32(trailingBytes))
         data.append(contentsOf: "WAVEfmt ".utf8)
         append(UInt32(18))
         append(UInt16(3)) // WAVE_FORMAT_IEEE_FLOAT
@@ -166,6 +183,33 @@ enum ShadowPlayWAV {
         data.append(contentsOf: "data".utf8)
         append(bytes)
         return data
+    }
+
+    private static func infoChunk(_ metadata: ShadowPlayMetadata) -> Data {
+        var fields: [String] = []
+        if let key = metadata.key?.split(whereSeparator: { $0.isNewline || $0 == "\0" }).first,
+           !key.isEmpty {
+            fields.append("Key \(key.prefix(64))")
+        }
+        let locale = Locale(identifier: "en_US_POSIX")
+        if let bpm = metadata.bpm, bpm.isFinite, bpm > 0 {
+            fields.append(String(format: "%.4g BPM", locale: locale, bpm))
+        }
+        if let lufs = metadata.integratedLUFS, lufs.isFinite {
+            fields.append(String(format: "Capture %.1f LUFS", locale: locale, lufs))
+        }
+        guard !fields.isEmpty else { return Data() }
+
+        var comment = Data(fields.joined(separator: "\n").utf8)
+        comment.append(0)
+        var list = Data("INFOICMT".utf8)
+        withUnsafeBytes(of: UInt32(comment.count).littleEndian) { list.append(contentsOf: $0) }
+        list.append(comment)
+        if comment.count % 2 != 0 { list.append(0) }
+        var chunk = Data("LIST".utf8)
+        withUnsafeBytes(of: UInt32(list.count).littleEndian) { chunk.append(contentsOf: $0) }
+        chunk.append(list)
+        return chunk
     }
 
     private static func writeBytes(_ data: Data, to fd: Int32, checkAvailable: () throws -> Void) throws {

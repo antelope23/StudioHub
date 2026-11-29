@@ -4,9 +4,11 @@ import Security
 /// Stores a Telegram bot credential as a generic password in the macOS Keychain.
 public struct CampBounceTokenStore: Sendable {
     private let account: String
+    private let service: String
 
-    public init(account: String = "default") {
+    public init(account: String = "default", service: String = "com.studiohub.camp-bounce.telegram") {
         self.account = account
+        self.service = service
     }
 
     public func save(_ token: String) throws {
@@ -57,7 +59,7 @@ public struct CampBounceTokenStore: Sendable {
     private var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.studiohub.camp-bounce.telegram",
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
     }

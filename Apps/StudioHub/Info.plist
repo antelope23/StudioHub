@@ -2,6 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>StudioHub listens to system audio for metering, key and tempo detection, and saving recent audio with ShadowPlay.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_studiohub._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>StudioHub shares Camp Lyrics with your iPhone on the local network.</string>
 	<key>StudioHubAppGroupID</key>
 	<string>$(TeamIdentifierPrefix)com.studiohub.shared</string>
 </dict>

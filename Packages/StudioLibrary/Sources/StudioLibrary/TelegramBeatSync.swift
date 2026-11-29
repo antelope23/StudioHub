@@ -1,5 +1,11 @@
 import Foundation
 
+public enum TelegramBeatSyncStatus: Sendable {
+    case listening
+    case downloaded(Int)
+    case retrying
+}
+
 /// Maintains one Bot API polling session for a configured private channel.
 public actor TelegramBeatSync {
     private let storage: BeatStorage
@@ -13,18 +19,19 @@ public actor TelegramBeatSync {
 
     public init(
         ssdRoot: URL, channelID: Int64, library: BeatLibrary, indexer: BeatIndexer,
-        tokenStore: TelegramBotTokenStore = .init(), mode: BeatAnalysisMode = .balanced
+        tokenStore: TelegramBotTokenStore = .init(), mode: BeatAnalysisMode = .balanced, beatsDirectory: URL? = nil
     ) {
         self.init(
             ssdRoot: ssdRoot, channelID: channelID, library: library, indexer: indexer,
-            mode: mode, remote: TelegramBeatAPI(), credential: { try tokenStore.credential() })
+            mode: mode, beatsDirectory: beatsDirectory, remote: TelegramBeatAPI(), credential: { try tokenStore.credential() })
     }
 
     init(
         ssdRoot: URL, channelID: Int64, library: BeatLibrary, indexer: BeatIndexer, mode: BeatAnalysisMode,
-        remote: any TelegramBeatRemote, credential: @escaping @Sendable () throws -> TelegramBotCredential
+        beatsDirectory: URL? = nil, remote: any TelegramBeatRemote,
+        credential: @escaping @Sendable () throws -> TelegramBotCredential
     ) {
-        storage = BeatStorage(root: ssdRoot)
+        storage = BeatStorage(root: ssdRoot, beatsDirectory: beatsDirectory)
         self.channelID = channelID
         self.library = library
         self.indexer = indexer
@@ -35,15 +42,17 @@ public actor TelegramBeatSync {
 
     /// Processes one page and returns the number of files handed to the indexer.
     public func syncOnce() async throws -> Int {
-        try await synchronize(continuously: false)
+        try await synchronize(continuously: false, onStatus: { _ in })
     }
 
     /// Long polls until cancelled. Transient network and server failures are retried.
-    public func run() async throws {
-        _ = try await synchronize(continuously: true)
+    public func run(onStatus: @escaping @Sendable (TelegramBeatSyncStatus) -> Void = { _ in }) async throws {
+        _ = try await synchronize(continuously: true, onStatus: onStatus)
     }
 
-    private func synchronize(continuously: Bool) async throws -> Int {
+    private func synchronize(
+        continuously: Bool, onStatus: @escaping @Sendable (TelegramBeatSyncStatus) -> Void
+    ) async throws -> Int {
         guard !running else { throw TelegramBeatSyncError.alreadyRunning }
         guard channelID < 0 else { throw TelegramBeatSyncError.invalidChannel }
         running = true
@@ -51,13 +60,16 @@ public actor TelegramBeatSync {
         let credential = try loadCredential()
         return try await whileSSDIsMounted(root: storage.root) {
             let beats = try self.storage.prepareBeatsDirectory()
+            onStatus(.listening)
             while true {
                 try Task.checkCancellation()
                 do {
                     let count = try await self.poll(credential: credential, beats: beats, timeout: continuously ? 25 : 0)
                     if !continuously { return count }
+                    onStatus(count == 0 ? .listening : .downloaded(count))
                 } catch let error as TelegramBeatSyncError {
                     guard continuously, let delay = error.retryDelay else { throw error }
+                    onStatus(.retrying)
                     try await Task.sleep(for: delay)
                 }
             }
@@ -74,6 +86,7 @@ public actor TelegramBeatSync {
             if let beat = update.beat(in: channelID) {
                 do {
                     let file = try await download(beat, credential: credential, into: beats)
+                    try await library.registerFiles([file])
                     await indexer.enqueue([file], mode: mode)
                     downloaded += 1
                 } catch TelegramBeatSyncError.fileTooLarge {

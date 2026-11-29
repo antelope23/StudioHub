@@ -11,8 +11,10 @@ public struct BeatLibrary: Sendable {
         else {
             throw CocoaError(.fileReadNoSuchFile)
         }
-        pool = try DatabasePool(path: ssdRoot.appending(path: "Beats.sqlite").path)
+        let root = ssdRoot.resolvingSymlinksInPath().standardizedFileURL
+        pool = try DatabasePool(path: root.appending(path: "Beats.sqlite").path)
         try Self.makeMigrator().migrate(pool)
+        try Self.updateCatalogRoot(root, in: pool)
     }
 
     /// Upserts by path and preserves the existing children when their arguments are nil.
@@ -41,17 +43,50 @@ public struct BeatLibrary: Sendable {
     }
 
     public func search(_ query: String, limit: Int = 100) async throws -> [BeatTrack] {
-        guard limit > 0, let pattern = FTS5Pattern(matchingAllPrefixesIn: query) else {
-            return []
-        }
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        return try await browse(search: query, limit: limit)
+    }
+
+    /// Lists visible tracks or searches FTS5, applying the filters before the result limit.
+    public func browse(
+        search query: String = "", keys: [String] = [], bpm: ClosedRange<Double>? = nil,
+        in folder: URL? = nil, limit: Int = 100
+    ) async throws -> [BeatTrack] {
+        guard limit > 0 else { return [] }
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return try await pool.read { db in
-            try BeatTrack.fetchAll(db, sql: """
-                SELECT tracks.*
-                FROM tracks_fts JOIN tracks ON tracks.id = tracks_fts.rowid
-                WHERE tracks_fts MATCH ? AND tracks.fileMissing IS NOT 1
-                ORDER BY tracks_fts.rank, tracks.id
-                LIMIT ?
-                """, arguments: [pattern, limit])
+            var source = "tracks"
+            var order = "tracks.title COLLATE NOCASE, tracks.id"
+            var filters = ["tracks.fileMissing IS NOT 1"]
+            var arguments = StatementArguments()
+            if !query.isEmpty {
+                guard let pattern = FTS5Pattern(matchingAllPrefixesIn: query) else { return [] }
+                source = "tracks_fts JOIN tracks ON tracks.id = tracks_fts.rowid"
+                order = "tracks_fts.rank, tracks.id"
+                filters.append("tracks_fts MATCH ?")
+                arguments += [pattern]
+            }
+            if !keys.isEmpty {
+                let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ", ")
+                filters.append("lower(tracks.musicalKey) IN (\(placeholders))")
+                arguments += StatementArguments(keys.map { $0.lowercased() })
+            }
+            if let bpm {
+                filters.append("tracks.bpm BETWEEN ? AND ?")
+                arguments += [bpm.lowerBound, bpm.upperBound]
+            }
+            if let folder {
+                let path = folder.standardizedFileURL.path
+                let prefix = path.hasSuffix("/") ? path : path + "/"
+                filters.append("substr(tracks.path, 1, length(?)) = ?")
+                arguments += [prefix, prefix]
+            }
+            arguments += [limit]
+            return try BeatTrack.fetchAll(db, sql: """
+                SELECT tracks.* FROM \(source)
+                WHERE \(filters.joined(separator: " AND "))
+                ORDER BY \(order) LIMIT ?
+                """, arguments: arguments)
         }
     }
 
@@ -112,6 +147,19 @@ public struct BeatLibrary: Sendable {
         }
     }
 
+    // The file is playable while its analysis waits in the background queue.
+    func registerFiles(_ files: [URL]) async throws {
+        guard !files.isEmpty else { return }
+        try await pool.write { db in
+            for url in files {
+                try db.execute(sql: """
+                    INSERT INTO tracks (path, title) VALUES (?, ?)
+                    ON CONFLICT(path) DO UPDATE SET fileMissing = NULL WHERE fileMissing = 1
+                    """, arguments: [url.path, url.deletingPathExtension().lastPathComponent])
+            }
+        }
+    }
+
     func reconcileWatchedFiles(in directory: URL, present: Set<String>) async throws {
         let prefix = directory.path + "/"
         try await pool.write { db in
@@ -121,7 +169,7 @@ public struct BeatLibrary: Sendable {
             }
             let rows = try Row.fetchAll(db, sql: """
                 SELECT id, path, fileMissing FROM tracks
-                WHERE analysisMode IS NOT NULL AND substr(path, 1, length(?)) = ?
+                WHERE substr(path, 1, length(?)) = ?
                 """, arguments: [prefix, prefix])
             for row in rows {
                 let path: String = row["path"]
@@ -144,6 +192,25 @@ public struct BeatLibrary: Sendable {
                     try db.execute(sql: "UPDATE tracks SET fileMissing = ? WHERE id = ?", arguments: [missing, id])
                 }
             }
+        }
+    }
+
+    private static func updateCatalogRoot(_ root: URL, in pool: DatabasePool) throws {
+        let path = root.path
+        try pool.write { db in
+            let previous = try String.fetchOne(db, sql: "SELECT path FROM catalog_root WHERE id = 1")
+            guard previous != path else { return }
+            if let previous {
+                let oldPrefix = previous.hasSuffix("/") ? previous : previous + "/"
+                let newPrefix = path.hasSuffix("/") ? path : path + "/"
+                // A legacy duplicate at the new path keeps its own record.
+                try db.execute(sql: """
+                    UPDATE OR IGNORE tracks
+                    SET path = ? || substr(path, length(?) + 1)
+                    WHERE substr(path, 1, length(?)) = ?
+                    """, arguments: [newPrefix, oldPrefix, oldPrefix, oldPrefix])
+            }
+            try db.execute(sql: "INSERT OR REPLACE INTO catalog_root (id, path) VALUES (1, ?)", arguments: [path])
         }
     }
 

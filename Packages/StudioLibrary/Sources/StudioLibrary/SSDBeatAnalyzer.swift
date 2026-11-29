@@ -12,9 +12,11 @@ public enum SSDBeatAnalysisError: Error, Equatable {
 /// Runs the bundled analysis entry point using the Python environment provisioned on the SSD.
 public struct SSDBeatAnalyzer: BeatAnalyzing {
     private let ssdRoot: URL
+    private let environment: [String: String]
 
-    public init(ssdRoot: URL) {
+    public init(ssdRoot: URL, environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.ssdRoot = ssdRoot.standardizedFileURL.resolvingSymlinksInPath()
+        self.environment = environment
     }
 
     public func analyze(_ url: URL, mode: BeatAnalysisMode) async throws -> BeatAnalysis {
@@ -64,10 +66,10 @@ public struct SSDBeatAnalyzer: BeatAnalyzing {
         let output = try FileHandle(forWritingTo: audioOutput)
         defer { try? output.close() }
 
-        let environment = ProcessInfo.processInfo.environment.merging([
+        let environment = self.environment.merging([
             "STUDIOHUB_SSD_ROOT": ssdRoot.path,
             "PATH": python.deletingLastPathComponent().path + ":" +
-                (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"),
+                (self.environment["PATH"] ?? "/usr/bin:/bin"),
             "TMPDIR": job.path,
             "TMP": job.path,
             "TEMP": job.path,

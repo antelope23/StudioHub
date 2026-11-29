@@ -88,6 +88,8 @@ public struct MeteringSnapshot: Equatable, Sendable {
     public let sampleRate: Int
     public let momentaryLUFS: Double?
     public let shortTermLUFS: Double?
+    public let integratedLUFS: Double?
+    public let integratedHistoryTruncated: Bool
     /// The maximum true peak in the current uninterrupted capture.
     public let truePeakDBTP: Double?
     public let stereoCorrelation: Double
@@ -97,10 +99,14 @@ final class MeteringAnalysis: PCMProcessor {
     private let sampleRate: Int
     private let meter: OpaquePointer?
     private var correlation: Double?
+    private var integrated: StudioDSPIntegratedLoudness?
+    private var framesUntilIntegratedRead: Int
 
     init(sampleRate: Int) {
         self.sampleRate = sampleRate
-        meter = studio_dsp_meter_create(UInt32(sampleRate), STUDIO_DSP_METER_STEREO, 1)
+        framesUntilIntegratedRead = sampleRate * 4 / 10
+        // Eight hours of 100 ms blocks, retained without allocations during processing.
+        meter = studio_dsp_meter_create(UInt32(sampleRate), STUDIO_DSP_METER_STEREO, 8 * 60 * 60 * 10)
     }
 
     deinit { if let meter { studio_dsp_meter_destroy(meter) } }
@@ -108,11 +114,20 @@ final class MeteringAnalysis: PCMProcessor {
     func consume(_ pcm: UnsafeBufferPointer<Float>) {
         let frames = pcm.count / 2
         correlation = studio_dsp_stereo_correlation(pcm.baseAddress, frames)
-        if let meter { studio_dsp_meter_process(meter, pcm.baseAddress, frames) }
+        guard let meter else { return }
+        studio_dsp_meter_process(meter, pcm.baseAddress, frames)
+        // The gated read scans the history. Keep it off the 60 Hz display path.
+        framesUntilIntegratedRead -= frames
+        if framesUntilIntegratedRead <= 0 {
+            integrated = studio_dsp_meter_read_integrated_loudness(meter)
+            framesUntilIntegratedRead = sampleRate / 2
+        }
     }
 
     func reset() {
         correlation = nil
+        integrated = nil
+        framesUntilIntegratedRead = sampleRate * 4 / 10
         if let meter { studio_dsp_meter_reset(meter) }
     }
 
@@ -122,6 +137,7 @@ final class MeteringAnalysis: PCMProcessor {
         return MeteringSnapshot(
             sampleRate: sampleRate, momentaryLUFS: loudness?.momentary_lufs,
             shortTermLUFS: loudness?.short_term_lufs,
+            integratedLUFS: integrated?.lufs, integratedHistoryTruncated: integrated?.history_truncated ?? false,
             truePeakDBTP: meter.map { studio_dsp_meter_read_true_peak($0, false) },
             stereoCorrelation: correlation
         )

@@ -4,10 +4,12 @@ import Foundation
 final class SSDUnmountMonitor {
     private final class CallbackContext {
         let diskName: String
+        let mount: URL
         let onUnmount: @Sendable () -> Void
 
-        init(diskName: String, onUnmount: @escaping @Sendable () -> Void) {
+        init(diskName: String, mount: URL, onUnmount: @escaping @Sendable () -> Void) {
             self.diskName = diskName
+            self.mount = mount
             self.onUnmount = onUnmount
         }
 
@@ -18,13 +20,22 @@ final class SSDUnmountMonitor {
                 context.onUnmount()
             }
         }
+
+        static func mountChanged(disk: DADisk, pointer: UnsafeMutableRawPointer?) {
+            guard let pointer, let name = DADiskGetBSDName(disk) else { return }
+            let context = Unmanaged<CallbackContext>.fromOpaque(pointer).takeUnretainedValue()
+            guard context.diskName == String(cString: name),
+                  let info = DADiskCopyDescription(disk) as? [String: Any] else { return }
+            let mount = info[kDADiskDescriptionVolumePathKey as String] as? URL
+            if mount?.standardizedFileURL.path != context.mount.path { context.onUnmount() }
+        }
     }
 
     private let session: DASession
     private let context: CallbackContext
     private let queue = DispatchQueue(label: "com.studiohub.library.disk-arbitration")
 
-    init(root: URL, onUnmount: @escaping @Sendable () -> Void) throws {
+    init(root: URL, stopOnUnmountRequest: Bool = true, onUnmount: @escaping @Sendable () -> Void) throws {
         guard let volume = try root.resourceValues(forKeys: [.volumeURLKey]).volume,
               let session = DASessionCreate(kCFAllocatorDefault),
               let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, volume as CFURL),
@@ -33,11 +44,16 @@ final class SSDUnmountMonitor {
             throw CocoaError(.fileReadNoSuchFile)
         }
         self.session = session
-        context = CallbackContext(diskName: String(cString: name), onUnmount: onUnmount)
+        context = CallbackContext(diskName: String(cString: name), mount: volume.standardizedFileURL, onUnmount: onUnmount)
         let pointer = Unmanaged.passUnretained(context).toOpaque()
-        DARegisterDiskUnmountApprovalCallback(session, nil, { disk, pointer in
-            CallbackContext.notify(disk: disk, pointer: pointer)
-            return nil
+        if stopOnUnmountRequest {
+            DARegisterDiskUnmountApprovalCallback(session, nil, { disk, pointer in
+                CallbackContext.notify(disk: disk, pointer: pointer)
+                return nil
+            }, pointer)
+        }
+        DARegisterDiskDescriptionChangedCallback(session, nil, [kDADiskDescriptionVolumePathKey] as CFArray, { disk, _, pointer in
+            CallbackContext.mountChanged(disk: disk, pointer: pointer)
         }, pointer)
         DARegisterDiskDisappearedCallback(session, nil, { disk, pointer in
             CallbackContext.notify(disk: disk, pointer: pointer)
@@ -56,7 +72,9 @@ func whileSSDIsMounted<Result: Sendable>(
     root: URL, operation: @escaping @Sendable () async throws -> Result
 ) async throws -> Result {
     let (events, signal) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-    let monitor = try SSDUnmountMonitor(root: root) { signal.yield(()) }
+    // Watchers and polling have no process to release during approval. An
+    // attempted eject can be vetoed while Stem Studio is still rendering.
+    let monitor = try SSDUnmountMonitor(root: root, stopOnUnmountRequest: false) { signal.yield(()) }
     defer {
         signal.finish()
         withExtendedLifetime(monitor) {}

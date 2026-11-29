@@ -10,8 +10,8 @@ extension ProcessTapEngine {
         ssdRoot: URL? = nil,
         completion: @escaping @MainActor @Sendable (Result<URL, any Error>) -> Void
     ) throws -> ShadowPlayHotKey {
-        try ShadowPlayHotKey {
-            Task { @MainActor in
+        try registerShadowPlayHotKey {
+            Task {
                 do {
                     let url = try await self.exportShadowPlay(to: ssdRoot)
                     completion(.success(url))
@@ -19,6 +19,16 @@ extension ProcessTapEngine {
                     completion(.failure(error))
                 }
             }
+        }
+    }
+
+    /// Handle the same global shortcut with settings and metadata resolved by the host.
+    @MainActor
+    public func registerShadowPlayHotKey(
+        onTrigger: @escaping @MainActor @Sendable () -> Void
+    ) throws -> ShadowPlayHotKey {
+        try ShadowPlayHotKey {
+            Task { @MainActor in onTrigger() }
         }
     }
 }

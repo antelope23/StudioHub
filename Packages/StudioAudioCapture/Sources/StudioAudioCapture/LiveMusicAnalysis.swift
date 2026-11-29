@@ -38,6 +38,11 @@ public struct LiveKey: Equatable, Sendable {
     public let mode: KeyMode
     /// Difference between the best and next-best profile correlations.
     public let confidence: Double
+
+    public var name: String {
+        let notes = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+        return "\(notes[tonic.rawValue]) \(mode == .major ? "major" : "minor")"
+    }
 }
 
 public struct LiveMusicSnapshot: Equatable, Sendable {

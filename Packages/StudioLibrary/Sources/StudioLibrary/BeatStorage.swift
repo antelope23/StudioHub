@@ -3,14 +3,20 @@ import Foundation
 
 struct BeatStorage: Sendable {
     let root: URL
+    private let beatsDirectory: URL?
 
-    init(root: URL) {
+    init(root: URL, beatsDirectory: URL? = nil) {
         self.root = root.standardizedFileURL.resolvingSymlinksInPath()
+        self.beatsDirectory = beatsDirectory?.standardizedFileURL
     }
 
     func prepareBeatsDirectory() throws -> URL {
-        let beats = root.appending(path: "Beats", directoryHint: .isDirectory)
+        let beats = beatsDirectory ?? root.appending(path: "Beats", directoryHint: .isDirectory)
         try prepareDirectory(beats, createParents: false)
+        guard try beats.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString ==
+            root.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
         return beats
     }
 

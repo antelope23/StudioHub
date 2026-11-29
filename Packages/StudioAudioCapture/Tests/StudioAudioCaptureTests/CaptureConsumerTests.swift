@@ -48,6 +48,7 @@ import Testing
     let meter = try #require(await engine.meteringSnapshot())
     #expect(meter.sampleRate == 48_000)
     #expect(meter.momentaryLUFS?.isFinite == true)
+    #expect(meter.integratedLUFS?.isFinite == true)
     #expect(abs((meter.truePeakDBTP ?? 0) - (-12.04)) < 0.3)
     #expect(meter.stereoCorrelation > 0.999)
 
@@ -88,6 +89,37 @@ func resolvesDetunedCMajorAndClickTempo(profile: LiveKeyProfile) throws {
     #expect(ShadowHistory.byteCapacity(for: 96_000) == 64 * 1_024 * 1_024)
 }
 
+@Test(arguments: [1, 2])
+func fileAnalysisMeasuresOnlyTheBouncePCM(channels: UInt32) throws {
+    try inWAVDirectory { directory in
+        let url = directory.appending(path: "Bounce.wav")
+        let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                               sampleRate: 48_000, channels: channels, interleaved: true))
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings,
+                                       commonFormat: .pcmFormatFloat32, interleaved: true)
+            let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
+            pcm.frameLength = pcm.frameCapacity
+            let samples = try #require(pcm.floatChannelData?.pointee)
+            for second in 0..<8 {
+                for frame in 0..<48_000 {
+                    let time = Double(second) + Double(frame) / 48_000
+                    let beat = time.truncatingRemainder(dividingBy: 0.48)
+                    let value = Float(0.35 * sin(2 * .pi * 261.626 * time) + 0.19 * sin(2 * .pi * 329.628 * time)
+                        + 0.26 * sin(2 * .pi * 391.995 * time) + 0.45 * exp(-beat * 180) * sin(2 * .pi * 120 * time))
+                    for channel in 0..<Int(channels) { samples[frame * Int(channels) + channel] = value }
+                }
+                try file.write(from: pcm)
+            }
+        }
+        let measured = try AudioFileAnalysis.read(url)
+        #expect(measured.key?.name == "C major")
+        let bpm = try #require(measured.bpm)
+        #expect(abs(bpm - 125) < 3)
+        #expect(measured.integratedLUFS?.isFinite == true)
+    }
+}
+
 @Test func shadowPlayExportsAtMostTheLatestMinute() throws {
     let history = ShadowHistory(sampleRate: 10, byteCapacity: 8_000)
     let samples = (0..<650).flatMap { [Float($0), Float(-$0)] }
@@ -119,7 +151,11 @@ func resolvesDetunedCMajorAndClickTempo(profile: LiveKeyProfile) throws {
     second.withUnsafeBufferPointer(history.consume)
     let snapshot = try #require(history.snapshot())
     try inWAVDirectory { directory in
-        let url = try ShadowPlayWAV.write(snapshot, to: directory)
+        let url = try ShadowPlayWAV.write(snapshot, to: directory,
+            metadata: ShadowPlayMetadata(key: "C minor", bpm: 140, integratedLUFS: -12.5))
+        let wav = try Data(contentsOf: url)
+        #expect(wav.range(of: Data("LIST".utf8)) != nil)
+        #expect(wav.range(of: Data("Key C minor\n140 BPM\nCapture -12.5 LUFS".utf8)) != nil)
         let file = try AVAudioFile(forReading: url)
         #expect(file.fileFormat.sampleRate == 48_000)
         #expect(file.fileFormat.channelCount == 2)

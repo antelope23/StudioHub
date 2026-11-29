@@ -73,6 +73,36 @@ import Testing
     }
 }
 
+@Test(.timeLimit(.minutes(1))) func stemRenderWaitsForIndexingToStopAndKeepsTheRecordingPause() async throws {
+    try await withTestDirectory { root in
+        let library = try BeatLibrary(ssdRoot: root)
+        let file = root.appending(path: "Beat.wav")
+        try Data([0]).write(to: file)
+        let (starts, startSignal) = AsyncStream.makeStream(of: Int.self)
+        let (events, eventSignal) = AsyncStream.makeStream(of: BeatIndexEvent.self)
+        defer { startSignal.finish(); eventSignal.finish() }
+        let analyzer = RecordingFixtureAnalyzer(starts: startSignal)
+        let indexer = BeatIndexer(library: library, analyzer: analyzer) { eventSignal.yield($0) }
+        await indexer.enqueue([file])
+        var started = starts.makeAsyncIterator()
+        #expect(await started.next() == 1)
+        await indexer.setSeparationActive(true)
+        #expect(await analyzer.didCancel)
+        await indexer.setRecordingActive(true)
+        await indexer.setSeparationActive(false)
+        #expect(await analyzer.attempts == 1)
+        await indexer.setRecordingActive(false)
+        #expect(await started.next() == 2)
+        var indexed = events.makeAsyncIterator()
+        if case .indexed(let track) = await indexed.next() {
+            #expect(track.path == file.path)
+        } else {
+            Issue.record("The interrupted beat should be indexed after recording")
+        }
+        await indexer.shutdown()
+    }
+}
+
 @Test func harmonixAdapterAcceptsSingleFoldSignatureAndLiteralPaths() async throws {
     try await withTestDirectory { root in
         let fixture = try #require(Bundle.module.url(forResource: "structure_adapter_check", withExtension: "py"))
@@ -97,6 +127,28 @@ private struct FixtureBeatAnalyzer: BeatAnalyzing {
             audio: BeatAudioAnalysis(
                 durationSeconds: 4, musicalKey: "F# minor", keyStrength: 0.83,
                 bitrateKbps: 192, isClipped: false))
+    }
+}
+
+private actor RecordingFixtureAnalyzer: BeatAnalyzing {
+    let starts: AsyncStream<Int>.Continuation
+    private(set) var attempts = 0
+    private(set) var didCancel = false
+
+    init(starts: AsyncStream<Int>.Continuation) { self.starts = starts }
+
+    func analyze(_ url: URL, mode: BeatAnalysisMode) async throws -> BeatAnalysis {
+        attempts += 1
+        starts.yield(attempts)
+        if attempts == 1 {
+            do {
+                try await Task.sleep(for: .seconds(30))
+            } catch {
+                didCancel = true
+                throw error
+            }
+        }
+        return try await FixtureBeatAnalyzer().analyze(url, mode: mode)
     }
 }
 

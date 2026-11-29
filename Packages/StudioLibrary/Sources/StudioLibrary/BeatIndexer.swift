@@ -37,6 +37,8 @@ public actor BeatIndexer {
     private var nextTicket: UInt64 = 0
     private var active: Task<Void, Never>?
     private var recordingActive = false
+    private var separationActive = false
+    private var stopped = false
 
     public init(
         library: BeatLibrary,
@@ -51,6 +53,7 @@ public actor BeatIndexer {
     public func enqueue(
         _ files: [URL], mode: BeatAnalysisMode = .balanced, priority: BeatIndexPriority = .background
     ) {
+        guard !stopped else { return }
         for file in files where file.isFileURL {
             queue(Job(url: file.standardizedFileURL, mode: mode, priority: priority))
         }
@@ -65,6 +68,29 @@ public actor BeatIndexer {
         } else {
             startNext()
         }
+    }
+
+    /// Give Stem Studio exclusive use of the inference worker budget.
+    public func setSeparationActive(_ isActive: Bool) async {
+        separationActive = isActive
+        if isActive {
+            let task = active
+            task?.cancel()
+            await task?.value
+        } else {
+            startNext()
+        }
+    }
+
+    /// Drop this catalog's queue before closing or replacing its SSD session.
+    public func shutdown() async {
+        stopped = true
+        pending.removeAll()
+        background = []
+        interactive = []
+        let task = active
+        task?.cancel()
+        await task?.value
     }
 
     private func queue(_ job: Job) {
@@ -100,7 +126,7 @@ public actor BeatIndexer {
     }
 
     private func startNext() {
-        guard active == nil, !recordingActive, let job = nextJob() else { return }
+        guard !stopped, active == nil, !recordingActive, !separationActive, let job = nextJob() else { return }
         active = Task(priority: job.priority == .interactive ? .userInitiated : .utility) {
             do {
                 if let track = try await index(job) {
@@ -108,7 +134,7 @@ public actor BeatIndexer {
                 }
             } catch {
                 if Task.isCancelled {
-                    queue(job)
+                    if !stopped { queue(job) }
                 } else {
                     onEvent(.failed(job.url, error))
                 }

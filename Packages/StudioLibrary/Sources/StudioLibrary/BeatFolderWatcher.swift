@@ -11,21 +11,24 @@ public enum BeatFolderWatcherError: Error, Equatable {
 public actor BeatFolderWatcher {
     private static let audioExtensions: Set<String> = ["mp3", "wav", "aif", "aiff", "flac", "m4a"]
     private let storage: BeatStorage
-    private let downloads: URL
+    private let downloads: URL?
     private let indexer: BeatIndexer
     private let mode: BeatAnalysisMode
     private let settleTime: Duration
+    private let onScan: @Sendable () -> Void
     private var running = false
 
     public init(
-        ssdRoot: URL, telegramDownloads: URL, indexer: BeatIndexer, mode: BeatAnalysisMode = .balanced,
-        settleTime: Duration = .seconds(1)
+        ssdRoot: URL, telegramDownloads: URL? = nil, indexer: BeatIndexer, mode: BeatAnalysisMode = .balanced,
+        beatsDirectory: URL? = nil,
+        settleTime: Duration = .seconds(1), onScan: @escaping @Sendable () -> Void = {}
     ) {
-        storage = BeatStorage(root: ssdRoot)
-        downloads = telegramDownloads.standardizedFileURL.resolvingSymlinksInPath()
+        storage = BeatStorage(root: ssdRoot, beatsDirectory: beatsDirectory)
+        downloads = telegramDownloads?.standardizedFileURL.resolvingSymlinksInPath()
         self.indexer = indexer
         self.mode = mode
         self.settleTime = max(settleTime, .milliseconds(100))
+        self.onScan = onScan
     }
 
     /// Starts with a scan of both folders, then watches for changes until cancelled.
@@ -40,6 +43,7 @@ public actor BeatFolderWatcher {
 
     private func watch() async throws {
         let beats = try storage.prepareBeatsDirectory()
+        let downloads = downloads ?? beats
         guard downloads.isFileURL,
               try downloads.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
         else { throw BeatFolderWatcherError.folderUnavailable(downloads) }
@@ -61,6 +65,7 @@ public actor BeatFolderWatcher {
             try Task.checkCancellation()
             var current = try Self.scan(beats)
             try await indexer.library.reconcileWatchedFiles(in: beats, present: Set(current.keys.map(\.path)))
+            onScan()
             if importDesktop {
                 current.merge(try Self.scan(downloads, excluding: beats)) { local, _ in local }
             }
@@ -93,7 +98,9 @@ public actor BeatFolderWatcher {
                 }
                 delivered[file] = version
             }
+            try await indexer.library.registerFiles(ready)
             await indexer.enqueue(ready, mode: mode)
+            if !ready.isEmpty { onScan() }
             if rescan { signal.yield(()) }
         }
         try Task.checkCancellation()

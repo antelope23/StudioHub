@@ -102,27 +102,32 @@ public enum CampBounceError: LocalizedError, Equatable {
     private let encoder: AACBounceEncoder
     private let telegram: TelegramAudioClient
     private let temporaryDirectory: URL
+    private let analyzeBounce: (@Sendable (URL) async -> CampBounceMetadata)?
     private var preparation: Preparation?
     private var deliveryTask: Task<CampBounceReceipt, any Error>?
     private var shortcut: BounceHotKey?
     private var shortcutID: UUID?
 
-    public convenience init(bouncesFolder: URL, tokenStore: CampBounceTokenStore = .init()) {
+    public convenience init(
+        bouncesFolder: URL, tokenStore: CampBounceTokenStore = .init(),
+        analyzeBounce: (@Sendable (URL) async -> CampBounceMetadata)? = nil
+    ) {
         self.init(
             watcher: BounceFolderWatcher(folder: bouncesFolder, quietPeriod: .seconds(2)),
             encoder: AACBounceEncoder(), telegram: TelegramAudioClient(tokenStore: tokenStore),
-            temporaryDirectory: FileManager.default.temporaryDirectory
+            temporaryDirectory: FileManager.default.temporaryDirectory, analyzeBounce: analyzeBounce
         )
     }
 
     init(
         watcher: BounceFolderWatcher, encoder: AACBounceEncoder, telegram: TelegramAudioClient,
-        temporaryDirectory: URL
+        temporaryDirectory: URL, analyzeBounce: (@Sendable (URL) async -> CampBounceMetadata)? = nil
     ) {
         self.watcher = watcher
         self.encoder = encoder
         self.telegram = telegram
         self.temporaryDirectory = temporaryDirectory
+        self.analyzeBounce = analyzeBounce
         watcher.onReadyChange = { [weak self] bounce in
             guard let self else { return }
             if let bounce {
@@ -156,7 +161,7 @@ public enum CampBounceError: LocalizedError, Equatable {
         let id = UUID()
         shortcut = try BounceHotKey { [weak self] in
             Task { @MainActor in
-                guard let self, self.shortcutID == id else { return }
+                guard let self, self.shortcutID == id, self.deliveryTask == nil else { return }
                 let result: Result<CampBounceReceipt, any Error>
                 do {
                     let bounce = try self.watcher.latestStable()
@@ -185,7 +190,7 @@ public enum CampBounceError: LocalizedError, Equatable {
         guard deliveryTask == nil else { throw CampBounceError.sendInProgress }
         try Task.checkCancellation()
         let pending = prepare(bounce)
-        let task = Task { [weak self, telegram] in
+        let task = Task { [weak self, telegram, analyzeBounce] in
             let prepared: PreparedBounce
             do {
                 prepared = try await pending.task.value
@@ -194,6 +199,9 @@ public enum CampBounceError: LocalizedError, Equatable {
                 throw error
             }
 
+            try Task.checkCancellation()
+            var delivery = delivery
+            if let analyzeBounce { delivery.metadata = await analyzeBounce(bounce.url) }
             try Task.checkCancellation()
             guard BounceFile.read(at: bounce.url) == bounce else { throw CampBounceError.bounceChanged }
             let title = bounce.url.deletingPathExtension().lastPathComponent

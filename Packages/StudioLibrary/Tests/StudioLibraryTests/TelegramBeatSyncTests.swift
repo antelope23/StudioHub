@@ -39,13 +39,14 @@ import Testing
     }
 }
 
-@Test(.timeLimit(.minutes(1))) func syncResumesAtTheFailedPostAfterRestart() async throws {
+@Test(.timeLimit(.minutes(1)), arguments: ["Beats", "Camp Library"])
+func syncResumesAtTheFailedPostAfterRestart(folder: String) async throws {
     try await withTestDirectory { root in
         let library = try BeatLibrary(ssdRoot: root)
         let indexer = BeatIndexer(library: library, analyzer: IngestFixtureAnalyzer())
         await indexer.setRecordingActive(true)
         let api = try FixtureTelegramRemote()
-        let beats = root.appending(path: "Beats")
+        let beats = root.appending(path: folder)
         try FileManager.default.createDirectory(at: beats, withIntermediateDirectories: false)
         let incomplete = beats.appending(path: "First [-100123-1].mp3")
         try Data([9]).write(to: incomplete)
@@ -54,7 +55,8 @@ import Testing
         func sync(_ library: BeatLibrary) -> TelegramBeatSync {
             TelegramBeatSync(
                 ssdRoot: root, channelID: -100_123, library: library, indexer: indexer,
-                mode: .balanced, remote: api, credential: { try TelegramBotCredential("7:fixture") })
+                mode: .balanced, beatsDirectory: folder == "Beats" ? nil : beats,
+                remote: api, credential: { try TelegramBotCredential("7:fixture") })
         }
         await #expect(throws: TelegramBeatSyncError.transportFailure) {
             try await sync(library).syncOnce()
@@ -78,7 +80,8 @@ import Testing
     }
 }
 
-@Test(.timeLimit(.minutes(1))) func folderWatcherImportsInitialExportAndIndexesNewBeats() async throws {
+@Test(.timeLimit(.minutes(1)), arguments: ["Beats", "Camp Library"])
+func folderWatcherImportsInitialExportAndIndexesNewBeats(folder: String) async throws {
     try await withTestDirectory { root in
         let downloads = root.appending(path: "Desktop Export")
         let album = downloads.appending(path: "Camp 1")
@@ -92,8 +95,10 @@ import Testing
         let indexer = BeatIndexer(library: library, analyzer: IngestFixtureAnalyzer()) {
             continuation.yield($0)
         }
-        let watcher = BeatFolderWatcher(
-            ssdRoot: root, telegramDownloads: downloads, indexer: indexer, settleTime: .milliseconds(100))
+        await indexer.setRecordingActive(true)
+        let beats = root.appending(path: folder)
+        let watcher = BeatFolderWatcher(ssdRoot: root, telegramDownloads: downloads, indexer: indexer,
+                                       beatsDirectory: folder == "Beats" ? nil : beats, settleTime: .milliseconds(100))
         let task = Task {
             do {
                 try await watcher.run()
@@ -104,14 +109,23 @@ import Testing
             }
         }
         defer { task.cancel() }
+        let deadline = ContinuousClock.now + .seconds(4)
+        var provisional = try await library.search("existing").first
+        while provisional == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+            provisional = try await library.search("existing").first
+        }
+        let visible = try #require(provisional, "The WAV is available before background analysis")
+        #expect(visible.analysisMode == nil)
+        await indexer.setRecordingActive(false)
         var iterator = events.makeAsyncIterator()
         let first = try #require(await iterator.next())
         guard case let .indexed(track) = first else {
             Issue.record("Initial import failed: \(first)")
             return
         }
-        let beats = root.appending(path: "Beats")
         let copy = URL(fileURLWithPath: track.path)
+        #expect(track.id == visible.id)
         #expect(copy.path.hasPrefix(beats.path + "/"))
         #expect(copy.lastPathComponent == "Existing.WAV")
         #expect(try Data(contentsOf: copy) == Data([1, 2, 3]))

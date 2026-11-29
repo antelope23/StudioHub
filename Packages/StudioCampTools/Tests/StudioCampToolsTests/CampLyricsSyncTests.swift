@@ -77,6 +77,25 @@ import Vision
     #expect(reopened.text == session.text)
 }
 
+@Test @MainActor func unsavedLyricsFollowTheSameProjectToItsNewMountPath() throws {
+    let directory = try makeCampTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let original = directory.appending(path: "Before", directoryHint: .isDirectory)
+    let remounted = directory.appending(path: "After", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: original, withIntermediateDirectories: false)
+    let session = try CampLyricsSession(project: .init(folder: original, title: "Camp", beatID: "beat"))
+    session.setText("Intro\nUnsaved punch-in")
+    session.setPunchInLine(1)
+    try FileManager.default.moveItem(at: original, to: remounted)
+    session.suspendProjectStorage()
+    try session.resumeProjectStorage(at: remounted)
+
+    let reopened = try CampLyricsSession(project: session.project)
+    #expect(session.project.folder == remounted)
+    #expect(reopened.text == "Intro\nUnsaved punch-in")
+    #expect(reopened.punchInLine == 1)
+}
+
 @Test @MainActor func teleprompterServesPageAndPushesEditsToTwoClients() async throws {
     let directory = try makeCampTestDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

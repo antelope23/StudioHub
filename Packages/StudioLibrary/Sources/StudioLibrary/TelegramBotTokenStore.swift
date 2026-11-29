@@ -2,7 +2,8 @@ import Foundation
 import Security
 
 public struct TelegramBotTokenStore: Sendable {
-    private let account: String
+    public static let service = "com.studiohub.library.telegram"
+    public let account: String
 
     public init(account: String = "beat-sync") {
         self.account = account
@@ -34,7 +35,7 @@ public struct TelegramBotTokenStore: Sendable {
     private var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.studiohub.library.telegram",
+            kSecAttrService as String: Self.service,
             kSecAttrAccount as String: account,
         ]
     }

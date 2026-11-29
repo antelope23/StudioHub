@@ -210,18 +210,25 @@ import Testing
         },
         telegram: TelegramAudioClient(readToken: { "42:fixture" }) { request, body in
             await activity.didUpload()
-            #expect(try String(contentsOf: body, encoding: .utf8).contains("prepared-audio"))
+            let multipart = try String(contentsOf: body, encoding: .utf8)
+            #expect(multipart.contains("prepared-audio"))
+            #expect(multipart.contains("140 BPM · F# minor · -14.5 LUFS"))
             let url = try #require(request.url)
             return (Data(#"{"ok":true,"result":{"message_id":97}}"#.utf8), try httpResponse(url, status: 200))
         },
-        temporaryDirectory: directory
+        temporaryDirectory: directory,
+        analyzeBounce: { source in
+            #expect(source == input)
+            return .init(bpm: 140, key: "F# minor", lufs: -14.5)
+        }
     )
     try bot.start()
     defer { bot.stop() }
 
     try await waitForActivity { await activity.encodes == 1 }
     #expect(await activity.uploads == 0)
-    let receipt = try await bot.sendLatest(CampBounceDelivery(chatID: "-123"))
+    let delivery = CampBounceDelivery(chatID: "-123", metadata: .init(bpm: 99, key: "C major", lufs: -20))
+    let receipt = try await bot.sendLatest(delivery)
     #expect(receipt.messageID == 97)
     #expect(receipt.bounce.lastPathComponent == "Mix.wav")
     #expect(await activity.encodes == 1)
