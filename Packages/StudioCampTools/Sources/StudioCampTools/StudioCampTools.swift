@@ -1,1 +1,0 @@
-// StudioCampTools module scaffold.
