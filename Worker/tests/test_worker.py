@@ -57,7 +57,8 @@ def test_subtraction_and_waveform_ensemble_use_the_previous_residual(separation)
     np.testing.assert_allclose(recombined, mix, atol=1e-7)
     assert sf.info(stems["other"]).subtype == "FLOAT"
     assert all(Path(path).parent == ssd.root / "project/stems" for path in stems.values())
-    assert [event["progress"] for event in events] == sorted(event["progress"] for event in events)
+    milestones = [event["progress"] for event in events if event["event"] == "progress"]
+    assert milestones == sorted(milestones)
 
 
 @pytest.mark.parametrize(("mode", "tta", "precision", "overlap"), [

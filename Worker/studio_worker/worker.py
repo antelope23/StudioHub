@@ -13,6 +13,7 @@ from uuid import uuid4
 from .audio import combine, prepare_audio
 from .inference import Quality
 from .models import ModelCatalog
+from .restoration import probe_source
 from .storage import SSD
 
 
@@ -69,6 +70,13 @@ def _models(request, field, defaults):
     return models
 
 
+def _boolean(request, field, default=False):
+    value = request.get(field, default)
+    if type(value) is not bool:
+        raise ValueError(f"{field} must be a boolean.")
+    return value
+
+
 def _stage(catalog, models, source, scratch, output, stems, quality, label, progress, emit):
     runs = []
     for number, model in enumerate(models, start=1):
@@ -83,12 +91,57 @@ def _stage(catalog, models, source, scratch, output, stems, quality, label, prog
     }
 
 
+def _restore(catalog, mix, scratch, output, quality, delimit, invert_clean, emit):
+    def predict(model, source, stem, progress):
+        emit({"event": "progress", "stage": "restoration", "model": model, "progress": progress})
+        directory = scratch / model
+        directory.mkdir()
+        return run_model(catalog, model, source, directory, (stem,), quality)[stem]
+
+    restored = predict("apollo-lew-universal", mix, "restored", 0.025)
+    if delimit:
+        restored = predict("delimit-becruily", restored, "delimit", 0.06)
+    restored_mix = output / "restored_mix.wav"
+    if invert_clean:
+        instrumental = predict("hyperace-v2-inst", restored, "instrument", 0.09)
+        inverted = combine([(restored, 1.0), (instrumental, -1.0)], scratch / "inverted_vocals.wav")
+        cleaned = predict("invert-clean", inverted, "vocals", 0.12)
+        combine([(instrumental, 1.0), (cleaned, 1.0)], restored_mix)
+    else:
+        restored.rename(restored_mix)
+    return restored_mix
+
+
 def run_job(request, ssd, emit):
     if not isinstance(request, dict) or not isinstance(request.get("input"), str) or not request["input"]:
         raise ValueError("Request must include an input audio path.")
     source = Path(request["input"]).expanduser().resolve(strict=True)
     if not source.is_file():
         raise ValueError(f"Input is not an audio file: {source}")
+    action = request.get("action", "separate")
+    if action == "inspect":
+        return {"source": probe_source(source).as_dict()}
+    if action != "separate":
+        raise ValueError("action must be inspect or separate.")
+    restore = _boolean(request, "restore")
+    delimit = _boolean(request, "delimit")
+    invert_clean = _boolean(request, "invert_clean", default=True)
+    try:
+        source_info = probe_source(source)
+    except (RuntimeError, ValueError) as exc:
+        if restore:
+            raise
+        emit({"event": "warning", "code": "source_probe_failed", "message": str(exc)})
+        source_info = None
+    if source_info is not None:
+        emit({"event": "source", **source_info.as_dict()})
+        if restore and not source_info.restoration_available:
+            code = "lossless_source" if source_info.lossless else "restoration_unavailable"
+            message = ("Lossless source detected. MP3 restoration was skipped to preserve the source."
+                       if source_info.lossless else "MP3 restoration requires a known bitrate of 192 kbps or lower.")
+            emit({"event": "warning", "code": code, "message": message})
+            restore = False
+
     quality = Quality.from_request(request.get("quality", "balanced"), request.get("tta", False))
     balanced = quality.mode == "balanced"
     sw = "bs-roformer-sw-fp16" if balanced else "bs-roformer-sw-fp32"
@@ -111,6 +164,8 @@ def run_job(request, ssd, emit):
             mix = scratch / "mix.wav"
             emit({"event": "progress", "stage": "decode", "progress": 0.0})
             prepare_audio(source, mix)
+            if restore:
+                mix = _restore(catalog, mix, scratch, output, quality, delimit, invert_clean, emit)
             stems = _stage(catalog, vocal_models, mix, scratch, output, ("vocals",), quality, "vocals", 0.15, emit)
             vocal_free = combine([(mix, 1.0), (stems["vocals"], -1.0)], output / "vocal_free.wav")
             stems.update(_stage(
@@ -129,6 +184,8 @@ def run_job(request, ssd, emit):
             output.rename(ssd.path(destination))
     return {
         "output_dir": str(destination), "quality": quality.mode,
+        "source": source_info.as_dict() if source_info is not None else None,
+        "restored_mix": str(destination / "restored_mix.wav") if restore else None,
         "stems": {stem: str(destination / file.name) for stem, file in stems.items()},
     }
 

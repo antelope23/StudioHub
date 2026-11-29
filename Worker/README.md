@@ -28,8 +28,8 @@ Launch `Scripts/run_worker.sh`. Send one JSON object per stdin line, for example
 {"id":"job-1","input":"/Volumes/StudioSSD/Beats/demo.wav","output_dir":"outputs/demo","quality":"balanced"}
 ```
 
-The worker emits `progress`, `result` and `error` events as newline-delimited
-JSON. Each echoes the request's `id`. Library logs go to stderr. Set
+The worker emits `source`, `progress`, `warning`, `result` and `error` events
+as newline-delimited JSON. Each echoes the request's `id`. Library logs go to stderr. Set
 `output_dir` to an empty folder under the SSD root or omit it to generate a
 unique directory under `outputs/`.
 
@@ -38,6 +38,17 @@ FP32 and eight windows, with optional `"tta":true`. DSP uses FP32 for both.
 `vocal_models` and `drum_models` accept lists of catalog IDs for sequential
 waveform averaging. Stems, `vocal_free.wav` and `drum_free.wav` are published
 together as 44.1 kHz stereo float WAVs.
+
+## MP3 restoration
+
+With `ffprobe` on PATH, send `{"action":"inspect","input":"…"}` to get the
+codec, bitrate and `restoration_available` before starting a job. Set
+`"restore":true` to run Apollo Lew Universal on MP3s at or below 192 kbps.
+`"delimit":true` adds the De-limiter for brickwalled audio. The final cleaning
+stage applies invert-clean to the estimated vocal residual and rejoins the
+instrumental. Use `"invert_clean":false` to keep the Apollo/Delimit result
+directly. The worker exposes the restored float WAV as `restored_mix` and
+warns when a lossless source is given with restoration enabled.
 
 ```sh
 TMPDIR="$STUDIOHUB_SSD_ROOT/tmp" PYTHONDONTWRITEBYTECODE=1 \
