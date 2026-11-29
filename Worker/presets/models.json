@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "drumsep": {
+    "fallback": "mdx23c-drumsep",
+    "custom_stem": "BS-RoFormer-DrumSep-5stem"
+  },
+  "models": {
+    "bs-roformer-sw-fp32": {
+      "name": "BS-RoFormer-SW (FP32)",
+      "backend": "mlx",
+      "architecture": "bs_roformer",
+      "weights": {
+        "url": "https://huggingface.co/enerjazzer/BS-ROFO-SW-Fixed/resolve/a443a2985534b3bc815ef54a5d446c6a0390f974/BS-Rofo-SW-Fixed.ckpt",
+        "sha256": "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"
+      },
+      "config": {
+        "url": "https://huggingface.co/enerjazzer/BS-ROFO-SW-Fixed/resolve/a443a2985534b3bc815ef54a5d446c6a0390f974/BS-Rofo-SW-Fixed.yaml",
+        "sha256": "f9fada9f94e5ba2d2e4600196299459294bc5f532b314c209cc156ac63e4329b"
+      }
+    },
+    "bs-roformer-sw-fp16": {
+      "name": "BS-RoFormer-SW (FP16)",
+      "backend": "mlx",
+      "architecture": "bs_roformer",
+      "weights": {
+        "url": "https://huggingface.co/lumabeat/bs-roformer-sw/resolve/24f22b26c5adbbef20883f38854e8cefeee0f790/bs_roformer_sw.safetensors",
+        "sha256": "6c8303a829575d03f21562ea185be7b6b23e922052883dec1b9518ca00a920fc"
+      },
+      "config": {
+        "url": "https://huggingface.co/enerjazzer/BS-ROFO-SW-Fixed/resolve/a443a2985534b3bc815ef54a5d446c6a0390f974/BS-Rofo-SW-Fixed.yaml",
+        "sha256": "f9fada9f94e5ba2d2e4600196299459294bc5f532b314c209cc156ac63e4329b"
+      }
+    },
+    "becruily-deux": {
+      "name": "Becruily Deux",
+      "backend": "mlx",
+      "architecture": "mel_band_roformer",
+      "weights": {
+        "url": "https://huggingface.co/becruily/mel-band-roformer-deux/resolve/aec2fffff2ee03d7c0cbde2593276b3172a64757/becruily_deux.ckpt",
+        "sha256": "10255c02295bf3e3865d4ee50ff752d7b19b124ed5fd93b147babc4333eda3aa"
+      },
+      "config": {
+        "url": "https://huggingface.co/becruily/mel-band-roformer-deux/resolve/aec2fffff2ee03d7c0cbde2593276b3172a64757/config.yaml",
+        "sha256": "638cc7c67495a8c19bc6b3347ec350e203b3bfa869dc2e4d369a1ed1a3a7304d"
+      }
+    },
+    "instv7n": {
+      "name": "InstV7n",
+      "backend": "mlx",
+      "architecture": "mel_band_roformer",
+      "weights": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/instrumental/mel_band_roformer_instrumental_instv7n_gabox.ckpt",
+        "sha256": "b0ca36af5d1314be46b56c8a53b6be02f98511fa5d7e3e196fd895755e65be3c"
+      },
+      "config": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/instrumental/mel_band_roformer_instrumental_instv7n_gabox.yaml",
+        "sha256": "4e9b6dd2944e1f598e762f5c6813ac3594e22f7bbacf52651b8e7637b6ca9e28"
+      }
+    },
+    "hyperace-v2-voc": {
+      "name": "HyperACE v2 vocals",
+      "backend": "pymss",
+      "architecture": "bs_roformer",
+      "weights": {
+        "url": "https://huggingface.co/pcunwa/BS-Roformer-HyperACE/resolve/5b1f8283125d5e4a3614d0e3635a636e09c84059/v2_voc/bs_roformer_voc_hyperacev2.ckpt",
+        "sha256": "54cf516f621f2f460bf660ed137e244b8931bf7a2ce85ddceecff816dbc4d668"
+      },
+      "config": {
+        "url": "https://huggingface.co/pcunwa/BS-Roformer-HyperACE/resolve/5b1f8283125d5e4a3614d0e3635a636e09c84059/v2_voc/config.yaml",
+        "sha256": "033e57abee226a480ef410e0631b9fe00e8b7bc9a3bb5fe55659d0b43a238701"
+      }
+    },
+    "hyperace-v2-inst": {
+      "name": "HyperACE v2 instrumental",
+      "backend": "pymss",
+      "architecture": "bs_roformer",
+      "weights": {
+        "url": "https://huggingface.co/pcunwa/BS-Roformer-HyperACE/resolve/5b1f8283125d5e4a3614d0e3635a636e09c84059/v2_inst/bs_roformer_inst_hyperacev2.ckpt",
+        "sha256": "4d61178ef966d2b4e9ad456ffbbc6fd5b2828df07a7af32931142c1a5ff1fe6f"
+      },
+      "config": {
+        "url": "https://huggingface.co/pcunwa/BS-Roformer-HyperACE/resolve/5b1f8283125d5e4a3614d0e3635a636e09c84059/v2_inst/config.yaml",
+        "sha256": "85d10906007df21ee48dbb86faa09205609274eb38ea224dce767e2844d0a934"
+      }
+    },
+    "viperx-1297": {
+      "name": "Viperx 1297",
+      "backend": "mlx",
+      "architecture": "bs_roformer",
+      "weights": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/vocal/vocal_extraction/model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+        "sha256": "5b84f37e8d444c8cb30c79d77f613a41c05868ff9c9ac6c7049c00aefae115aa"
+      },
+      "config": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/vocal/vocal_extraction/model_bs_roformer_ep_317_sdr_12.9755.yaml",
+        "sha256": "3dae086b481bc6adecccb6bdfd2386ffd78708e11c221876a146972cab5b2afe"
+      }
+    },
+    "scnet-xl-ihf": {
+      "name": "SCNet XL IHF",
+      "backend": "pymss",
+      "architecture": "scnet",
+      "weights": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/music_stems/four_stem/model_scnet_ep_36_sdr_10.0891.ckpt",
+        "sha256": "ac25975f0f5704f3d1a3c3c251505b7a0f417a22eafe82773440ee4f7e14b74f"
+      },
+      "config": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/music_stems/four_stem/model_scnet_ep_36_sdr_10.0891.yaml",
+        "sha256": "7640c30cfc9f8a1047561b4188278453405b5c36e71ce370e35879672604d1e9"
+      }
+    },
+    "mdx23c-drumsep": {
+      "name": "MDX23C-DrumSep",
+      "backend": "mlx",
+      "architecture": "mdx23c",
+      "weights": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/music_stems/drum_stems/MDX23C-DrumSep-aufr33-jarredou.ckpt",
+        "sha256": "d2a4aa53eb584d21eead358a4e66d1882ad182911be018f052b5da73be9096d0"
+      },
+      "config": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/music_stems/drum_stems/MDX23C-DrumSep-aufr33-jarredou.yaml",
+        "sha256": "e73f5acc0abe6f0ecbcb8b62de7905228ca6f6a5b28d43f1c035de922f86b4d0"
+      }
+    },
+    "apollo-lew-universal": {
+      "name": "Apollo (Lew Universal)",
+      "backend": "pymss",
+      "architecture": "apollo",
+      "weights": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/experimental_general/apollo_model_uni.ckpt",
+        "sha256": "11433256eca90143d32f1108d156ac756fd0201fbc69e5f736def4062fb52186"
+      },
+      "config": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/experimental_general/apollo_model_uni.yaml",
+        "sha256": "b8907db2acddef203f3e3c17fd71c2025a32732c7693988e74a7781515a699dd"
+      }
+    },
+    "delimit-becruily": {
+      "name": "Delimit becruily",
+      "backend": "pymss",
+      "architecture": "bs_roformer",
+      "weights": {
+        "url": "https://huggingface.co/becruily/bs-roformer-delimit/resolve/bc2273655e895ed9f459057cbdeb2dc1cc33c412/becruily_delimit.ckpt",
+        "sha256": "c10473cc54c18d525f0514ff63dad57a47a65f26c89d7a2f262e9c61a2129d82"
+      },
+      "config": {
+        "url": "https://huggingface.co/becruily/bs-roformer-delimit/resolve/bc2273655e895ed9f459057cbdeb2dc1cc33c412/config_becruily_delimit.yaml",
+        "sha256": "2079f6e6a61c9bd442c9802e1cc17c4d6ffd6fa90f9e44da8930b884da2c576b"
+      }
+    },
+    "invert-clean": {
+      "name": "Mel-Roformer invert-clean",
+      "backend": "pymss",
+      "architecture": "mel_band_roformer",
+      "weights": {
+        "url": "https://huggingface.co/becruily/mel-band-roformer-invert-clean/resolve/d5c64d98138e8e2e2770869a4a4bb1365b9707c9/becruily_invert_clean.ckpt",
+        "sha256": "1b57697b744d958d915990216d7e32dc1139d1a77b3263ed51de9b07f5e586aa"
+      },
+      "config": {
+        "url": "https://huggingface.co/becruily/mel-band-roformer-invert-clean/resolve/d5c64d98138e8e2e2770869a4a4bb1365b9707c9/config_becruily_invert_clean.yaml",
+        "sha256": "d5a9551d1f1d1b2f0ac4b911a62d6deb36bbe3b965dadb6207dbe19ba002b547"
+      }
+    },
+    "dereverb-anvuew": {
+      "name": "DeReverb anvuew",
+      "backend": "mlx",
+      "architecture": "mel_band_roformer",
+      "weights": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/reverb_echo_control/dereverb/dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt",
+        "sha256": "9262877b87e9ebb0fb808a456b0a411fa677f5df31c8383c1254af531c078970"
+      },
+      "config": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/reverb_echo_control/dereverb/dereverb_mel_band_roformer_anvuew_sdr_19.1729.yaml",
+        "sha256": "f0c577433cfe3be440a0df33153678d40a1ba44b195c5304f642cdebbf3f55cf"
+      }
+    },
+    "denoise-gabox": {
+      "name": "DeNoise Gabox",
+      "backend": "mlx",
+      "architecture": "mel_band_roformer",
+      "weights": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/cleanup/noise_bleed_control/mel_band_roformer_denoise_debleed_gabox.ckpt",
+        "sha256": "91aa7a546ed2e93482e4629c982d35b0d258bb3de6eeab497fd91658cc86c7fd"
+      },
+      "config": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/cleanup/noise_bleed_control/mel_band_roformer_denoise_debleed_gabox.yaml",
+        "sha256": "4e9b6dd2944e1f598e762f5c6813ac3594e22f7bbacf52651b8e7637b6ca9e28"
+      }
+    },
+    "karaoke-anvuew": {
+      "name": "Karaoke anvuew",
+      "backend": "mlx",
+      "architecture": "bs_roformer",
+      "weights": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/karaoke/bs_roformer_karaoke_anvuew.ckpt",
+        "sha256": "206d04757cb5f75ca3b55f8a0a48f5c26aa2351d4ff3c7adbfc9affa30ea3ae4"
+      },
+      "config": {
+        "url": "https://huggingface.co/baicai1145/pymss/resolve/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/karaoke/bs_roformer_karaoke_anvuew.yaml",
+        "sha256": "14d6df6dcf9ddf2eb27f60aa3f26ba3e614996747e291ed46cd70bf453adf722"
+      }
+    }
+  }
+}
