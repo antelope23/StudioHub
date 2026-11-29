@@ -1,0 +1,39 @@
+# macOS & Xcode
+.DS_Store
+DerivedData/
+build/
+*.xcuserdata
+*.xcscmblueprint
+xcuserdata/
+.swiftpm/
+.build/
+
+# Secrets & Signing
+.env
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+
+# Python & ML artifacts (must stay on External SSD)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.ckpt
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.bin
+
+# Audio & Large Media
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.aiff
+*.mid
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
