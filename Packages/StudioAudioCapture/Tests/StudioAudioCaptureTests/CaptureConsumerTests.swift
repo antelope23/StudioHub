@@ -1,8 +1,34 @@
 import AVFoundation
+import CStudioCapture
 import CoreAudio
 import Foundation
 import Testing
 @testable import StudioAudioCapture
+
+@Test func ioProcCopiesOnlyTheSelectedBuffer() throws {
+    let source = try CaptureSource(bufferIndex: 1)
+    let context = try source.attach()
+    let inputs = AudioBufferList.allocate(maximumBuffers: 2)
+    defer { inputs.unsafeMutablePointer.deallocate() }
+    inputs.count = 2
+    var hardware: [Float] = [0.75, 0.8, 0.9, 1]
+    var tap: [Float] = [0.25, -0.25, 0.5, -0.5]
+    hardware.withUnsafeMutableBytes { hardwareBytes in
+        tap.withUnsafeMutableBytes { tapBytes in
+            inputs[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 16, mData: hardwareBytes.baseAddress)
+            inputs[1] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 16, mData: tapBytes.baseAddress)
+            var output = AudioBufferList()
+            let timestamp = AudioTimeStamp()
+            withUnsafePointer(to: timestamp) { time in
+                _ = studio_capture_io_proc(22, time, inputs.unsafeMutablePointer, time, &output, time, context)
+            }
+        }
+    }
+    var copied = [Float](repeating: 0, count: 4)
+    let result = studio_capture_source_read(source.storage, CaptureReader.shadowPlay.rawValue, &copied, 2)
+    #expect(result.frames_read == 2)
+    #expect(copied == tap)
+}
 
 @Test func theVerifiedStereoTapFeedsAllThreeConsumers() async throws {
     let hal = MockHAL()
@@ -10,11 +36,13 @@ import Testing
     try await engine.start()
     let context = try #require(hal.callbackContext)
     let hostFrequency = AudioGetHostClockFrequency()
-    let samples = stereoSignal(frames: 12_000) { index in
-        0.25 * sin(2 * .pi * 440 * Double(index) / 48_000)
+    let samples = stereoSignal(frames: 8_000) { index in
+        0.25 * sin(2 * .pi * 480 * Double(index) / 48_000)
     }
-    feedPCM(context: context, samples: samples, hostTime: 100)
-    feedPCM(context: context, samples: samples, sampleTime: 12_000, hostTime: 100 + UInt64(hostFrequency / 4))
+    for block in 0..<3 {
+        feedPCM(context: context, samples: samples, sampleTime: Double(block * 8_000),
+                hostTime: 100 + UInt64(Double(block) * hostFrequency / 6))
+    }
     _ = await engine.status()
 
     let meter = try #require(await engine.meteringSnapshot())
@@ -28,7 +56,8 @@ import Testing
 
     let history = try #require(await engine.shadowPlaySnapshot())
     #expect(history.frameCount == 24_000)
-    #expect(history.pcm == samples.withUnsafeBytes { Data($0) } + samples.withUnsafeBytes { Data($0) })
+    let block = samples.withUnsafeBytes { Data($0) }
+    #expect(history.pcm == block + block + block)
     try await engine.stop()
 }
 

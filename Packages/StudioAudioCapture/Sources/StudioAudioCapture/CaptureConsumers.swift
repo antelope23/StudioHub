@@ -2,7 +2,13 @@ import CStudioCapture
 import CStudioDSP
 import Dispatch
 
-protocol PCMProcessor: AnyObject, SendableMetatype {
+#if compiler(>=6.2)
+protocol PCMProcessorMetatype: SendableMetatype {}
+#else
+protocol PCMProcessorMetatype {}
+#endif
+
+protocol PCMProcessor: AnyObject, PCMProcessorMetatype {
     func consume(_ pcm: UnsafeBufferPointer<Float>)
     func reset()
 }

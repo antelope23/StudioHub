@@ -27,6 +27,8 @@ typedef struct {
 } StudioCaptureObservation;
 
 StudioCaptureObservation studio_capture_source_observe(const StudioCaptureSource *source);
+// Control queue only. Consumer reads drop all PCM published before this boundary.
+void studio_capture_source_discard_buffered_pcm(StudioCaptureSource *source);
 
 typedef struct {
     size_t frames_read;

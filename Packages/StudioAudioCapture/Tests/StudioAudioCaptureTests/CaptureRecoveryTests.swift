@@ -59,6 +59,18 @@ func routeChangeRebuildsInTeardownOrder(property: HALProperty) async throws {
     try await engine.stop()
 }
 
+@Test func memberChangesInNestedAggregatesTriggerRebuild() async throws {
+    let hal = MockHAL()
+    hal.subdevices = [10: [11], 11: [12]]
+    let engine = ProcessTapEngine(hal: hal)
+    try await engine.start()
+    hal.subdevices[11] = [14]
+    #expect(hal.emit(HALProperty(11, kAudioAggregateDevicePropertyActiveSubDeviceList)))
+    _ = await engine.status()
+    #expect(hal.configuration?.subdeviceUIDs == ["device-14"])
+    try await engine.stop()
+}
+
 @Test func timestampsOverrideAStaleNominalRateAfterEachRebuild() async throws {
     let hal = MockHAL()
     let engine = ProcessTapEngine(hal: hal)
@@ -85,6 +97,29 @@ func routeChangeRebuildsInTeardownOrder(property: HALProperty) async throws {
         return
     }
     #expect(second.effective == 44_100)
+    try await engine.stop()
+}
+
+@Test func aSingleBadTimestampWindowCannotLockTheEffectiveRate() async throws {
+    let hal = MockHAL()
+    let engine = ProcessTapEngine(hal: hal)
+    try await engine.start()
+    let context = try #require(hal.callbackContext)
+    let hostFrequency = AudioGetHostClockFrequency()
+    let pcm = [Float](repeating: 0.5, count: 19_200)
+    for (block, seconds) in [0.0, 0.12, 0.32, 0.52].enumerated() {
+        // The first host interval incorrectly implies 80 kHz.
+        feedPCM(context: context, samples: pcm, sampleTime: Double(block * 9_600),
+                hostTime: 100 + UInt64(seconds * hostFrequency))
+        if block == 1 {
+            #expect(await engine.status() == .verifyingSampleRate(nominal: 48_000))
+        }
+    }
+    guard case .running(let rate) = await engine.status() else {
+        Issue.record("The two consistent input intervals should resolve the sample rate")
+        return
+    }
+    #expect(rate.effective == 48_000)
     try await engine.stop()
 }
 
@@ -140,6 +175,38 @@ func routeChangeRebuildsInTeardownOrder(property: HALProperty) async throws {
     #expect(hal.events.isEmpty)
 }
 
+@Test func shadowPlayDropsOldHistoryWhenInputSampleTimeJumps() async throws {
+    let hal = MockHAL()
+    let engine = ProcessTapEngine(hal: hal)
+    try await engine.start()
+    let context = try #require(hal.callbackContext)
+    let hostFrequency = AudioGetHostClockFrequency()
+    let pcm = [Float](repeating: 0.25, count: 16_000)
+    for block in 0..<3 {
+        feedPCM(context: context, samples: pcm, sampleTime: Double(block * 8_000),
+                hostTime: 100 + UInt64(Double(block) * hostFrequency / 6))
+    }
+    #expect(await engine.shadowPlaySnapshot()?.frameCount == 24_000)
+
+    feedPCM(context: context, samples: [1, -1], sampleTime: 48_000, hostTime: 100 + UInt64(hostFrequency))
+    #expect(await engine.shadowPlaySnapshot()?.frameCount == 1)
+    try await engine.stop()
+}
+
+@Test func stalledCallbackCannotExportOldShadowPlayAudio() async throws {
+    let clock = TestCaptureClock()
+    let hal = MockHAL()
+    let engine = ProcessTapEngine(hal: hal, now: clock.now)
+    try await engine.start()
+    let context = try #require(hal.callbackContext)
+    feedClock(context: context, rate: 48_000)
+    #expect(await engine.shadowPlaySnapshot() != nil)
+    clock.advance(by: .seconds(2))
+    #expect(await engine.status() == .zeroStream(.noFrames))
+    #expect(await engine.shadowPlaySnapshot() == nil)
+    try await engine.stop()
+}
+
 private final class TestCaptureClock: Sendable {
     private let time = Mutex(ContinuousClock.now)
 
@@ -149,9 +216,13 @@ private final class TestCaptureClock: Sendable {
 
 private func feedClock(context: UnsafeMutableRawPointer, rate: Double, contents: Float = 0.5) {
     let frequency = AudioGetHostClockFrequency()
-    feedPCM(context: context, samples: [contents, contents], sampleTime: 10, hostTime: 100)
-    feedPCM(context: context, samples: [contents, contents], sampleTime: rate / 4 + 10,
-            hostTime: 100 + UInt64(frequency / 4))
+    let frames = Int(rate / 8)
+    let pcm = [Float](repeating: contents, count: 2 * frames)
+    for block in 0..<3 {
+        feedPCM(context: context, samples: block < 2 ? pcm : [contents, contents],
+                sampleTime: Double(block * frames) + 10,
+                hostTime: 100 + UInt64(Double(block * frames) * frequency / rate))
+    }
 }
 
 func feedPCM(

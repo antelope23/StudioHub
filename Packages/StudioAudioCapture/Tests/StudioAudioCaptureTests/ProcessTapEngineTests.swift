@@ -119,14 +119,49 @@ import Testing
             hardwareInputs: [.init(channels: 2, terminalType: 0x201)],
             aggregateInputs: [
                 .init(layout: .init(channels: 2, terminalType: 0), startingChannel: 1, stereoFloatPCM: true),
-                .init(layout: .init(channels: 2, terminalType: 0x201), startingChannel: 3, stereoFloatPCM: true),
+                .init(layout: .init(channels: 2, terminalType: 0x202), startingChannel: 3, stereoFloatPCM: true),
             ],
             outputCount: 1, activeTapCount: 1
         )
     }
 }
 
-final class MockHAL: ProcessTapHAL, @unchecked Sendable {
+@Test func alreadyStoppedHALDeviceCanStillBeTornDown() async throws {
+    let hal = MockHAL()
+    let engine = ProcessTapEngine(hal: hal)
+    try await engine.start()
+    hal.stopError = .coreAudio(kAudioHardwareNotRunningError)
+    try await engine.stop()
+    #expect(hal.events.suffix(4) == ["stop", "destroyIOProc", "destroyAggregate", "destroyTap"])
+}
+
+@Test func ambiguousStereoHardwareAndTapInputsFailClosed() {
+    #expect(throws: AudioCaptureError.tapStreamUnavailable) {
+        try TapStreamPlan(
+            hardwareInputs: [.init(channels: 2, terminalType: 0)],
+            aggregateInputs: [
+                .init(layout: .init(channels: 2, terminalType: 0), startingChannel: 1, stereoFloatPCM: true),
+                .init(layout: .init(channels: 2, terminalType: 0), startingChannel: 3, stereoFloatPCM: true),
+            ],
+            outputCount: 1, activeTapCount: 1
+        )
+    }
+}
+
+@Test func tapOrderCanChangeWithoutEnablingTheHardwareInput() throws {
+    let plan = try TapStreamPlan(
+        hardwareInputs: [.init(channels: 2, terminalType: 0x201)],
+        aggregateInputs: [
+            .init(layout: .init(channels: 2, terminalType: 0), startingChannel: 1, stereoFloatPCM: true),
+            .init(layout: .init(channels: 2, terminalType: 0x201), startingChannel: 3, stereoFloatPCM: true),
+        ],
+        outputCount: 1, activeTapCount: 1
+    )
+    #expect(plan.tapIndex == 0)
+    #expect(plan.inputUsage == [true, false])
+}
+
+final class MockHAL: ProcessTapHAL, DAWRecordingHAL, @unchecked Sendable {
     struct Failure: Error {}
 
     // Set fixture inputs between awaited operations. Log mutations are serialized by the engine.
@@ -136,7 +171,12 @@ final class MockHAL: ProcessTapHAL, @unchecked Sendable {
     var inputDevice: AudioObjectID = 30
     var audioProcesses: [AudioObjectID] = []
     var outputProcesses: Set<AudioObjectID> = []
+    var bundleIDs: [AudioObjectID: String] = [:]
+    var activeInputProcesses: Set<AudioObjectID> = []
+    var processInputs: [AudioObjectID: [AudioObjectID]] = [:]
+    var runningInputDevices: Set<AudioObjectID> = []
     var failedOperation: String?
+    var stopError: AudioCaptureError?
     var inputStreamCount = 1
     var outputStreamCount = 0
     private(set) var outputUsage: [Bool] = []
@@ -157,6 +197,10 @@ final class MockHAL: ProcessTapHAL, @unchecked Sendable {
     func defaultInputDevice() throws -> AudioObjectID { inputDevice }
     func processObjects() throws -> [AudioObjectID] { audioProcesses }
     func processExpectsOutput(_ process: AudioObjectID) -> Bool { outputProcesses.contains(process) }
+    func bundleIdentifier(for process: AudioObjectID) -> String? { bundleIDs[process] }
+    func processHasActiveInput(_ process: AudioObjectID) throws -> Bool { activeInputProcesses.contains(process) }
+    func inputDevices(for process: AudioObjectID) throws -> [AudioObjectID] { processInputs[process, default: []] }
+    func deviceIsRunningSomewhere(_ device: AudioObjectID) throws -> Bool { runningInputDevices.contains(device) }
     func objectExists(_ object: AudioObjectID) -> Bool { true }
 
     func listen(to property: HALProperty, queue: DispatchQueue, change: @escaping @Sendable () -> Void) throws
@@ -241,7 +285,10 @@ final class MockHAL: ProcessTapHAL, @unchecked Sendable {
     }
 
     func start(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws { try record("start") }
-    func stop(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws { try record("stop") }
+    func stop(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws {
+        try record("stop")
+        if let stopError { throw stopError }
+    }
     func destroyIOProc(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws { try record("destroyIOProc") }
     func destroyAggregate(_ device: AudioObjectID) throws { try record("destroyAggregate") }
     func destroyTap(_ tap: AudioObjectID) throws { try record("destroyTap") }

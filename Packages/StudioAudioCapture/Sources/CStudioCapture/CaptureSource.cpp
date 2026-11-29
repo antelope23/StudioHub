@@ -25,12 +25,16 @@ struct StudioCaptureSource {
     const double secondsPerHostTick;
     uint64_t referenceHostTime = 0;
     double referenceSampleTime = 0;
+    double previousRate = 0;
+    double expectedSampleTime = 0;
+    bool hasExpectedSampleTime = false;
     std::atomic<uint64_t> receivedFrames{0};
     std::atomic<double> measuredRate{0};
     std::atomic<bool> hasSignal{false};
     uintptr_t cookie = 0;
-    uint64_t publishedFrames = 0;
+    std::atomic<uint64_t> publishedFrames{0};
     std::atomic<uint64_t> lossBoundary{0};
+    std::atomic<uint64_t> watchdogBoundary{0};
     std::array<ReaderPosition, readerCount> readers{};
 
     void observeTimestamp(const AudioTimeStamp &timestamp) {
@@ -39,6 +43,7 @@ struct StudioCaptureSource {
             timestamp.mSampleTime <= referenceSampleTime) {
             referenceHostTime = timestamp.mHostTime;
             referenceSampleTime = timestamp.mSampleTime;
+            previousRate = 0;
             return;
         }
 
@@ -47,18 +52,43 @@ struct StudioCaptureSource {
         const double rate = (timestamp.mSampleTime - referenceSampleTime) / seconds;
         referenceHostTime = timestamp.mHostTime;
         referenceSampleTime = timestamp.mSampleTime;
-        if (seconds <= 1 && rate >= 8'000 && rate <= 384'000) {
-            measuredRate.store(rate, std::memory_order_release);
+        if (seconds > 1 || rate < 8'000 || rate > 384'000) {
+            previousRate = 0;
+            return;
         }
+        // Confirm two intervals before publishing the input clock. A startup
+        // timestamp jump must not determine the meter and WAV sample rate.
+        if (std::abs(rate - previousRate) <= rate * 0.003) {
+            measuredRate.store(0.5 * (rate + previousRate), std::memory_order_release);
+        }
+        previousRate = rate;
+    }
+
+    void markGap() {
+        lossBoundary.store(publishedFrames.load(std::memory_order_relaxed), std::memory_order_release);
+        hasExpectedSampleTime = false;
+        referenceHostTime = 0;
+        previousRate = 0;
     }
 
     void receive(const AudioBuffer &buffer, const AudioTimeStamp &timestamp) {
         constexpr size_t frameBytes = channelCount * sizeof(float);
         if (buffer.mData == nullptr || buffer.mNumberChannels != channelCount ||
-            buffer.mDataByteSize == 0 || buffer.mDataByteSize % frameBytes != 0) return;
+            buffer.mDataByteSize == 0 || buffer.mDataByteSize % frameBytes != 0) {
+            markGap();
+            return;
+        }
 
         const auto *samples = static_cast<const float *>(buffer.mData);
         const size_t frames = buffer.mDataByteSize / frameBytes;
+        const bool hasSampleTime = (timestamp.mFlags & kAudioTimeStampSampleTimeValid) != 0 &&
+            std::isfinite(timestamp.mSampleTime);
+        if (hasSampleTime && hasExpectedSampleTime && std::abs(timestamp.mSampleTime - expectedSampleTime) > 1) {
+            markGap();
+        }
+        hasExpectedSampleTime = hasSampleTime;
+        if (hasSampleTime) expectedSampleTime = timestamp.mSampleTime + static_cast<double>(frames);
+
         if (!hasSignal.load(std::memory_order_relaxed)) {
             for (size_t i = 0; i < frames * channelCount; ++i) {
                 if (samples[i] == 0 || !std::isfinite(samples[i])) continue;
@@ -70,9 +100,10 @@ struct StudioCaptureSource {
             observeTimestamp(timestamp);
         }
         if (studio_dsp_ring_write(pcm, samples, frames)) {
-            publishedFrames += frames;
+            const auto position = publishedFrames.load(std::memory_order_relaxed);
+            publishedFrames.store(position + frames, std::memory_order_release);
         } else {
-            lossBoundary.store(publishedFrames, std::memory_order_release);
+            lossBoundary.store(publishedFrames.load(std::memory_order_relaxed), std::memory_order_release);
         }
         receivedFrames.fetch_add(frames, std::memory_order_release);
     }
@@ -153,13 +184,18 @@ StudioCaptureObservation studio_capture_source_observe(const StudioCaptureSource
             source->hasSignal.load(std::memory_order_acquire)};
 }
 
+void studio_capture_source_discard_buffered_pcm(StudioCaptureSource *source) {
+    source->watchdogBoundary.store(source->publishedFrames.load(std::memory_order_acquire), std::memory_order_release);
+}
+
 StudioCaptureRead studio_capture_source_read(StudioCaptureSource *source, size_t index,
                                              float *output, size_t frameCapacity) {
     if (index >= readerCount) return {};
     auto &reader = source->readers[index];
     const auto result = studio_dsp_ring_read(source->pcm, index, output, frameCapacity);
     const uint64_t start = reader.nextFrame + result.frames_overrun;
-    const uint64_t boundary = source->lossBoundary.load(std::memory_order_acquire);
+    const uint64_t boundary = std::max(source->lossBoundary.load(std::memory_order_acquire),
+                                       source->watchdogBoundary.load(std::memory_order_acquire));
     const auto skip = boundary > start ? std::min<uint64_t>(boundary - start, result.frames_read) : 0;
     const bool discontinuity = result.frames_overrun > 0 || boundary != reader.lossBoundary;
     reader.nextFrame = start + result.frames_read;
@@ -167,7 +203,7 @@ StudioCaptureRead studio_capture_source_read(StudioCaptureSource *source, size_t
     return {result.frames_read, static_cast<size_t>(skip), discontinuity};
 }
 
-OSStatus studio_capture_io_proc(AudioObjectID, const AudioTimeStamp *now, const AudioBufferList *input,
+OSStatus studio_capture_io_proc(AudioObjectID, const AudioTimeStamp *, const AudioBufferList *input,
                                const AudioTimeStamp *inputTime, AudioBufferList *, const AudioTimeStamp *,
                                void *clientData) {
     if (clientData == nullptr) return noErr;
@@ -181,9 +217,9 @@ OSStatus studio_capture_io_proc(AudioObjectID, const AudioTimeStamp *now, const 
     auto &source = *slot.source;
     if (source.inputBufferIndex < input->mNumberBuffers) {
         const auto &buffer = input->mBuffers[source.inputBufferIndex];
-        constexpr auto required = kAudioTimeStampSampleHostTimeValid;
-        const auto *timestamp = (inputTime->mFlags & required) == required ? inputTime : now;
-        source.receive(buffer, *timestamp);
+        source.receive(buffer, *inputTime);
+    } else {
+        source.markGap();
     }
     slot.state.fetch_and(~inCallback, std::memory_order_release);
     return noErr;

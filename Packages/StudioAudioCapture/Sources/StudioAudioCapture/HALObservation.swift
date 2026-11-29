@@ -31,6 +31,49 @@ protocol AudioHALListening: Sendable {
     func processObjects() throws -> [AudioObjectID]
 }
 
+/// Confined to the owner's control queue. Generations discard already queued notifications.
+struct HALObservations {
+    private struct Watch {
+        let id: UInt64
+        let observation: HALObservation
+    }
+
+    private var watches: [HALProperty: Watch] = [:]
+    private var nextID: UInt64 = 0
+
+    func contains(_ property: HALProperty) -> Bool { watches[property] != nil }
+
+    func isCurrent(_ property: HALProperty, id: UInt64) -> Bool { watches[property]?.id == id }
+
+    mutating func update(
+        _ properties: [HALProperty], hal: any AudioHALListening, queue: DispatchQueue,
+        change: @escaping @Sendable (HALProperty, UInt64) -> Void
+    ) {
+        let desired = Set(properties)
+        for property in Array(watches.keys) where !desired.contains(property) {
+            let observation = watches.removeValue(forKey: property)?.observation
+            if hal.objectExists(property.object) { observation?.remove() }
+        }
+        for property in properties where watches[property] == nil {
+            nextID &+= 1
+            let id = nextID
+            if let observation = try? hal.listen(to: property, queue: queue, change: { change(property, id) }) {
+                watches[property] = Watch(id: id, observation: observation)
+            }
+        }
+    }
+
+    mutating func cancel(hal: any AudioHALListening) {
+        for (property, watch) in watches where hal.objectExists(property.object) {
+            watch.observation.remove()
+        }
+        invalidate()
+    }
+
+    /// The service reset invalidates all registrations and their object IDs.
+    mutating func invalidate() { watches.removeAll() }
+}
+
 extension CoreAudioHAL {
     func defaultInputDevice() throws -> AudioObjectID {
         try property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, initial: 0)

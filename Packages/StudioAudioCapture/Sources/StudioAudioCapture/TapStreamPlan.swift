@@ -17,19 +17,27 @@ struct TapStreamPlan {
     let outputUsage: [Bool]
 
     init(hardwareInputs: [Layout], aggregateInputs: [Input], outputCount: Int, activeTapCount: Int) throws {
-        // HAL exposes the member devices' input streams in composition order, then the tap.
-        // Starting channel numbers can contain gaps for inactive hardware channels.
+        // Removing the tap must leave an exact match for the member input layout.
+        // Starting channel numbers may contain gaps for inactive hardware channels.
         guard activeTapCount == 1, aggregateInputs.count == hardwareInputs.count + 1,
-              let tap = aggregateInputs.last, tap.stereoFloatPCM,
-              tap.layout.terminalType == kAudioStreamTerminalTypeUnknown,
-              aggregateInputs.dropLast().map(\.layout) == hardwareInputs,
               zip(aggregateInputs, aggregateInputs.dropFirst()).allSatisfy({
                   UInt64($0.startingChannel) + UInt64($0.layout.channels) <= UInt64($1.startingChannel)
               }) else {
             throw AudioCaptureError.tapStreamUnavailable
         }
-        tapIndex = hardwareInputs.count
-        inputUsage = Array(repeating: false, count: tapIndex) + [true]
+        let candidates = aggregateInputs.indices.filter { index in
+            let stream = aggregateInputs[index]
+            guard stream.stereoFloatPCM, stream.layout.terminalType == kAudioStreamTerminalTypeUnknown else {
+                return false
+            }
+            return aggregateInputs.indices.lazy.filter { $0 != index }.map { aggregateInputs[$0].layout }
+                .elementsEqual(hardwareInputs)
+        }
+        guard candidates.count == 1, let selected = candidates.first else {
+            throw AudioCaptureError.tapStreamUnavailable
+        }
+        tapIndex = selected
+        inputUsage = aggregateInputs.indices.map { $0 == selected }
         outputUsage = Array(repeating: false, count: outputCount)
     }
 }

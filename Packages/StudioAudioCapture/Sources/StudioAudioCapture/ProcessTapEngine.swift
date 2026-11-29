@@ -33,9 +33,9 @@ public final class ProcessTapEngine: @unchecked Sendable {
     private var needsReconnect = false
     private var retryAt: ContinuousClock.Instant?
     private var retryDelay: Duration = .milliseconds(250)
-    private var watches: [HALProperty: Watch] = [:]
-    private var nextWatchID: UInt64 = 0
+    private var watches = HALObservations()
     private var watchesDirty = true
+    private var watchRetryAt: ContinuousClock.Instant?
     private var processActivityDirty = true
     private var outputProcesses: [AudioObjectID] = []
     private var expectsSignal = false
@@ -131,17 +131,18 @@ public final class ProcessTapEngine: @unchecked Sendable {
         let ownProcess = try hal.processObject(for: getpid())
         guard ownProcess != kAudioObjectUnknown else { throw AudioCaptureError.hostProcessUnavailable }
         let output = try hal.defaultOutputDevice()
-        let devices = try flattenedDevices(output)
+        let route = try topology(of: output)
+        guard !route.leaves.isEmpty else { throw AudioCaptureError.outputDeviceUnavailable }
 
         let tap = try hal.createTap(excluding: ownProcess)
         session.tap = tap
         session.ownProcess = ownProcess
-        session.routeDevices = Set(devices.map(\.id) + [output])
+        session.route = route
         let format = try hal.tapFormat(tap)
         guard isStereoFloatPCM(format) else { throw AudioCaptureError.unsupportedTapFormat }
         let configuration = CaptureAggregateConfiguration(
             tapUID: try hal.tapUID(tap),
-            subdeviceUIDs: devices.map(\.uid)
+            subdeviceUIDs: route.leaves
         )
         let aggregate = try hal.createAggregate(configuration)
         session.aggregate = aggregate
@@ -162,24 +163,23 @@ public final class ProcessTapEngine: @unchecked Sendable {
         health = CaptureHealth(nominalRate: format.mSampleRate, startedAt: now())
     }
 
-    private func flattenedDevices(_ output: AudioObjectID) throws -> [(id: AudioObjectID, uid: String)] {
-        var visited = Set<AudioObjectID>()
+    private func topology(of root: AudioObjectID) throws -> RouteTopology {
+        var route = RouteTopology()
         var seenUIDs = Set<String>()
-        var devices: [(AudioObjectID, String)] = []
 
         func visit(_ device: AudioObjectID) throws {
-            guard device != kAudioObjectUnknown, visited.insert(device).inserted else { return }
+            guard device != kAudioObjectUnknown, route.devices.insert(device).inserted else { return }
             if let children = try hal.activeSubdevices(of: device) {
+                route.aggregates.insert(device)
                 for child in children { try visit(child) }
             } else {
                 let uid = try hal.deviceUID(device)
-                if seenUIDs.insert(uid).inserted { devices.append((device, uid)) }
+                if seenUIDs.insert(uid).inserted { route.leaves.append(uid) }
             }
         }
 
-        try visit(output)
-        guard !devices.isEmpty else { throw AudioCaptureError.outputDeviceUnavailable }
-        return devices
+        try visit(root)
+        return route
     }
 
     private func closeSession() throws {
@@ -190,7 +190,8 @@ public final class ProcessTapEngine: @unchecked Sendable {
         if let device = session.aggregate, hal.objectExists(device) {
             if let ioProc = session.ioProc {
                 if session.started {
-                    try hal.stop(device: device, ioProc: ioProc)
+                    do { try hal.stop(device: device, ioProc: ioProc) }
+                    catch let error as AudioCaptureError where error == .coreAudio(kAudioHardwareNotRunningError) {}
                     session.started = false
                 }
                 try hal.destroyIOProc(device: device, ioProc: ioProc)
@@ -212,11 +213,9 @@ public final class ProcessTapEngine: @unchecked Sendable {
         captureStatus = .stopped
         timer?.cancel()
         timer = nil
-        for (property, watch) in watches where hal.objectExists(property.object) {
-            watch.observation.remove()
-        }
-        watches.removeAll()
+        watches.cancel(hal: hal)
         watchesDirty = true
+        watchRetryAt = nil
         processActivityDirty = true
         try closeSession()
     }
@@ -236,7 +235,7 @@ public final class ProcessTapEngine: @unchecked Sendable {
             try? reconnect()
             return
         }
-        if watchesDirty { refreshWatches() }
+        if watchesDirty, watchRetryAt.map({ $0 <= now() }) ?? true { refreshWatches() }
         updateHealth()
     }
 
@@ -265,8 +264,15 @@ public final class ProcessTapEngine: @unchecked Sendable {
             kAudioHardwarePropertyServiceRestarted, kAudioHardwarePropertyDefaultOutputDevice,
             kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyProcessObjectList,
         ].map(HALProperty.system)
-        var devices = session.routeDevices
-        if let input = try? hal.defaultInputDevice(), input != kAudioObjectUnknown { devices.insert(input) }
+        var devices = session.route.devices
+        var aggregates = session.route.aggregates
+        if let input = try? hal.defaultInputDevice(), input != kAudioObjectUnknown {
+            devices.insert(input)
+            if let inputRoute = try? topology(of: input) {
+                devices.formUnion(inputRoute.devices)
+                aggregates.formUnion(inputRoute.aggregates)
+            }
+        }
         if let aggregate = session.aggregate { devices.insert(aggregate) }
         let deviceProperties = devices.flatMap { device in
             [HALProperty(device, kAudioDevicePropertyNominalSampleRate), HALProperty(device, kAudioDevicePropertyDeviceIsAlive)]
@@ -274,36 +280,34 @@ public final class ProcessTapEngine: @unchecked Sendable {
         if let processes = try? hal.processObjects() {
             outputProcesses = processes.filter { $0 != session.ownProcess && $0 != kAudioObjectUnknown }
         }
-        let processProperties = outputProcesses.map { HALProperty($0, kAudioProcessPropertyIsRunning) }
-        let desired = Set(systemProperties + deviceProperties + processProperties)
-
-        for property in Array(watches.keys) where !desired.contains(property) {
-            let watch = watches.removeValue(forKey: property)
-            if hal.objectExists(property.object) { watch?.observation.remove() }
+        let membershipProperties = aggregates.flatMap {
+            [HALProperty($0, kAudioAggregateDevicePropertyActiveSubDeviceList),
+             HALProperty($0, kAudioAggregateDevicePropertyMainSubDevice)]
         }
+        let processProperties = outputProcesses.flatMap {
+            [HALProperty($0, kAudioProcessPropertyIsRunning),
+             HALProperty($0, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)]
+        }
+        let required = systemProperties + deviceProperties + membershipProperties + processProperties
         // Install the service watcher first so a restart invalidates later notifications.
-        for property in systemProperties + deviceProperties + processProperties where watches[property] == nil {
-            nextWatchID &+= 1
-            let id = nextWatchID
-            if let observation = try? hal.listen(to: property, queue: controlQueue, change: { [weak self] in
-                self?.propertyChanged(property, watchID: id)
-            }) {
-                watches[property] = Watch(id: id, observation: observation)
-            }
+        watches.update(required, hal: hal, queue: controlQueue) {
+            [weak self] property, id in self?.propertyChanged(property, watchID: id)
         }
-        watchesDirty = systemProperties.contains { watches[$0] == nil }
+        watchesDirty = required.contains { !watches.contains($0) }
+        watchRetryAt = watchesDirty ? now().advanced(by: .seconds(1)) : nil
         processActivityDirty = true
     }
 
     private func propertyChanged(_ property: HALProperty, watchID: UInt64) {
         dispatchPrecondition(condition: .onQueue(controlQueue))
-        guard captureRequested, watches[property]?.id == watchID else { return }
+        guard captureRequested, watches.isCurrent(property, id: watchID) else { return }
         switch property.selector {
-        case kAudioProcessPropertyIsRunning:
+        case kAudioProcessPropertyIsRunning, kAudioProcessPropertyDevices:
             processActivityDirty = true
             return
         case kAudioHardwarePropertyProcessObjectList:
             watchesDirty = true
+            watchRetryAt = nil
             return
         case kAudioHardwarePropertyServiceRestarted:
             // The old server owns these IDs. Retire the local callback without calling HAL teardown.
@@ -311,8 +315,10 @@ public final class ProcessTapEngine: @unchecked Sendable {
             session = Session()
             health = nil
             consumers = nil
-            watches.removeAll()
+            watches.invalidate()
             watchesDirty = true
+            watchRetryAt = nil
+            outputProcesses.removeAll()
         default:
             break
         }
@@ -329,6 +335,9 @@ public final class ProcessTapEngine: @unchecked Sendable {
         }
         if let updated = health?.update(studio_capture_source_observe(source.storage), at: now(),
                                         expectingSignal: expectsSignal) {
+            if updated == .zeroStream(.noFrames), captureStatus != updated {
+                studio_capture_source_discard_buffered_pcm(source.storage)
+            }
             captureStatus = updated
         }
         if consumers == nil, let rate = health?.sampleRate?.effective {
@@ -336,19 +345,20 @@ public final class ProcessTapEngine: @unchecked Sendable {
         }
     }
 
-    private struct Watch {
-        let id: UInt64
-        let observation: HALObservation
-    }
-
     private struct Session {
         var ownProcess: AudioObjectID?
-        var routeDevices = Set<AudioObjectID>()
+        var route = RouteTopology()
         var tap: AudioObjectID?
         var aggregate: AudioObjectID?
         var source: CaptureSource?
         var ioProc: AudioDeviceIOProcID?
         var started = false
+    }
+
+    private struct RouteTopology {
+        var devices = Set<AudioObjectID>()
+        var aggregates = Set<AudioObjectID>()
+        var leaves: [String] = []
     }
 }
 

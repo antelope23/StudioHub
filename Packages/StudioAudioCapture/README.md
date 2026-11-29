@@ -19,3 +19,11 @@ of [Faraldo, Jordà and Herrera (AES 2017)](https://mtg.upf.edu/system/files/pub
 external SSD specified by `STUDIOHUB_SSD_ROOT`. The host can pass an explicit
 external SSD directory instead. Retain the registration returned by
 `registerShadowPlayHotKey()` to enable global **⌘⇧S** export.
+
+Create a `DAWRecordingMonitor(setMLJobsPaused:)` with the background ML worker
+scheduler's pause callback, then call `await monitor.start()`. The monitor runs
+independently of the tap. It releases the recording pause when the DAW closes
+its active inputs or when the host stops the monitor. The default bundle IDs
+cover the installed variants of Logic Pro, and callers can supply other DAW
+bundle IDs. Core Audio reports input I/O, so a track with input monitoring
+enabled also holds the pause.
