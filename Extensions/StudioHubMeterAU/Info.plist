@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>AudioComponents</key>
+			<array>
+				<dict>
+					<key>description</key>
+					<string>StudioHub Meter</string>
+					<key>manufacturer</key>
+					<string>STHB</string>
+					<key>name</key>
+					<string>StudioHub: Meter</string>
+					<key>sandboxSafe</key>
+					<true/>
+					<key>subtype</key>
+					<string>STHM</string>
+					<key>tags</key>
+					<array>
+						<string>Effects</string>
+					</array>
+					<key>type</key>
+					<string>aufx</string>
+					<key>version</key>
+					<integer>256</integer>
+				</dict>
+			</array>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.AudioUnit</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).StudioHubMeterAUFactory</string>
+	</dict>
+	<key>StudioHubAppGroupID</key>
+	<string>$(TeamIdentifierPrefix)com.studiohub.shared</string>
+</dict>
+</plist>

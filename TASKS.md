@@ -3,7 +3,7 @@
 ## Release 1: Camp & Daily Driver (Beat Finder + Telegram Sync + Auto-Key/ShadowPlay + SOTA Stems & Drum-to-MIDI + Apollo MP3 + Bounce Bot + Lyrics Sync)
 
 ### Milestone 1.1: Monorepo Skeleton & C++20/vDSP Core
-- [ ] **T1.1.1** Initialize monorepo layout, single `StudioHub.xcodeproj` (`StudioHub` unsandboxed + `StudioHubMeterAU` sandboxed stub) configured for Free Personal Team signing and `$(TeamIdentifierPrefix)com.studiohub.shared` App Group via `Info.plist`, plus empty Swift 6 packages (`StudioDSPCore`, `StudioAudioCapture`, `StudioLibrary`, `StudioMLBridge`, `StudioCampTools`).
+- [x] **T1.1.1** Initialize monorepo layout, single `StudioHub.xcodeproj` (`StudioHub` unsandboxed + `StudioHubMeterAU` sandboxed stub) configured for Free Personal Team signing and `$(TeamIdentifierPrefix)com.studiohub.shared` App Group via `Info.plist`, plus empty Swift 6 packages (`StudioDSPCore`, `StudioAudioCapture`, `StudioLibrary`, `StudioMLBridge`, `StudioCampTools`).
 - [ ] **T1.1.2** Implement C++20 wait-free SPMC power-of-2 ring buffer (`alignas(64)`, acquire/release atomics, two-segment `memcpy`) in `CStudioDSP` with wraparound and overrun unit tests.
 - [ ] **T1.1.3** Implement ITU-R BS.1770-4 K-Weighting biquads (exact coefficients for 44.1/48/88.2/96 kHz), 400ms/75%-overlap gated LUFS (-70 LUFS / -10 LU), and 48-tap 4x polyphase FIR True Peak meter in `CStudioDSP`.
 - [ ] **T1.1.4** Pass EBU Tech 3341 conformance tests (±0.1 LU loudness, -0.4/+0.2 dBTP True Peak) and `vDSP_fft_zrip` spectrum/correlation unit tests (DC in `realp[0]`, Nyquist in `imagp[0]`).

@@ -1,0 +1,426 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A50000000000000000000001 /* StudioHubApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* StudioHubApp.swift */; };
+		A50000000000000000000002 /* StudioHubMeterAUFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* StudioHubMeterAUFactory.swift */; };
+		A50000000000000000000003 /* StudioHubMeterAU.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* StudioHubMeterAU.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A50000000000000000000004 /* StudioDSPCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000001 /* StudioDSPCore */; };
+		A50000000000000000000005 /* StudioAudioCapture in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000002 /* StudioAudioCapture */; };
+		A50000000000000000000006 /* StudioLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000003 /* StudioLibrary */; };
+		A50000000000000000000007 /* StudioMLBridge in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000004 /* StudioMLBridge */; };
+		A50000000000000000000008 /* StudioCampTools in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000005 /* StudioCampTools */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A60000000000000000000002 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A30000000000000000000002;
+			remoteInfo = StudioHubMeterAU;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A40000000000000000000004 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A50000000000000000000003 /* StudioHubMeterAU.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A20000000000000000000001 /* StudioHubApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubApp.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000003 /* StudioHub.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = StudioHub.entitlements; sourceTree = "<group>"; };
+		A20000000000000000000004 /* StudioHubMeterAUFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubMeterAUFactory.swift; sourceTree = "<group>"; };
+		A20000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000006 /* StudioHubMeterAU.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = StudioHubMeterAU.entitlements; sourceTree = "<group>"; };
+		A20000000000000000000007 /* StudioHub.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = StudioHub.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000008 /* StudioHubMeterAU.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = StudioHubMeterAU.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A40000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A50000000000000000000004 /* StudioDSPCore in Frameworks */,
+				A50000000000000000000005 /* StudioAudioCapture in Frameworks */,
+				A50000000000000000000006 /* StudioLibrary in Frameworks */,
+				A50000000000000000000007 /* StudioMLBridge in Frameworks */,
+				A50000000000000000000008 /* StudioCampTools in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A40000000000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A10000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000004 /* StudioHub */,
+				A10000000000000000000005 /* StudioHubMeterAU */,
+				A10000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A10000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000007 /* StudioHub.app */,
+				A20000000000000000000008 /* StudioHubMeterAU.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000004 /* StudioHub */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* StudioHubApp.swift */,
+				A20000000000000000000002 /* Info.plist */,
+				A20000000000000000000003 /* StudioHub.entitlements */,
+			);
+			name = StudioHub;
+			path = Apps/StudioHub;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000005 /* StudioHubMeterAU */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000004 /* StudioHubMeterAUFactory.swift */,
+				A20000000000000000000005 /* Info.plist */,
+				A20000000000000000000006 /* StudioHubMeterAU.entitlements */,
+			);
+			name = StudioHubMeterAU;
+			path = Extensions/StudioHubMeterAU;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A30000000000000000000001 /* StudioHub */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A80000000000000000000002 /* Build configuration list for PBXNativeTarget "StudioHub" */;
+			buildPhases = (
+				A40000000000000000000001 /* Sources */,
+				A40000000000000000000002 /* Frameworks */,
+				A40000000000000000000003 /* Resources */,
+				A40000000000000000000004 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A60000000000000000000001 /* PBXTargetDependency */,
+			);
+			name = StudioHub;
+			packageProductDependencies = (
+				AA0000000000000000000001 /* StudioDSPCore */,
+				AA0000000000000000000002 /* StudioAudioCapture */,
+				AA0000000000000000000003 /* StudioLibrary */,
+				AA0000000000000000000004 /* StudioMLBridge */,
+				AA0000000000000000000005 /* StudioCampTools */,
+			);
+			productName = StudioHub;
+			productReference = A20000000000000000000007 /* StudioHub.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A30000000000000000000002 /* StudioHubMeterAU */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A80000000000000000000003 /* Build configuration list for PBXNativeTarget "StudioHubMeterAU" */;
+			buildPhases = (
+				A40000000000000000000005 /* Sources */,
+				A40000000000000000000006 /* Frameworks */,
+				A40000000000000000000007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = StudioHubMeterAU;
+			productName = StudioHubMeterAU;
+			productReference = A20000000000000000000008 /* StudioHubMeterAU.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A10000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastUpgradeCheck = 2720;
+				TargetAttributes = {
+					A30000000000000000000001 = {
+						ProvisioningStyle = Automatic;
+					};
+					A30000000000000000000002 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = A80000000000000000000001 /* Build configuration list for PBXProject "StudioHub" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A10000000000000000000002;
+			packageReferences = (
+				A90000000000000000000001 /* XCLocalSwiftPackageReference "Packages/StudioDSPCore" */,
+				A90000000000000000000002 /* XCLocalSwiftPackageReference "Packages/StudioAudioCapture" */,
+				A90000000000000000000003 /* XCLocalSwiftPackageReference "Packages/StudioLibrary" */,
+				A90000000000000000000004 /* XCLocalSwiftPackageReference "Packages/StudioMLBridge" */,
+				A90000000000000000000005 /* XCLocalSwiftPackageReference "Packages/StudioCampTools" */,
+			);
+			productRefGroup = A10000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A30000000000000000000001 /* StudioHub */,
+				A30000000000000000000002 /* StudioHubMeterAU */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A40000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A40000000000000000000007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A40000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A50000000000000000000001 /* StudioHubApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A40000000000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A50000000000000000000002 /* StudioHubMeterAUFactory.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A60000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A30000000000000000000002 /* StudioHubMeterAU */;
+			targetProxy = A60000000000000000000002 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A70000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				REGISTER_APP_GROUPS = NO;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TeamIdentifierPrefix = "$(DEVELOPMENT_TEAM).";
+			};
+			name = Debug;
+		};
+		A70000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				REGISTER_APP_GROUPS = NO;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				TeamIdentifierPrefix = "$(DEVELOPMENT_TEAM).";
+			};
+			name = Release;
+		};
+		A70000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Apps/StudioHub/StudioHub.entitlements;
+				ENABLE_APP_SANDBOX = NO;
+				INFOPLIST_FILE = Apps/StudioHub/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		A70000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Apps/StudioHub/StudioHub.entitlements;
+				ENABLE_APP_SANDBOX = NO;
+				INFOPLIST_FILE = Apps/StudioHub/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		A70000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Extensions/StudioHubMeterAU/StudioHubMeterAU.entitlements;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_FILE = Extensions/StudioHubMeterAU/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app.meterau;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		A70000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Extensions/StudioHubMeterAU/StudioHubMeterAU.entitlements;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_FILE = Extensions/StudioHubMeterAU/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app.meterau;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A80000000000000000000001 /* Build configuration list for PBXProject "StudioHub" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A70000000000000000000001 /* Debug */,
+				A70000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A80000000000000000000002 /* Build configuration list for PBXNativeTarget "StudioHub" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A70000000000000000000003 /* Debug */,
+				A70000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A80000000000000000000003 /* Build configuration list for PBXNativeTarget "StudioHubMeterAU" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A70000000000000000000005 /* Debug */,
+				A70000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A90000000000000000000001 /* XCLocalSwiftPackageReference "Packages/StudioDSPCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StudioDSPCore;
+		};
+		A90000000000000000000002 /* XCLocalSwiftPackageReference "Packages/StudioAudioCapture" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StudioAudioCapture;
+		};
+		A90000000000000000000003 /* XCLocalSwiftPackageReference "Packages/StudioLibrary" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StudioLibrary;
+		};
+		A90000000000000000000004 /* XCLocalSwiftPackageReference "Packages/StudioMLBridge" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StudioMLBridge;
+		};
+		A90000000000000000000005 /* XCLocalSwiftPackageReference "Packages/StudioCampTools" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StudioCampTools;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AA0000000000000000000001 /* StudioDSPCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A90000000000000000000001 /* XCLocalSwiftPackageReference "Packages/StudioDSPCore" */;
+			productName = StudioDSPCore;
+		};
+		AA0000000000000000000002 /* StudioAudioCapture */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A90000000000000000000002 /* XCLocalSwiftPackageReference "Packages/StudioAudioCapture" */;
+			productName = StudioAudioCapture;
+		};
+		AA0000000000000000000003 /* StudioLibrary */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A90000000000000000000003 /* XCLocalSwiftPackageReference "Packages/StudioLibrary" */;
+			productName = StudioLibrary;
+		};
+		AA0000000000000000000004 /* StudioMLBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A90000000000000000000004 /* XCLocalSwiftPackageReference "Packages/StudioMLBridge" */;
+			productName = StudioMLBridge;
+		};
+		AA0000000000000000000005 /* StudioCampTools */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A90000000000000000000005 /* XCLocalSwiftPackageReference "Packages/StudioCampTools" */;
+			productName = StudioCampTools;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A10000000000000000000001 /* Project object */;
+}
