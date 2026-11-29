@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import Synchronization
 import Testing
 @testable import StudioAudioCapture
 
@@ -131,6 +132,10 @@ final class MockHAL: ProcessTapHAL, @unchecked Sendable {
     // Set fixture inputs between awaited operations. Log mutations are serialized by the engine.
     var subdevices: [AudioObjectID: [AudioObjectID]] = [:]
     var process: AudioObjectID = 77
+    var outputDevice: AudioObjectID = 10
+    var inputDevice: AudioObjectID = 30
+    var audioProcesses: [AudioObjectID] = []
+    var outputProcesses: Set<AudioObjectID> = []
     var failedOperation: String?
     var inputStreamCount = 1
     var outputStreamCount = 0
@@ -139,9 +144,42 @@ final class MockHAL: ProcessTapHAL, @unchecked Sendable {
     private(set) var configuration: CaptureAggregateConfiguration?
     private(set) var translatedPID: pid_t?
     private(set) var excludedProcess: AudioObjectID?
+    private(set) var callbackContext: UnsafeMutableRawPointer?
     private(set) var events: [String] = []
+    private struct Listener: Sendable {
+        let id: UUID
+        let queue: DispatchQueue
+        let change: @Sendable () -> Void
+    }
+    private let listeners = Mutex<[HALProperty: Listener]>([:])
 
-    func defaultOutputDevice() throws -> AudioObjectID { 10 }
+    func defaultOutputDevice() throws -> AudioObjectID { outputDevice }
+    func defaultInputDevice() throws -> AudioObjectID { inputDevice }
+    func processObjects() throws -> [AudioObjectID] { audioProcesses }
+    func processExpectsOutput(_ process: AudioObjectID) -> Bool { outputProcesses.contains(process) }
+    func objectExists(_ object: AudioObjectID) -> Bool { true }
+
+    func listen(to property: HALProperty, queue: DispatchQueue, change: @escaping @Sendable () -> Void) throws
+        -> HALObservation {
+        let id = UUID()
+        listeners.withLock { $0[property] = Listener(id: id, queue: queue, change: change) }
+        return HALObservation { [weak self] in
+            self?.listeners.withLock { entries in
+                if entries[property]?.id == id { entries[property] = nil }
+            }
+        }
+    }
+
+    func emit(_ property: HALProperty, serviceReset: Bool = false) -> Bool {
+        let listener = listeners.withLock { entries in
+            let listener = entries[property]
+            if serviceReset { entries.removeAll() }
+            return listener
+        }
+        guard let listener else { return false }
+        listener.queue.async(execute: listener.change)
+        return true
+    }
     func activeSubdevices(of device: AudioObjectID) throws -> [AudioObjectID]? { subdevices[device] }
     func deviceUID(_ device: AudioObjectID) throws -> String { "device-\(device)" }
 
@@ -186,6 +224,7 @@ final class MockHAL: ProcessTapHAL, @unchecked Sendable {
 
     func createIOProc(device: AudioObjectID, context: UnsafeMutableRawPointer) throws -> AudioDeviceIOProcID {
         try record("ioProc")
+        callbackContext = context
         return mockIOProc
     }
 

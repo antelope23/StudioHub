@@ -20,6 +20,14 @@ void studio_capture_source_destroy(StudioCaptureSource *source);
 void * _Nullable studio_capture_source_attach(StudioCaptureSource *source);
 void studio_capture_source_detach(StudioCaptureSource *source);
 
+typedef struct {
+    uint64_t received_frames;
+    double measured_sample_rate;
+    bool has_signal;
+} StudioCaptureObservation;
+
+StudioCaptureObservation studio_capture_source_observe(const StudioCaptureSource *source);
+
 // Control queue only. Applies and verifies the complete mask for one direction.
 OSStatus studio_capture_set_stream_usage(AudioObjectID device, AudioDeviceIOProcID io_proc,
                                         AudioObjectPropertyScope scope, const bool *enabled,

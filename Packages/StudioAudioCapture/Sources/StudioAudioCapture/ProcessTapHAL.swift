@@ -2,11 +2,12 @@ import CoreAudio
 import CStudioCapture
 import Foundation
 
-protocol ProcessTapHAL: Sendable {
+protocol ProcessTapHAL: AudioHALListening {
     func defaultOutputDevice() throws -> AudioObjectID
     func activeSubdevices(of device: AudioObjectID) throws -> [AudioObjectID]?
     func deviceUID(_ device: AudioObjectID) throws -> String
     func processObject(for pid: pid_t) throws -> AudioObjectID
+    func processExpectsOutput(_ process: AudioObjectID) -> Bool
     func createTap(excluding process: AudioObjectID) throws -> AudioObjectID
     func tapUID(_ tap: AudioObjectID) throws -> String
     func tapFormat(_ tap: AudioObjectID) throws -> AudioStreamBasicDescription

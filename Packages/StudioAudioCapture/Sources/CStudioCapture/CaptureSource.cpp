@@ -1,15 +1,64 @@
 #include "CStudioCapture.h"
 #include "CStudioDSP.h"
 
+#include <CoreAudio/HostTime.h>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <new>
 #include <thread>
 
 struct StudioCaptureSource {
     const uint32_t inputBufferIndex;
     StudioDSPRing *const pcm;
+    const double secondsPerHostTick;
+    uint64_t referenceHostTime = 0;
+    double referenceSampleTime = 0;
+    std::atomic<uint64_t> receivedFrames{0};
+    std::atomic<double> measuredRate{0};
+    std::atomic<bool> hasSignal{false};
     uintptr_t cookie = 0;
+
+    void observeTimestamp(const AudioTimeStamp &timestamp) {
+        if (!std::isfinite(timestamp.mSampleTime) || timestamp.mHostTime == 0) return;
+        if (referenceHostTime == 0 || timestamp.mHostTime <= referenceHostTime ||
+            timestamp.mSampleTime <= referenceSampleTime) {
+            referenceHostTime = timestamp.mHostTime;
+            referenceSampleTime = timestamp.mSampleTime;
+            return;
+        }
+
+        const double seconds = static_cast<double>(timestamp.mHostTime - referenceHostTime) * secondsPerHostTick;
+        if (seconds < 0.10) return;
+        const double rate = (timestamp.mSampleTime - referenceSampleTime) / seconds;
+        referenceHostTime = timestamp.mHostTime;
+        referenceSampleTime = timestamp.mSampleTime;
+        if (seconds <= 1 && rate >= 8'000 && rate <= 384'000) {
+            measuredRate.store(rate, std::memory_order_release);
+        }
+    }
+
+    void receive(const AudioBuffer &buffer, const AudioTimeStamp &timestamp) {
+        constexpr size_t channels = 2;
+        constexpr size_t frameBytes = channels * sizeof(float);
+        if (buffer.mData == nullptr || buffer.mNumberChannels != channels ||
+            buffer.mDataByteSize == 0 || buffer.mDataByteSize % frameBytes != 0) return;
+
+        const auto *samples = static_cast<const float *>(buffer.mData);
+        const size_t frames = buffer.mDataByteSize / frameBytes;
+        if (!hasSignal.load(std::memory_order_relaxed)) {
+            for (size_t i = 0; i < frames * channels; ++i) {
+                if (samples[i] == 0 || !std::isfinite(samples[i])) continue;
+                hasSignal.store(true, std::memory_order_release);
+                break;
+            }
+        }
+        if ((timestamp.mFlags & kAudioTimeStampSampleHostTimeValid) == kAudioTimeStampSampleHostTimeValid) {
+            observeTimestamp(timestamp);
+        }
+        studio_dsp_ring_write(pcm, samples, frames);
+        receivedFrames.fetch_add(frames, std::memory_order_release);
+    }
 };
 
 namespace {
@@ -22,6 +71,9 @@ constexpr uintptr_t inCallback = 1;
 constexpr uintptr_t retired = 2;
 
 static_assert(std::atomic<uintptr_t>::is_always_lock_free);
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+static_assert(std::atomic<double>::is_always_lock_free);
+static_assert(std::atomic<bool>::is_always_lock_free);
 
 // A stale HAL callback can outlive its AudioObjectID during a service reset.
 // The cookie identifies a generation of a permanent slot, without holding an
@@ -41,7 +93,7 @@ CallbackSlot &slotFor(uintptr_t cookie) {
 StudioCaptureSource *studio_capture_source_create(uint32_t inputBufferIndex) {
     auto *pcm = studio_dsp_ring_create(ringFrames, channelCount, readerCount);
     if (pcm == nullptr) return nullptr;
-    auto *source = new (std::nothrow) StudioCaptureSource{inputBufferIndex, pcm};
+    auto *source = new (std::nothrow) StudioCaptureSource{inputBufferIndex, pcm, 1 / AudioGetHostClockFrequency()};
     if (source == nullptr) studio_dsp_ring_destroy(pcm);
     return source;
 }
@@ -80,8 +132,14 @@ void studio_capture_source_detach(StudioCaptureSource *source) {
     source->cookie = 0;
 }
 
-OSStatus studio_capture_io_proc(AudioObjectID, const AudioTimeStamp *, const AudioBufferList *input,
-                               const AudioTimeStamp *, AudioBufferList *, const AudioTimeStamp *,
+StudioCaptureObservation studio_capture_source_observe(const StudioCaptureSource *source) {
+    return {source->receivedFrames.load(std::memory_order_acquire),
+            source->measuredRate.load(std::memory_order_acquire),
+            source->hasSignal.load(std::memory_order_acquire)};
+}
+
+OSStatus studio_capture_io_proc(AudioObjectID, const AudioTimeStamp *now, const AudioBufferList *input,
+                               const AudioTimeStamp *inputTime, AudioBufferList *, const AudioTimeStamp *,
                                void *clientData) {
     if (clientData == nullptr) return noErr;
     const auto cookie = reinterpret_cast<uintptr_t>(clientData);
@@ -91,15 +149,12 @@ OSStatus studio_capture_io_proc(AudioObjectID, const AudioTimeStamp *, const Aud
         return noErr;
     }
 
-    const auto &source = *slot.source;
+    auto &source = *slot.source;
     if (source.inputBufferIndex < input->mNumberBuffers) {
         const auto &buffer = input->mBuffers[source.inputBufferIndex];
-        constexpr size_t frameBytes = channelCount * sizeof(float);
-        if (buffer.mData != nullptr && buffer.mNumberChannels == channelCount &&
-            buffer.mDataByteSize > 0 && buffer.mDataByteSize % frameBytes == 0) {
-            studio_dsp_ring_write(source.pcm, static_cast<const float *>(buffer.mData),
-                                  buffer.mDataByteSize / frameBytes);
-        }
+        constexpr auto required = kAudioTimeStampSampleHostTimeValid;
+        const auto *timestamp = (inputTime->mFlags & required) == required ? inputTime : now;
+        source.receive(buffer, *timestamp);
     }
     slot.state.fetch_and(~inCallback, std::memory_order_release);
     return noErr;
