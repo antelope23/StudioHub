@@ -78,6 +78,19 @@ public struct BeatLibrary: Sendable {
         }
     }
 
+    /// Applies the Beat Finder's ½× control to a half-time candidate.
+    @discardableResult
+    public func setHalfSpeed(_ enabled: Bool, for trackID: Int64) async throws -> BeatTrack? {
+        try await pool.write { db in
+            guard var track = try BeatTrack.fetchOne(db, key: trackID) else { return nil }
+            guard let tempo = track.tempo, tempo.isHalfTimeCandidate else { return track }
+            track.halfSpeedOverride = enabled
+            track.bpm = tempo.bpm(useHalfSpeed: enabled)
+            try track.update(db)
+            return track
+        }
+    }
+
     static func track(atPath path: String, in db: Database) throws -> BeatTrack? {
         try BeatTrack.filter(Column("path") == path).fetchOne(db)
     }

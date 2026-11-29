@@ -58,15 +58,24 @@ public struct BeatAudioAnalysis: Decodable, Equatable, Sendable {
     public let keyStrength: Double?
     public let bitrateKbps: Int?
     public let isClipped: Bool
+    public let onsetDensity: Double?
+    public let rms: Double?
+    public let danceability: Double?
+    public let subBass: [SubBassFrame]?
 
     public init(
-        durationSeconds: Double, musicalKey: String?, keyStrength: Double?, bitrateKbps: Int?, isClipped: Bool
+        durationSeconds: Double, musicalKey: String?, keyStrength: Double?, bitrateKbps: Int?, isClipped: Bool,
+        onsetDensity: Double? = nil, rms: Double? = nil, danceability: Double? = nil, subBass: [SubBassFrame]? = nil
     ) {
         self.durationSeconds = durationSeconds
         self.musicalKey = musicalKey
         self.keyStrength = keyStrength
         self.bitrateKbps = bitrateKbps
         self.isClipped = isClipped
+        self.onsetDensity = onsetDensity
+        self.rms = rms
+        self.danceability = danceability
+        self.subBass = subBass
     }
 }
 

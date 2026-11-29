@@ -66,6 +66,19 @@ extension BeatLibrary {
                 table.add(column: "indexedModificationTime", .double)
             }
         }
+        migrator.registerMigration("v4_tempo_and_drop") { db in
+            try db.alter(table: "tracks") { table in
+                table.add(column: "detectedBPM", .double)
+                table.add(column: "halfTimeCandidate", .boolean)
+                table.add(column: "halfSpeedOverride", .boolean)
+                table.add(column: "dropSeconds", .double)
+            }
+            // Revisit previously indexed files to compute the new onset and sub-bass features.
+            try db.execute(sql: """
+                UPDATE tracks SET detectedBPM = bpm, indexedModificationTime = NULL
+                WHERE analysisMode IS NOT NULL
+                """)
+        }
         return migrator
     }
 }

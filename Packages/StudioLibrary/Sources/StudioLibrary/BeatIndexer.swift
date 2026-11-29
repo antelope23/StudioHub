@@ -141,7 +141,11 @@ extension BeatLibrary {
     fileprivate func storeAnalysis(
         _ analysis: BeatAnalysis, url: URL, version: BeatFileVersion, mode: BeatAnalysisMode
     ) async throws -> BeatTrack {
-        try await pool.write { db in
+        let tempo = BeatTempo.detect(
+            bpm: analysis.structure.bpm, onsetDensity: analysis.audio.onsetDensity,
+            rms: analysis.audio.rms, danceability: analysis.audio.danceability)
+        let drop = BeatDropDetector.detect(structure: analysis.structure, subBass: analysis.audio.subBass ?? [])
+        return try await pool.write { db in
             var track = try Self.track(atPath: url.path, in: db)
                 ?? BeatTrack(path: url.path, title: url.deletingPathExtension().lastPathComponent)
             track.durationSeconds = analysis.audio.durationSeconds
@@ -149,7 +153,10 @@ extension BeatLibrary {
             track.keyStrength = analysis.audio.keyStrength
             track.bitrateKbps = analysis.audio.bitrateKbps
             track.isClipped = analysis.audio.isClipped
-            track.bpm = analysis.structure.bpm
+            track.detectedBPM = tempo?.detectedBPM
+            track.halfTimeCandidate = tempo?.isHalfTimeCandidate
+            track.bpm = tempo?.bpm(useHalfSpeed: track.usesHalfSpeed)
+            track.dropSeconds = drop
             track.analysisMode = mode
             track.indexedFileSize = version.size
             track.indexedModificationTime = version.modifiedAt

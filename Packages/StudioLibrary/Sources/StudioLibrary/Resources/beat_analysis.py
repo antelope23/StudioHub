@@ -71,6 +71,7 @@ def audio_metadata(path):
     import essentia.standard as es
 
     audio, sample_rate, channels, _, bitrate, _ = es.AudioLoader(filename=str(path))()
+    sample_rate = float(sample_rate)
     if not audio.size or sample_rate <= 0:
         raise ValueError("Empty audio")
     peak = max(float(audio.max()), -float(audio.min()))
@@ -89,13 +90,44 @@ def audio_metadata(path):
             )(mono)
             guesses.append((float(strength), f"{key} {scale}"))
     strength, key = max(guesses, key=lambda guess: guess[0], default=(None, None))
+    onset_density = danceability = None
+    if duration >= 1 and peak > 0:
+        # OnsetRate is fixed at 44.1 kHz. Danceability accepts the source rate.
+        onset_audio = mono if sample_rate == 44100 else es.Resample(
+            inputSampleRate=sample_rate, outputSampleRate=44100,
+        )(mono)
+        _, onset_density = es.OnsetRate()(onset_audio)
+        del onset_audio
+        danceability, _ = es.Danceability(sampleRate=sample_rate)(mono)
     return {
         "durationSeconds": duration,
         "musicalKey": key,
         "keyStrength": strength,
         "bitrateKbps": round(bitrate / 1000) if bitrate > 0 else None,
         "isClipped": peak >= 0.99997,
+        "onsetDensity": float(onset_density) if onset_density is not None else None,
+        "rms": float(es.RMS()(mono)),
+        "danceability": float(danceability) if danceability is not None else None,
+        "subBass": sub_bass_frames(mono, sample_rate),
     }
+
+
+def sub_bass_frames(mono, sample_rate):
+    import numpy as np
+    from scipy.signal import butter, sosfilt
+
+    if sample_rate <= 240:
+        return []
+    band = butter(4, (20, 120), fs=sample_rate, btype="bandpass", output="sos")
+    filtered = sosfilt(band, mono)
+    step = round(sample_rate / 10)
+    complete_samples = len(filtered) // step * step
+    frames = filtered[:complete_samples].reshape(-1, step)
+    rms = np.sqrt(np.einsum("ij,ij->i", frames, frames) / step)
+    return [
+        {"timeSeconds": (index + 0.5) * step / sample_rate, "rms": float(level)}
+        for index, level in enumerate(rms)
+    ]
 
 
 def main():

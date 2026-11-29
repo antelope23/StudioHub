@@ -14,6 +14,19 @@ public struct BeatTrack: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var analysisMode: BeatAnalysisMode?
     var indexedFileSize: Int64?
     var indexedModificationTime: Double?
+    var detectedBPM: Double?
+    var halfTimeCandidate: Bool?
+    var halfSpeedOverride: Bool?
+    public internal(set) var dropSeconds: Double?
+
+    public var tempo: BeatTempo? {
+        guard let bpm = detectedBPM ?? self.bpm, bpm.isFinite, bpm > 0 else { return nil }
+        return BeatTempo(detectedBPM: bpm, isHalfTimeCandidate: halfTimeCandidate == true)
+    }
+
+    public var usesHalfSpeed: Bool {
+        halfTimeCandidate == true && halfSpeedOverride == true
+    }
 
     public init(
         path: String,
