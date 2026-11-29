@@ -8,7 +8,7 @@ let package = Package(
         .library(name: "StudioCampTools", targets: ["StudioCampTools"]),
     ],
     targets: [
-        .target(name: "StudioCampTools"),
+        .target(name: "StudioCampTools", resources: [.copy("Resources/Teleprompter.html")]),
         .testTarget(name: "StudioCampToolsTests", dependencies: ["StudioCampTools"]),
     ]
 )
