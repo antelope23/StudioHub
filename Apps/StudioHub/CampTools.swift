@@ -151,6 +151,67 @@ final class CampTools {
 
 struct CampToolsView: View {
     let model: StudioHubModel
+
+    @State private var section = Section.bounceAndLyrics
+    @State private var hasOpenedPassport = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Camp Tools", selection: $section) {
+                Text("Bounce & Lyrics").tag(Section.bounceAndLyrics)
+                Text("Session Passport").tag(Section.passport)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 300)
+            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+
+            Divider()
+
+            ZStack {
+                CampBounceLyricsView(model: model)
+                    .opacity(section == .bounceAndLyrics ? 1 : 0)
+                    .disabled(section != .bounceAndLyrics)
+                    .allowsHitTesting(section == .bounceAndLyrics)
+                    .accessibilityHidden(section != .bounceAndLyrics)
+
+                if section == .passport || hasOpenedPassport {
+                    SessionPassportView(
+                        ssdRoot: model.ssdRoot,
+                        lyricsSession: lyricsSession,
+                        key: model.capture.key,
+                        bpm: model.capture.bpm,
+                        sampleRate: model.capture.effectiveSampleRate
+                    )
+                    .frame(maxWidth: 820, maxHeight: .infinity)
+                    .opacity(section == .passport ? 1 : 0)
+                    .disabled(section != .passport)
+                    .allowsHitTesting(section == .passport)
+                    .accessibilityHidden(section != .passport)
+                }
+            }
+        }
+        .onChange(of: section) {
+            // Keep the form mounted after the first visit so switching sections preserves its draft.
+            if section == .passport { hasOpenedPassport = true }
+        }
+    }
+
+    private var lyricsSession: CampLyricsSession? {
+        // Keep the project identity stable while the SSD is temporarily offline.
+        model.camp.lyricsAvailable || model.ssdRoot == nil ? model.camp.lyrics : nil
+    }
+
+    private enum Section: Hashable {
+        case bounceAndLyrics, passport
+    }
+}
+
+private struct CampBounceLyricsView: View {
+    let model: StudioHubModel
     private var camp: CampTools { model.camp }
 
     var body: some View {

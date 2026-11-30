@@ -2,12 +2,24 @@ import Foundation
 
 /// File exchange between the host and the AU. All operations belong on a control thread.
 public struct StudioHubSharedStore: Sendable {
-    public enum StoreError: Error, Equatable {
+    public enum StoreError: LocalizedError, Equatable {
         case missingAppGroupIdentifier
         case unavailableContainer
         case invalidIdentifier
         case invalidReference
+        case unsupportedReferenceFormat
         case invalidImpulseResponse
+
+        public var errorDescription: String? {
+            switch self {
+            case .missingAppGroupIdentifier, .unavailableContainer:
+                "The StudioHub App Group is unavailable. Open a signed StudioHub build."
+            case .invalidIdentifier: "Invalid shared item identifier."
+            case .invalidReference: "Invalid A/B reference or loudness measurements."
+            case .unsupportedReferenceFormat: "Choose readable mono or stereo audio with a sample rate from 8 to 384 kHz."
+            case .invalidImpulseResponse: "The impulse response contains invalid samples."
+            }
+        }
     }
 
     public struct Reference: Codable, Identifiable, Sendable {
@@ -17,11 +29,14 @@ public struct StudioHubSharedStore: Sendable {
         public let shortTermHopSeconds: Double
         /// Trailing 3-second BS.1770 measurements. `nil` marks silence or an unfilled window.
         public let shortTermLUFS: [Double?]
+        /// Full-file gated BS.1770 loudness, when available. Older manifests omit it.
+        public let integratedLUFS: Double?
         fileprivate let audioFilename: String
 
         fileprivate var isValid: Bool {
-            !name.isEmpty && shortTermHopSeconds.isFinite && shortTermHopSeconds > 0
-                && !shortTermLUFS.isEmpty && shortTermLUFS.allSatisfy { $0?.isFinite ?? true }
+            !name.isEmpty
+                && ReferenceLoudness(hopSeconds: shortTermHopSeconds, shortTerm: shortTermLUFS,
+                                    integrated: integratedLUFS).isValid
                 && StudioHubSharedStore.isAudioFilename(audioFilename)
         }
     }
@@ -93,14 +108,35 @@ public struct StudioHubSharedStore: Sendable {
     /// Previous audio generations stay available to readers holding an older manifest.
     public func writeReference(id: String, name: String, audioAt source: URL,
                                shortTermHopSeconds: Double, shortTermLUFS: [Double?]) throws {
+        let loudness = ReferenceLoudness(hopSeconds: shortTermHopSeconds, shortTerm: shortTermLUFS, integrated: nil)
+        _ = try publishReference(id: id, name: name, audioAt: source, loudness: loudness)
+    }
+
+    /// Copies the source and analyzes the copy before making it visible to the AU.
+    public func importReference(name: String, audioAt source: URL) throws -> Reference {
+        guard source.isFileURL,
+              try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw StoreError.unsupportedReferenceFormat
+        }
+        return try publishReference(id: UUID().uuidString, name: name, audioAt: source, loudness: nil)
+    }
+
+    private func publishReference(id: String, name: String, audioAt source: URL,
+                                  loudness: ReferenceLoudness?) throws -> Reference {
         let manifest = try Self.jsonFile(id: id, in: referencesDirectory)
-        let reference = Reference(id: id, name: name, shortTermHopSeconds: shortTermHopSeconds,
-                                  shortTermLUFS: shortTermLUFS,
-                                  audioFilename: "\(UUID().uuidString).\(source.pathExtension)")
-        let audio = try audioURL(for: reference)
-        try FileManager.default.copyItem(at: source, to: audio)
+        let filename = "\(UUID().uuidString).\(source.pathExtension)"
+        guard !name.isEmpty, Self.isAudioFilename(filename), loudness?.isValid ?? true else {
+            throw StoreError.invalidReference
+        }
+        let audio = referencesDirectory.appending(path: filename)
         do {
+            try FileManager.default.copyItem(at: source.resolvingSymlinksInPath(), to: audio)
+            let measured = try loudness ?? ReferenceLoudness.measure(audio)
+            let reference = Reference(id: id, name: name, shortTermHopSeconds: measured.hopSeconds,
+                                      shortTermLUFS: measured.shortTerm, integratedLUFS: measured.integrated,
+                                      audioFilename: filename)
             try Self.write(reference, to: manifest)
+            return reference
         } catch {
             try? FileManager.default.removeItem(at: audio)
             throw error

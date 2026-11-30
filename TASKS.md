@@ -40,15 +40,17 @@
 ## Release 2: AUv3 Logic Pro Suite, Advanced Phase Fix & Session Passport
 
 ### Milestone 2.1: AUv3 Extension (`StudioHubMeterAU`) & App Group Bridge
-- [ ] **T2.1.1** Verify App Group container (`$(TeamIdentifierPrefix)com.studiohub.shared`) read/write between unsandboxed `StudioHub` and sandboxed `StudioHubMeterAU` for `references/`, `ir_profiles/`, and `presets/state.json`.
-- [ ] **T2.1.2** Implement `AUAudioUnit` subclass (`aufx`) linking `CStudioDSP`, reporting exact latency and tail time, and exposing `AUParameterTree` (Bypass, A/B Toggle, Loudness Match, IR Profile selector, Mono, Side-Solo).
-- [ ] **T2.1.3** Implement Zero-Latency Uniform Partitioned FFT Convolution (`vDSP_fft_zrip`) + speaker soft-clipper for Car Cabin, iPhone Speaker, AirPods, Club Sub, and Mono Cube IR profiles with 20ms clickless crossfade.
-- [ ] **T2.1.4** Implement lock-free double-buffered Reference A/B player reading pre-analyzed reference tracks & Short-Term LUFS offsets from App Group `references/`.
+- [x] **T2.1.1** Verify App Group container (`$(TeamIdentifierPrefix)com.studiohub.shared`) read/write between unsandboxed `StudioHub` and sandboxed `StudioHubMeterAU` for `references/`, `ir_profiles/`, and `presets/state.json`.
+  - Verified imports with a Personal Team-signed host and reads with the sandboxed AU in an isolated App Group.
+- [x] **T2.1.2** Implement `AUAudioUnit` subclass (`aufx`) linking `CStudioDSP`, reporting exact latency and tail time, and exposing `AUParameterTree` (Bypass, A/B Toggle, Loudness Match, IR Profile selector, Mono, Side-Solo).
+- [x] **T2.1.3** Implement Zero-Latency Uniform Partitioned FFT Convolution (`vDSP_fft_zrip`) + speaker soft-clipper for Car Cabin, iPhone Speaker, AirPods, Club Sub, and Mono Cube IR profiles with 20ms clickless crossfade.
+- [x] **T2.1.4** Implement lock-free double-buffered Reference A/B player reading pre-analyzed reference tracks & Short-Term LUFS offsets from App Group `references/`.
 - [ ] **T2.1.5** Pass `auval -strict -v aufx STHM STHB`, Tracktion `pluginval` (strictness >= 5), and live Logic Pro 13 stress testing (44.1 <-> 96 kHz switches, offline bounce PDC verification).
+  - The signed AU passed `auval -strict`. `pluginval` 1.0.4 stops during discovery with `No types found`. Live Logic Pro 13 stress testing is pending.
 
 ### Milestone 2.2: Phase Fix & Multi-Stem Audition
-- [ ] **T2.2.1** Add `Phase Fix / Phase Swapper` node in `studio_worker` (STFT magnitude from High-Fullness `HyperACE v2` resynthesized with clean phase from `Deux` / `Viperx 1297` via `mlx-spectro`).
-- [ ] **T2.2.2** Add optional Post-FX toggles in Stem Studio (`DeReverb anvuew`, `DeNoise/DeBleed Gabox`, `Karaoke Lead/Back`) and synchronized multi-stem solo/mute audition player before export to Logic.
+- [x] **T2.2.1** Add `Phase Fix / Phase Swapper` node in `studio_worker` (STFT magnitude from High-Fullness `HyperACE v2` resynthesized with clean phase from `Deux` / `Viperx 1297` via `mlx-spectro`).
+- [x] **T2.2.2** Add optional Post-FX toggles in Stem Studio (`DeReverb anvuew`, `DeNoise/DeBleed Gabox`, `Karaoke Lead/Back`) and synchronized multi-stem solo/mute audition player before export to Logic.
 
 ### Milestone 2.3: Session Passport (Recall for Punch-Ins)
-- [ ] **T2.3.1** Build **Session Passport** module: one-click snapshot saving JSON + visual card into project folder and GRDB — captures UAD Console / Logic plugin chain screenshot (ScreenCaptureKit), mic model, preamp gain, Key, BPM, linked lyrics, and delivery notes for exact recall weeks later.
+- [x] **T2.3.1** Build **Session Passport** module: one-click snapshot saving JSON + visual card into project folder and GRDB — captures UAD Console / Logic plugin chain screenshot (ScreenCaptureKit), mic model, preamp gain, Key, BPM, linked lyrics, and delivery notes for exact recall weeks later.

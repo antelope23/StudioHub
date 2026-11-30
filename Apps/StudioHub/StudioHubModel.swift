@@ -16,6 +16,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     let beats = BeatCatalog()
     let stem = StemStudio()
     let camp = CampTools()
+    let auv3 = StudioAUv3()
 
     var tab: StudioTab = .beats
     private(set) var preferences = StudioPreferences.load()
@@ -77,6 +78,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         beats.connect(root: nil, folder: nil, downloads: nil, recording: false)
         await beats.waitForConnection()
         await stem.waitForRender()
+        await auv3.cancelImportAndWait()
         await monitor?.stop()
         await capture.stop()
     }
@@ -231,8 +233,9 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func renderStems() {
-        guard let bridge, ssdRoot != nil else { return }
-        stem.render(using: bridge, catalog: beats, keepIntermediateStems: preferences.keepIntermediateStems ?? false)
+        guard let bridge, ssdRoot != nil, let identity = preferences.ssd?.identity else { return }
+        stem.render(using: bridge, catalog: beats, ssdIdentity: identity,
+                    keepIntermediateStems: preferences.keepIntermediateStems ?? false)
     }
 
     func toggleHUD() {

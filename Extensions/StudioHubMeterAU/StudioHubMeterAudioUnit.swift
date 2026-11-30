@@ -81,7 +81,7 @@ final class StudioHubMeterAudioUnit: StudioHubNativeAudioUnit, @unchecked Sendab
     private static let stateKey = "StudioHubState"
 
     enum ReferenceStatus: Sendable {
-        case none, waiting, loading, ready, unavailable
+        case none, waiting, loading, ready, unavailable, tooLong
 
         var label: String? {
             switch self {
@@ -89,6 +89,7 @@ final class StudioHubMeterAudioUnit: StudioHubNativeAudioUnit, @unchecked Sendab
             case .waiting: "Waiting for audio"
             case .loading: "Loading reference…"
             case .unavailable: "Reference unavailable"
+            case .tooLong: "Reference is too long for this sample rate"
             }
         }
     }
@@ -255,12 +256,19 @@ final class StudioHubMeterAudioUnit: StudioHubNativeAudioUnit, @unchecked Sendab
             referenceState.withLock { $0.generation == request.generation }
         }
         guard isCurrent() else { return }
-        let loaded = try? { () throws -> (pcm: OpaquePointer, frames: Int)? in
+        let result = Result { () throws -> (pcm: OpaquePointer, frames: Int)? in
             let store = try Self.openSharedStore()
             guard let reference = try store.readReference(id: id) else { return nil }
             return try StudioHubReferenceLoader.load(reference, from: store, rate: rate,
                                                       channels: request.channels, isCurrent: isCurrent)
-        }()
+        }
+        let loaded = try? result.get()
+        let failureStatus: ReferenceStatus
+        if case .failure(StudioHubReferenceLoader.LoadError.tooLarge) = result {
+            failureStatus = .tooLong
+        } else {
+            failureStatus = .unavailable
+        }
 
         // The PCM pointer stays on the decoding queue until the native handoff succeeds.
         let accepted = referenceState.withLockUnchecked { state in
@@ -270,7 +278,7 @@ final class StudioHubMeterAudioUnit: StudioHubNativeAudioUnit, @unchecked Sendab
                 return true
             }
             _ = studio_dsp_effect_publish_reference(effect, nil, 0)
-            state.status = .unavailable
+            state.status = failureStatus
             return false
         }
         if !accepted, let loaded { studio_dsp_reference_destroy(loaded.pcm) }

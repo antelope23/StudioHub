@@ -28,6 +28,7 @@
 		A5000000000000000000000D /* BeatFinderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* BeatFinderView.swift */; };
 		A5000000000000000000000E /* StemStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* StemStudio.swift */; };
 		A5000000000000000000000F /* CampTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* CampTools.swift */; };
+		A50000000000000000000026 /* StudioAUv3.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000019 /* StudioAUv3.swift */; };
 		A50000000000000000000010 /* studio_worker in Copy Worker */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* studio_worker */; };
 		A50000000000000000000011 /* presets in Copy Worker */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* presets */; };
 		A50000000000000000000012 /* ssd_env.sh in Copy Worker Launcher */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* ssd_env.sh */; };
@@ -102,6 +103,7 @@
 		A2000000000000000000000D /* BeatFinderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeatFinderView.swift; sourceTree = "<group>"; };
 		A2000000000000000000000E /* StemStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StemStudio.swift; sourceTree = "<group>"; };
 		A2000000000000000000000F /* CampTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CampTools.swift; sourceTree = "<group>"; };
+		A20000000000000000000019 /* StudioAUv3.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioAUv3.swift; sourceTree = "<group>"; };
 		A20000000000000000000010 /* studio_worker */ = {isa = PBXFileReference; lastKnownFileType = folder; name = studio_worker; path = Worker/studio_worker; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000011 /* presets */ = {isa = PBXFileReference; lastKnownFileType = folder; name = presets; path = Worker/presets; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000012 /* ssd_env.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; name = ssd_env.sh; path = Scripts/ssd_env.sh; sourceTree = SOURCE_ROOT; };
@@ -162,6 +164,7 @@
 				A2000000000000000000000D /* BeatFinderView.swift */,
 				A2000000000000000000000E /* StemStudio.swift */,
 				A2000000000000000000000F /* CampTools.swift */,
+				A20000000000000000000019 /* StudioAUv3.swift */,
 				A20000000000000000000002 /* Info.plist */,
 				A20000000000000000000003 /* StudioHub.entitlements */,
 			);
@@ -319,6 +322,7 @@
 				A5000000000000000000000D /* BeatFinderView.swift in Sources */,
 				A5000000000000000000000E /* StemStudio.swift in Sources */,
 				A5000000000000000000000F /* CampTools.swift in Sources */,
+				A50000000000000000000026 /* StudioAUv3.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

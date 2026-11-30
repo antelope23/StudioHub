@@ -358,6 +358,8 @@ private struct BeatDetail: View {
     @State private var preview: BeatPreview?
     @State private var waveformError: String?
     @State private var changingTempo = false
+    @State private var sendingReference = false
+    @State private var referenceNotice: StudioNotice?
 
     private var fileURL: URL { URL(fileURLWithPath: track.path) }
 
@@ -403,6 +405,14 @@ private struct BeatDetail: View {
                         .onDrag { beatFileProvider(track) }
                         .help("Drag this audio file into a Logic Pro track.")
                 }
+                HStack {
+                    Button("Send to AUv3 A/B Reference", systemImage: "waveform.badge.plus", action: sendReference)
+                        .disabled(model.auv3.isBusy || sendingReference)
+                    if sendingReference {
+                        ProgressView().controlSize(.small).accessibilityLabel("Importing A/B reference")
+                    }
+                }
+                if let referenceNotice { NoticeLabel(notice: referenceNotice) }
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -438,6 +448,15 @@ private struct BeatDetail: View {
         }
         .onDisappear {
             if audition.fileURL == fileURL { audition.close() }
+        }
+    }
+
+    private func sendReference() {
+        sendingReference = true
+        referenceNotice = nil
+        Task {
+            defer { sendingReference = false }
+            referenceNotice = await model.auv3.importAudio(fileURL, as: .reference, name: track.title)
         }
     }
 

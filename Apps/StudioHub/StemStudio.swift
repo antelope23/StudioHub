@@ -13,8 +13,14 @@ final class StemStudio {
     struct CompletedTrack: Identifiable {
         let input: URL
         let output: WorkerSeparation?
+        let outputFolder: StudioFolder?
         let notice: StudioNotice?
         var id: URL { input }
+
+        var hasWAVStems: Bool {
+            guard let output else { return false }
+            return !output.stems.isEmpty || !output.drumStems.isEmpty || output.restoredMix != nil
+        }
     }
 
     var options = StemStudioOptions()
@@ -58,10 +64,15 @@ final class StemStudio {
 
     func reportSelectionError(_ error: any Error) { self.error = error.localizedDescription }
 
-    func render(using bridge: StudioMLBridge, catalog: BeatCatalog, keepIntermediateStems: Bool) {
+    func render(using bridge: StudioMLBridge, catalog: BeatCatalog, ssdIdentity: String, keepIntermediateStems: Bool) {
         guard !isBusy, !queue.isEmpty else { return }
         var options = self.options
+        let preset = options.preset
         options.keepIntermediateStems = keepIntermediateStems
+        options.phaseFix = options.phaseFix && preset.supportsPhaseFix
+        options.postFX.dereverb = options.postFX.dereverb && preset.supportsVocalPostFX
+        options.postFX.denoise = options.postFX.denoise && preset.supportsDenoise
+        options.postFX.karaoke = options.postFX.karaoke && preset.supportsVocalPostFX
         completed = []
         error = nil
         cancelRequested = false
@@ -75,12 +86,17 @@ final class StemStudio {
                 resetProgress()
                 phase = .preparing
                 do {
+                    guard case .online(let root) = await bridge.ssdStatus else { throw StudioMLBridgeError.ssdOffline }
+                    let resolvedRoot = root.resolvingSymlinksInPath()
                     let job = try await bridge.start(.separate(input: input, options: options))
                     self.job = job
                     if cancelRequested { job.cancel() }
                     for try await update in job.updates { apply(update) }
                     guard let output = activeOutput else { throw StudioMLBridgeError.missingResult(stderr: "") }
-                    completed.append(.init(input: input, output: output,
+                    let directory = URL(fileURLWithPath: output.outputDirectory, isDirectory: true).standardizedFileURL
+                    let folder = StudioFolder.relativePath(of: directory, in: resolvedRoot)
+                        .map { StudioFolder.onSSD(relativePath: $0, identity: ssdIdentity, original: directory) }
+                    completed.append(.init(input: input, output: output, outputFolder: folder,
                                            notice: activeWarning.map { StudioNotice(text: $0) }))
                 } catch is CancellationError {
                     cancelled = true
@@ -89,7 +105,7 @@ final class StemStudio {
                     error = StudioMLBridgeError.ssdOffline.localizedDescription
                     break
                 } catch {
-                    completed.append(.init(input: input, output: nil,
+                    completed.append(.init(input: input, output: nil, outputFolder: nil,
                                            notice: StudioNotice(text: renderError(error), isError: true)))
                 }
                 job = nil
@@ -164,11 +180,18 @@ struct StemStudioView: View {
     let model: StudioHubModel
     @State private var choosingFiles = false
     @State private var dropTargeted = false
+    @State private var auditionPlayer = MultiStemAuditionPlayer()
+    @State private var auditionSelection: URL?
+    @State private var auditionNotice: StudioNotice?
 
     private var stem: StemStudio { model.stem }
 
     var body: some View {
         @Bindable var stem = stem
+        let preset = stem.options.preset
+        let auditionTracks = stem.completed.filter { $0.hasWAVStems && model.resolve($0.outputFolder) != nil }
+        let selectedTrack = auditionTracks.first { $0.id == auditionSelection } ?? auditionTracks.first
+        let auditionDirectory = model.tab == .stems ? model.resolve(selectedTrack?.outputFolder) : nil
         Form {
             Section("Batch Queue") {
                 dropzone
@@ -205,7 +228,7 @@ struct StemStudioView: View {
                 }
                 Text(stem.options.pipelineSummary)
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                if stem.options.preset != .fastPreview {
+                if preset != .fastPreview {
                     Picker("Quality", selection: Binding(
                         get: { stem.options.quality.mode },
                         set: { stem.options.quality = $0 == .balanced ? .balanced : .ultra() }
@@ -215,7 +238,7 @@ struct StemStudioView: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                switch stem.options.preset {
+                switch preset {
                 case .cleanAcapella:
                     Toggle("Also export instrumental.wav", isOn: $stem.options.includeInstrumental)
                 case .proBeat:
@@ -230,7 +253,7 @@ struct StemStudioView: View {
             }
             .disabled(stem.isBusy)
 
-            if stem.options.preset.supportsRestoration {
+            if preset.supportsRestoration {
                 Section("MP3 Restoration") {
                     Toggle("Apollo", isOn: $stem.options.restoration.apollo)
                     if stem.options.restoration.apollo && stem.isLossless {
@@ -245,38 +268,119 @@ struct StemStudioView: View {
                 .disabled(stem.isBusy)
             }
 
-            Section("Render") { renderSection }
-            if !stem.completed.isEmpty {
-                Section("Results") {
-                    ForEach(stem.completed) { completed in
-                        HStack(spacing: 10) {
-                            Image(systemName: completed.output == nil ? "exclamationmark.circle" : "checkmark.circle")
-                                .foregroundStyle(completed.output == nil ? Color.orange : Color.green)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(completed.input.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                                if let notice = completed.notice {
-                                    NoticeLabel(notice: notice).lineLimit(2).help(notice.text)
-                                }
-                            }
-                            Spacer()
-                            if let output = completed.output {
-                                Button("Show in Finder", systemImage: "folder") {
-                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: output.outputDirectory)])
-                                }
-                                .accessibilityLabel("Show output for \(completed.input.lastPathComponent) in Finder")
-                            }
-                        }
+            if preset.supportsPhaseFix || preset.supportsDenoise || preset.supportsVocalPostFX {
+                Section("Post-FX / Phase") {
+                    if preset.supportsPhaseFix {
+                        Toggle("Phase Fix (STFT Phase Swapper)", isOn: $stem.options.phaseFix)
+                            .help("Use the fuller stem’s magnitude and the reference stem’s phase.")
+                    }
+                    if preset.supportsVocalPostFX {
+                        Toggle("DeReverb", isOn: $stem.options.postFX.dereverb)
+                            .help("Reduce reverb in the vocal stem.")
+                    }
+                    if preset.supportsDenoise {
+                        Toggle("DeNoise / DeBleed", isOn: $stem.options.postFX.denoise)
+                            .help(preset.supportsVocalPostFX ? "Clean up the vocal stem." : "Clean up the instrumental stem.")
+                    }
+                    if preset.supportsVocalPostFX {
+                        Toggle("Karaoke Lead / Back", isOn: $stem.options.postFX.karaoke)
+                            .help("Split the vocal stem into lead and backing vocals.")
                     }
                 }
+                .disabled(stem.isBusy)
+            }
+
+            Section("Render") { renderSection }
+            if !stem.completed.isEmpty {
+                resultsSection
+            }
+            if stem.completed.contains(where: { $0.output != nil }) {
+                auditionSection(tracks: auditionTracks, selected: selectedTrack)
             }
         }
         .formStyle(.grouped)
+        .task(id: auditionDirectory) {
+            guard !Task.isCancelled else { return }
+            loadAudition(auditionDirectory)
+        }
+        .onChange(of: stem.completed.isEmpty) { _, isEmpty in
+            if isEmpty { auditionSelection = nil }
+        }
+        .onDisappear { auditionPlayer.unload() }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): stem.add(urls)
             case .failure(let error): stem.reportSelectionError(error)
             }
+        }
+    }
+
+    private var resultsSection: some View {
+        Section("Results") {
+            ForEach(stem.completed) { completed in
+                HStack(spacing: 10) {
+                    Image(systemName: completed.output == nil ? "exclamationmark.circle" : "checkmark.circle")
+                        .foregroundStyle(completed.output == nil ? Color.orange : Color.green)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(completed.input.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                        if let notice = completed.notice {
+                            NoticeLabel(notice: notice).lineLimit(2).help(notice.text)
+                        }
+                    }
+                    Spacer()
+                    if completed.output != nil {
+                        let directory = model.resolve(completed.outputFolder)
+                        Button("Show in Finder", systemImage: "folder") {
+                            guard let directory else { return }
+                            if completed.hasWAVStems { auditionSelection = completed.id }
+                            NSWorkspace.shared.activateFileViewerSelecting([directory])
+                        }
+                        .disabled(directory == nil)
+                        .accessibilityLabel("Show output for \(completed.input.lastPathComponent) in Finder")
+                    }
+                }
+            }
+        }
+    }
+
+    private func auditionSection(tracks: [StemStudio.CompletedTrack], selected: StemStudio.CompletedTrack?) -> some View {
+        Section("Audition") {
+            if tracks.count > 1 {
+                Picker("Track", selection: Binding(
+                    get: { selected?.id },
+                    set: { auditionSelection = $0 }
+                )) {
+                    ForEach(tracks) { track in
+                        Text(track.input.lastPathComponent).tag(Optional(track.id))
+                    }
+                }
+            } else if let selected {
+                Text(selected.input.lastPathComponent).lineLimit(1).truncationMode(.middle)
+            }
+
+            if selected == nil && stem.completed.contains(where: \.hasWAVStems) {
+                Text("Connect the StudioHub SSD used for these renders to audition their stems.")
+                    .foregroundStyle(.secondary)
+            } else if let auditionNotice {
+                NoticeLabel(notice: auditionNotice)
+            } else {
+                MultiStemAuditionView(player: auditionPlayer)
+            }
+        }
+    }
+
+    private func loadAudition(_ directory: URL?) {
+        auditionNotice = nil
+        guard let directory else {
+            auditionPlayer.unload()
+            return
+        }
+        do {
+            try auditionPlayer.load(directory: directory)
+        } catch {
+            auditionPlayer.unload()
+            auditionNotice = StudioNotice(text: "Couldn’t open the WAV stems. \(error.localizedDescription)", isError: true)
         }
     }
 
@@ -362,13 +466,14 @@ struct StemStudioView: View {
             return "Downloading \(download.modelName ?? download.modelID) · \(amount)\(total)\(speed)\(etaLabel(download.etaSeconds))"
         }
         guard let progress = stem.progress else { return "Starting worker…" }
-        guard let model = progress.modelName ?? progress.model else { return progress.stage.title }
+        let title = progress.effect?.title ?? progress.stage.title
+        guard let model = progress.modelName ?? progress.model else { return title }
         let position = progress.totalModels.map { "Model \((progress.completedModels ?? 0) + 1)/\($0)" } ?? model
         guard let complete = progress.completedChunks, let total = progress.totalChunks, total > 0 else {
-            return "Loading \(model)…"
+            return progress.effect == nil ? "Loading \(model)…" : "\(title) · Loading \(model)…"
         }
         let percent = (Double(complete) / Double(total)).formatted(.percent.precision(.fractionLength(0)))
-        return "\(progress.stage.title) · \(position) · \(percent)\(etaLabel(progress.etaSeconds))"
+        return "\(title) · \(position) · \(percent)\(etaLabel(progress.etaSeconds))"
     }
 
     private func megabytes(_ bytes: Double) -> String {
@@ -384,13 +489,39 @@ struct StemStudioView: View {
 private extension StemStudioOptions {
     var pipelineSummary: String {
         switch preset {
-        case .fastPreview: "BS-RoFormer-SW FP16 · 2× overlap · 6 WAV stems"
-        case .cleanInstrumental: "Becruily Deux · phase subtraction · instrumental.wav"
-        case .studioInstrumental: "3 models · avg_wave · instrumental.wav"
-        case .cleanAcapella: "2 vocal models · avg_wave · vocals.wav\(includeInstrumental ? " + instrumental.wav" : "")"
-        case .fullBeat: "BS-RoFormer-SW · bass, drums, guitar, piano, vocals, other"
-        case .proBeat: "Vocals ensemble → drums ensemble → DrumSep · 10 WAV stems\(drumOutput != .none ? " + MIDI" : "")"
-        case .drumToMIDIOnly: "\(sourceIsDrums ? "DrumSep" : "Drum isolation → DrumSep") → drums.mid"
+        case .fastPreview:
+            return "BS-RoFormer-SW FP16 · 2× overlap · \(postFX.karaoke ? 7 : 6) WAV stems"
+        case .cleanInstrumental:
+            return phaseFix ? "2 models · STFT Phase Swapper · instrumental.wav"
+                : "Becruily Deux · phase subtraction · instrumental.wav"
+        case .studioInstrumental:
+            return phaseFix ? "2 models · STFT Phase Swapper · instrumental.wav"
+                : "3 models · avg_wave · instrumental.wav"
+        case .cleanAcapella:
+            let method = phaseFix ? "STFT Phase Swapper" : "avg_wave"
+            let vocals = postFX.karaoke ? "lead and backing vocals" : "vocals.wav"
+            let instrumental = includeInstrumental ? " + instrumental.wav" : ""
+            return "2 vocal models · \(method) · \(vocals)\(instrumental)"
+        case .fullBeat:
+            let vocals = postFX.karaoke ? "lead, backing" : "vocals"
+            return "BS-RoFormer-SW · bass, drums, guitar, piano, \(vocals), other"
+        case .proBeat:
+            let vocals = phaseFix ? "Phase-fixed vocals" : "Vocals ensemble"
+            let midi = drumOutput != .none ? " + MIDI" : ""
+            return "\(vocals) → drums ensemble → DrumSep · \(postFX.karaoke ? 11 : 10) WAV stems\(midi)"
+        case .drumToMIDIOnly:
+            return "\(sourceIsDrums ? "DrumSep" : "Drum isolation → DrumSep") → drums.mid"
+        }
+    }
+}
+
+private extension WorkerEffect {
+    var title: String {
+        switch self {
+        case .phaseFix: "Phase Fix"
+        case .dereverb: "DeReverb"
+        case .denoise: "DeNoise / DeBleed"
+        case .karaoke: "Karaoke Lead / Back"
         }
     }
 }

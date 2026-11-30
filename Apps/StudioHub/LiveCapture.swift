@@ -44,6 +44,12 @@ final class LiveCapture {
 
     var key: String? { music?.key?.name }
     var bpm: Double? { music?.beatsPerMinute }
+    var effectiveSampleRate: Double? {
+        switch status {
+        case .running(let rate), .waitingForAudio(let rate): Double(rate.effective)
+        case .stopped, .reconnecting, .verifyingSampleRate, .zeroStream: nil
+        }
+    }
     var musicLabel: String { "\(key ?? "— Key") · \(StudioReadout.bpm(bpm?.rounded()))" }
     var canLockMusic: Bool { musicLocked || key != nil || bpm != nil }
     var integratedLUFS: Double? {

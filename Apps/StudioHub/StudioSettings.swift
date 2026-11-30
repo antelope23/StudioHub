@@ -131,6 +131,8 @@ struct StudioSettingsView: View {
                 .disabled(model.stem.isBusy)
             }
 
+            AUv3SettingsSection(plugin: model.auv3)
+
             Section("Telegram") {
                 TextField("Beats channel chat ID", text: $channel, prompt: Text("-100…"))
                 TextField("Camp chat ID", text: $campChat, prompt: Text("Chat ID or @username"))

@@ -3,9 +3,10 @@ import Foundation
 import StudioDSPCore
 
 enum StudioHubReferenceLoader {
-    private enum LoadError: Error {
+    enum LoadError: Error {
         case unsupportedAudio
         case tooLarge
+        case allocationFailed
         case emptyAudio
         case conversionFailed
     }
@@ -34,7 +35,7 @@ enum StudioHubReferenceLoader {
         let points = reference.shortTermLUFS.map { $0.map(Float.init) ?? .nan }
         guard let result = studio_dsp_reference_create(capacity, storedChannels,
                                                        reference.shortTermHopSeconds * Double(rate), points, points.count),
-              let samples = studio_dsp_reference_samples(result) else { throw LoadError.tooLarge }
+              let samples = studio_dsp_reference_samples(result) else { throw LoadError.allocationFailed }
 
         var copied = 0
         var succeeded = false
