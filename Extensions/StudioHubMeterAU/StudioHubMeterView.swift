@@ -1,4 +1,5 @@
 import AppKit
+import StudioDSPCore
 import SwiftUI
 
 @MainActor
@@ -13,6 +14,8 @@ final class StudioHubMeterInterface: NSObject {
 struct StudioHubMeterView: View {
     let unit: StudioHubMeterAudioUnit
     @State private var status: String?
+    @State private var references: [StudioHubSharedStore.Reference] = []
+    @State private var sharedFolderAvailable = true
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.1)) { _ in
@@ -32,6 +35,8 @@ struct StudioHubMeterView: View {
                     Text("B  Reference").tag(true)
                 }
                 .pickerStyle(.segmented)
+
+                referencePicker
 
                 Picker("Emulation", selection: Binding(
                     get: { Int(unit.value(.irProfile)) },
@@ -68,6 +73,47 @@ struct StudioHubMeterView: View {
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .task { await refreshReferences() }
+    }
+
+    private var referencePicker: some View {
+        let selection = unit.referenceSelection()
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Picker("Reference", selection: Binding(get: { unit.referenceSelection().id }, set: unit.selectReference)) {
+                    Text("None").tag(nil as String?)
+                    ForEach(references) { reference in
+                        Text(reference.name).tag(Optional(reference.id))
+                    }
+                    if let id = selection.id, !references.contains(where: { $0.id == id }) {
+                        Text("Unavailable (\(id))").tag(Optional(id))
+                    }
+                }
+                Button {
+                    Task {
+                        await refreshReferences()
+                        if let id = unit.referenceSelection().id { unit.selectReference(id) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("Reload references")
+                .help("Reload references from the shared folder")
+            }
+            if !sharedFolderAvailable {
+                Text("Shared references unavailable").font(.caption).foregroundStyle(.secondary)
+            } else if let label = selection.status.label {
+                Text(label).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func refreshReferences() async {
+        let result = await Task.detached(priority: .utility) {
+            try? StudioHubMeterAudioUnit.openSharedStore().references()
+        }.value
+        references = result ?? []
+        sharedFolderAvailable = result != nil
     }
 
     private func toggle(_ parameter: StudioHubMeterAudioUnit.Parameter) -> Binding<Bool> {

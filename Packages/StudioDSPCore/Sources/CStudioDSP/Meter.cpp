@@ -282,7 +282,8 @@ void studio_dsp_meter_reset_hold(StudioDSPMeter *meter) {
     meter->publishedBlocks.store(0, std::memory_order_relaxed);
 }
 
-void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t frames) {
+template <bool measurePeak>
+static void processMeter(StudioDSPMeter *meter, const float *input, size_t frames) {
     if (!meter || !input) {
         return;
     }
@@ -293,7 +294,9 @@ void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t 
             auto &state = meter->channels[channel];
             const float raw = *input++;
             const double sample = std::isfinite(raw) ? raw : 0;
-            meter->peak = std::max(meter->peak, state.peak.process(sample));
+            if constexpr (measurePeak) {
+                meter->peak = std::max(meter->peak, state.peak.process(sample));
+            }
 
             const double weight = meter->layout.weights[channel];
             if (weight != 0) {
@@ -304,6 +307,18 @@ void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t 
         }
         meter->pushPower(power);
     }
+}
+
+void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t frames) {
+    processMeter<true>(meter, input, frames);
+}
+
+void studio_dsp_meter_process_loudness(StudioDSPMeter *meter, const float *input, size_t frames) {
+    processMeter<false>(meter, input, frames);
+}
+
+double studio_dsp_meter_read_short_term_loudness(const StudioDSPMeter *meter) {
+    return meter ? lufs(meter->shortTerm.mean()) : negativeInfinity;
 }
 
 StudioDSPLoudnessLevels studio_dsp_meter_read_loudness(const StudioDSPMeter *meter) {

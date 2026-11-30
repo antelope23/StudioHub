@@ -70,6 +70,9 @@ void studio_dsp_meter_destroy(StudioDSPMeter *meter);
 // Process interleaved Float32 PCM without allocating. Nonfinite values are
 // treated as silence. Serialize processing with the window and true-peak reads.
 void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t frame_count);
+// Update loudness without the true-peak FIR when only a matching target is needed.
+void studio_dsp_meter_process_loudness(StudioDSPMeter *meter, const float *input, size_t frame_count);
+double studio_dsp_meter_read_short_term_loudness(const StudioDSPMeter *meter);
 // Silence and windows that have not filled yet return -infinity.
 StudioDSPLoudnessLevels studio_dsp_meter_read_loudness(const StudioDSPMeter *meter);
 // Linear in retained block count. Call off the audio thread, including during
@@ -97,6 +100,7 @@ bool studio_dsp_spectrum_analyze(StudioDSPSpectrum *spectrum, const float *input
 double studio_dsp_stereo_correlation(const float *interleaved, size_t frame_count);
 
 typedef struct StudioDSPEffect StudioDSPEffect;
+typedef struct StudioDSPReference StudioDSPReference;
 
 typedef enum {
     STUDIO_DSP_EFFECT_BYPASS,
@@ -125,11 +129,25 @@ bool studio_dsp_effect_set_ir(StudioDSPEffect *effect, uint32_t profile, uint32_
                               const float *left, const float *right, size_t taps);
 double studio_dsp_effect_tail_time(const StudioDSPEffect *effect);
 
+// Prepare PCM and its pre-analyzed short-term LUFS at the host's sample rate.
+// The caller fills the interleaved storage before publication. Nonfinite analysis
+// points represent missing measurements, with the first point at frame zero.
+StudioDSPReference *studio_dsp_reference_create(size_t capacity_frames, size_t channels, double analysis_hop_frames,
+                                               const float *short_term_lufs, size_t point_count);
+float *studio_dsp_reference_samples(StudioDSPReference *reference);
+void studio_dsp_reference_destroy(StudioDSPReference *reference);
+// Reanalyze a stereo file after decoding it to mono, since channel phase affects LUFS.
+bool studio_dsp_reference_analyze_mono(StudioDSPReference *reference, uint32_t sample_rate, size_t frames);
+// Off render, with one publisher and no concurrent prepare/release. Transfers ownership
+// on success. Pass NULL and zero frames to clear the currently selected reference.
+bool studio_dsp_effect_publish_reference(StudioDSPEffect *effect, StudioDSPReference *reference, size_t frames);
+
 // Lock-free controls and meter reads. Reset requests take effect in the next render.
 void studio_dsp_effect_set_parameter(StudioDSPEffect *effect, uint64_t address, float value);
 float studio_dsp_effect_get_parameter(const StudioDSPEffect *effect, uint64_t address);
 void studio_dsp_effect_request_reset(StudioDSPEffect *effect);
 void studio_dsp_effect_request_meter_reset(StudioDSPEffect *effect);
+void studio_dsp_effect_set_offline(StudioDSPEffect *effect, bool offline);
 StudioDSPEffectLevels studio_dsp_effect_read_levels(const StudioDSPEffect *effect);
 
 // Processes interleaved mono or stereo audio in place. Returns whether any output is nonzero.

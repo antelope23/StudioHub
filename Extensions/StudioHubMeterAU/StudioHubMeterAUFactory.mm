@@ -25,7 +25,7 @@
 }
 
 - (void)loadView {
-    const NSSize size = NSMakeSize(440, 270);
+    const NSSize size = NSMakeSize(440, 310);
     self.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
     self.preferredContentSize = size;
     [self showMeter];
