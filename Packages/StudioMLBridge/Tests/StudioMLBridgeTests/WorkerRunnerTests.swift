@@ -17,7 +17,7 @@ import Testing
         child=$!
         wait "$child"
         """#)
-    let job = try bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.request)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .running)
     try await expectProgress(&updates)
@@ -48,7 +48,7 @@ import Testing
         ' bash "$1" &
         wait
         """#)
-    let job = try bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.request)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .running)
     let progress = try await expectProgress(&updates)
@@ -77,22 +77,22 @@ import Testing
         printf '%s\n' '{"id":"job","event":"progress","stage":"vocals","progress":0.15}'
         for i in {1..40}; do /bin/sleep 0.15; done
         """#)
-    var diskUpdates = bridge.ssdStatuses().makeAsyncIterator()
+    var diskUpdates = await bridge.ssdStatuses().makeAsyncIterator()
     #expect(await diskUpdates.next() == .online(rootURL: fixture.directory))
-    let job = try bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.request)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .running)
     try await expectProgress(&updates)
-    #expect(throws: StudioMLBridgeError.busy) { try bridge.start(fixture.request) }
+    await #expect(throws: StudioMLBridgeError.busy) { try await bridge.start(fixture.request) }
     #expect(!bridge.queue.sync { bridge.allowsSSDUnmount("disk6s1") })
 
     bridge.queue.sync { bridge.disappearSSD("disk6s1") }
     #expect(await diskUpdates.next() == .offline)
-    #expect(bridge.ssdStatus == .offline)
+    #expect(await bridge.ssdStatus == .offline)
     #expect(try await updates.next() == .cancelling)
     await #expect(throws: StudioMLBridgeError.ssdOffline) { try await updates.next() }
     #expect(try String(contentsOf: fixture.directory.appendingPathComponent("term"), encoding: .utf8) == "terminated")
-    #expect(throws: StudioMLBridgeError.ssdOffline) { try bridge.start(fixture.request) }
+    await #expect(throws: StudioMLBridgeError.ssdOffline) { try await bridge.start(fixture.request) }
 }
 
 @Test(.timeLimit(.minutes(1))) func recordingDefersLaunchAndRunnerDrainsStderrBeforeReturningTheFinalLine() async throws {
@@ -105,7 +105,7 @@ import Testing
         printf '%s' '{"id":"job","event":"result","progress":1.0,"source":{"codec":"mp3","bitrate_bps":128000,"lossless":false,"restoration_available":true}}'
         """#)
     bridge.setDAWRecordingActive(true)
-    let job = try bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.request)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .pausedForRecording)
     #expect(!FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("request").path))
@@ -124,6 +124,10 @@ import Testing
     let request = try #require(JSONSerialization.jsonObject(with: requestData) as? [String: String])
     #expect(request == ["action": "inspect", "id": "job", "input": fixture.request.input.path])
     #expect(bridge.queue.sync { bridge.allowsSSDUnmount("disk6s1") })
+    let log = fixture.directory.appendingPathComponent("diagnostics.log")
+    try await StudioDiagnostics.export(to: log)
+    let diagnostics = try String(contentsOf: log, encoding: .utf8)
+    #expect(diagnostics.contains("[MLWorker] Job job source mp3, 128000 bps"))
 }
 
 @Test(.timeLimit(.minutes(1))) func recordingPausesAndResumesChildProcessesDuringRender() async throws {
@@ -145,7 +149,7 @@ import Testing
         wait "$!" || exit $?
         printf '%s\n' '{"id":"job","event":"result","progress":1.0,"source":{"codec":"mp3","bitrate_bps":128000,"lossless":false,"restoration_available":true}}'
         """#)
-    let job = try bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.request)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .running)
     try await expectProgress(&updates)
@@ -174,7 +178,7 @@ import Testing
         printf '%s\n' '{"event":"error","id":null,"message":"SSD setup failed"}'
         exit 1
         """#)
-    let job = try bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.request)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .running)
     guard case .event(let event)? = try await updates.next() else {

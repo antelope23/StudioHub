@@ -80,10 +80,16 @@ def test_download_is_reused_only_after_a_matching_hash(tmp_path, monkeypatch):
 
     def download(url, *, timeout):
         calls.append(url)
-        return io.BytesIO(payload)
+        response = io.BytesIO(payload)
+        response.headers = {"Content-Length": str(len(payload))}
+        return response
 
     monkeypatch.setattr(models, "urlopen", download)
-    models.fetch(artifact, path)
+    progress = []
+    models.fetch(artifact, path, lambda *event: progress.append(event))
+    assert progress[0] == (0, len(payload), 0, None)
+    assert progress[-1][:2] == (len(payload), len(payload))
+    assert progress[-1][2] > 0 and progress[-1][3] == 0
     assert path.read_bytes() == payload
     models.fetch(artifact, path)
     assert calls == [artifact.url]

@@ -1,5 +1,33 @@
 import Dispatch
 import Foundation
+import OSLog
+
+public enum StudioDiagnostics {
+    private static let subsystem = "com.studiohub.app"
+    private static let firstEvent = Date.now
+    static let worker: Logger = {
+        startSession()
+        return Logger(subsystem: subsystem, category: "MLWorker")
+    }()
+
+    public static func startSession() { _ = firstEvent }
+
+    public static func export(to destination: URL) async throws {
+        try await Task.detached(priority: .utility) {
+            let store = try OSLogStore(scope: .currentProcessIdentifier)
+            let predicate = NSPredicate(format: "subsystem == %@", subsystem)
+            let start = store.position(date: firstEvent.addingTimeInterval(-1))
+            let entries = try store.getEntries(at: start, matching: predicate)
+            let formatter = ISO8601DateFormatter()
+            var lines = ["StudioHub · \(ProcessInfo.processInfo.operatingSystemVersionString)"]
+            for case let entry as OSLogEntryLog in entries {
+                lines.append("\(formatter.string(from: entry.date)) [\(entry.category)] \(entry.composedMessage)")
+            }
+            if lines.count == 1 { lines.append("No diagnostic events in this session.") }
+            try (lines.joined(separator: "\n") + "\n").write(to: destination, atomically: true, encoding: .utf8)
+        }.value
+    }
+}
 
 public enum WorkerJobUpdate: Equatable, Sendable {
     case running
@@ -37,7 +65,7 @@ public final class StudioMLBridge: @unchecked Sendable {
     }
 
     // DiskArbitration callbacks, job state, and pipe callbacks share this queue.
-    let queue = DispatchQueue(label: "com.studiohub.ml-bridge")
+    let queue = DispatchQueue(label: "com.studiohub.ml-bridge", qos: .utility)
     private let command: @Sendable (URL) -> WorkerCommand
     private var arbitration: SSDArbitration?
     private var disk = SSDStateMachine()
@@ -49,14 +77,18 @@ public final class StudioMLBridge: @unchecked Sendable {
     public convenience init(
         workerDirectory: URL, ssd: SSDConfiguration,
         environment: [String: String] = ProcessInfo.processInfo.environment
-    ) throws {
+    ) async throws {
         self.init { root in
             WorkerCommand.studioWorker(directory: workerDirectory, ssdRoot: root, environment: environment)
         }
-        try queue.sync {
-            let arbitration = try SSDArbitration(configuration: ssd, bridge: self)
-            self.arbitration = arbitration
-            arbitration.start()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                continuation.resume(with: Result {
+                    let arbitration = try SSDArbitration(configuration: ssd, bridge: self)
+                    self.arbitration = arbitration
+                    arbitration.start()
+                })
+            }
         }
     }
 
@@ -70,20 +102,27 @@ public final class StudioMLBridge: @unchecked Sendable {
     }
 
     public var ssdStatus: SSDStatus {
-        queue.sync { disk.status }
+        get async {
+            await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: self.disk.status) }
+            }
+        }
     }
 
     /// Emits the current state immediately and then each availability change.
-    public func ssdStatuses() -> AsyncStream<SSDStatus> {
-        queue.sync {
-            let token = UUID()
-            let (stream, observer) = AsyncStream<SSDStatus>.makeStream()
-            observer.onTermination = { [weak self] _ in
-                self?.queue.async { [weak self] in self?.diskObservers[token] = nil }
+    public func ssdStatuses() async -> AsyncStream<SSDStatus> {
+        let queue = self.queue
+        return await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                let token = UUID()
+                let (stream, observer) = AsyncStream<SSDStatus>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                observer.onTermination = { [weak self] _ in
+                    queue.async { [weak self] in self?.diskObservers[token] = nil }
+                }
+                self.diskObservers[token] = observer
+                observer.yield(self.disk.status)
+                continuation.resume(returning: stream)
             }
-            diskObservers[token] = observer
-            observer.yield(disk.status)
-            return stream
         }
     }
 
@@ -100,33 +139,36 @@ public final class StudioMLBridge: @unchecked Sendable {
         }
     }
 
-    public func start(_ request: WorkerRequest) throws -> WorkerJob {
+    public func start(_ request: WorkerRequest) async throws -> WorkerJob {
         guard request.input.isFileURL else { throw StudioMLBridgeError.invalidInputURL }
-        var data = try JSONEncoder().encode(request)
-        data.append(0x0A)
-        return try queue.sync {
-            guard job == nil else { throw StudioMLBridgeError.busy }
-            guard isSSDOnline else { throw StudioMLBridgeError.ssdOffline }
-            let (stream, updates) = AsyncThrowingStream<WorkerJobUpdate, Error>.makeStream()
-            let job = Job(id: request.id, request: data, updates: updates)
-            let token = job.token
-            let cancel: @Sendable () -> Void = { [weak self] in
-                self?.queue.async { [weak self] in
-                    guard let self, self.job?.token == token else { return }
-                    self.stopJob(because: CancellationError())
-                }
-            }
-            updates.onTermination = { reason in
-                if case .cancelled = reason { cancel() }
-            }
-            self.job = job
-            if recording {
-                updates.yield(.pausedForRecording)
-            } else {
-                launch(job)
-            }
-            return WorkerJob(id: request.id, updates: stream, cancelJob: cancel)
+        let data = try JSONEncoder().encode(request) + Data([0x0A])
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try self.start(id: request.id, data: data) }) }
         }
+    }
+
+    private func start(id: String, data: Data) throws -> WorkerJob {
+        guard job == nil else { throw StudioMLBridgeError.busy }
+        guard isSSDOnline else { throw StudioMLBridgeError.ssdOffline }
+        let (stream, updates) = AsyncThrowingStream<WorkerJobUpdate, Error>.makeStream()
+        let job = Job(id: id, request: data, updates: updates)
+        let token = job.token
+        let cancel: @Sendable () -> Void = { [weak self] in
+            self?.queue.async { [weak self] in
+                guard let self, self.job?.token == token else { return }
+                self.stopJob(because: CancellationError())
+            }
+        }
+        updates.onTermination = { reason in
+            if case .cancelled = reason { cancel() }
+        }
+        self.job = job
+        if recording {
+            updates.yield(.pausedForRecording)
+        } else {
+            launch(job)
+        }
+        return WorkerJob(id: id, updates: stream, cancelJob: cancel)
     }
 
     /// Accepts the host's DAW input-activity signal. Call from a control queue.
@@ -174,6 +216,7 @@ public final class StudioMLBridge: @unchecked Sendable {
     }
 
     private func launch(_ job: Job) {
+        StudioDiagnostics.worker.notice("Starting job \(job.id, privacy: .public)")
         do {
             let root = try disk.beginRender()
             if let arbitration, let volume = disk.volume {
@@ -186,10 +229,11 @@ public final class StudioMLBridge: @unchecked Sendable {
                 // Keep the bridge and its unmount guard alive until cleanup.
                 onExit: { status, stderr in self.processExited(status: status, stderr: stderr) }
             )
-            try process.start(request: job.request)
             job.process = process
-            job.updates.yield(.running)
+            try process.start(request: job.request)
+            if job.failure == nil { job.updates.yield(.running) }
         } catch {
+            StudioDiagnostics.worker.error("Job \(job.id, privacy: .public) could not start: \(error.localizedDescription, privacy: .public)")
             finish(job, throwing: error)
         }
     }
@@ -203,12 +247,14 @@ public final class StudioMLBridge: @unchecked Sendable {
                     throw StudioMLBridgeError.invalidProtocol("Event after terminal response.")
                 }
                 if case .error = event.payload, event.id == nil {
+                    log(event, jobID: job.id)
                     job.terminal = event
                     continue
                 }
                 guard event.id == job.id else {
                     throw StudioMLBridgeError.invalidProtocol("Unexpected request ID.")
                 }
+                log(event, jobID: job.id)
                 switch event.payload {
                 case .result, .error: job.terminal = event
                 default: job.updates.yield(.event(event))
@@ -238,6 +284,15 @@ public final class StudioMLBridge: @unchecked Sendable {
 
     private func processExited(status: Int32, stderr: String) {
         guard let job else { return }
+        StudioDiagnostics.worker.notice("Job \(job.id, privacy: .public) exited with status \(status)")
+        if !stderr.isEmpty {
+            StudioDiagnostics.worker.debug("Worker stderr \(job.id, privacy: .public): \(stderr, privacy: .private)")
+            let workerFailed: Bool
+            if case .error? = job.terminal?.payload { workerFailed = true } else { workerFailed = status != 0 }
+            if workerFailed, let lastLine = stderr.split(whereSeparator: \.isNewline).last {
+                StudioDiagnostics.worker.error("Job \(job.id, privacy: .public) stderr: \(lastLine, privacy: .public)")
+            }
+        }
         if let failure = job.failure {
             finish(job, throwing: failure)
         } else if let terminal = job.terminal, case .error(let message) = terminal.payload {
@@ -258,5 +313,24 @@ public final class StudioMLBridge: @unchecked Sendable {
         disk.endRender()
         self.job = nil
         job.updates.finish(throwing: error)
+    }
+
+    private func log(_ event: WorkerEvent, jobID: String) {
+        let logger = StudioDiagnostics.worker
+        switch event.payload {
+        case .source(let source), .result(.inspection(let source)):
+            logger.notice("Job \(jobID, privacy: .public) source \(source.codec, privacy: .public), \(source.bitrateBPS ?? 0) bps")
+        case .progress(let value):
+            let stage = value.stage.rawValue
+            logger.notice("Job \(jobID, privacy: .public) \(stage, privacy: .public) \(value.model ?? "", privacy: .public) model \(value.completedModels ?? 0)/\(value.totalModels ?? 0) complete, chunks \(value.completedChunks ?? 0)/\(value.totalChunks ?? 0), fraction \(value.fraction), ETA \(value.etaSeconds ?? -1) s")
+        case .downloadProgress(let value):
+            logger.notice("Job \(jobID, privacy: .public) download \(value.modelID, privacy: .public) \(value.downloadedBytes)/\(value.totalBytes ?? -1) bytes, \(value.speedBPS) B/s, ETA \(value.etaSeconds ?? -1) s")
+        case .warning(let warning):
+            logger.warning("Job \(jobID, privacy: .public) \(warning.code, privacy: .public): \(warning.message, privacy: .public)")
+        case .result(.separation(let result)):
+            logger.notice("Job \(jobID, privacy: .public) published \(result.stems.count + result.drumStems.count) WAVs, MIDI \(result.drumsMIDI != nil)")
+        case .error(let message):
+            logger.error("Job \(jobID, privacy: .public) failed: \(message, privacy: .public)")
+        }
     }
 }

@@ -15,6 +15,7 @@ struct BeatFinderView: View {
     @State private var more = false
     @State private var queryError: String?
     @State private var selection: String?
+    @State private var replayRequest = 0
 
     private struct Filters: Equatable {
         var search: String
@@ -45,6 +46,9 @@ struct BeatFinderView: View {
     }
 
     private var selectedTrack: BeatTrack? { tracks.first { $0.path == selection } }
+    private var rowSelection: Binding<String?> {
+        Binding(get: { selection }, set: select)
+    }
 
     var body: some View {
         let request = Query(filters: filters, revision: model.beats.revision, limit: limit)
@@ -61,15 +65,16 @@ struct BeatFinderView: View {
                 }
             } else {
                 HSplitView {
-                    results.frame(minWidth: 310, idealWidth: 395, maxHeight: .infinity)
+                    results.frame(minWidth: 310, idealWidth: 365, maxWidth: 430, maxHeight: .infinity)
                     Group {
                         if let track = selectedTrack, model.beats.library != nil {
-                            BeatDetail(model: model, track: track).id(track.path)
+                            BeatDetail(model: model, track: track, replayRequest: replayRequest).id(track.path)
                         } else {
                             ContentUnavailableView("Select a beat to audition", systemImage: "headphones")
                         }
                     }
                     .frame(minWidth: 370, maxWidth: .infinity, maxHeight: .infinity)
+                    .layoutPriority(1)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -80,8 +85,8 @@ struct BeatFinderView: View {
             await refresh(request)
         }
         .onChange(of: filters) { limit = 150 }
-        .onChange(of: selectedTrack) {
-            if let selectedTrack { model.selectBeat(selectedTrack) }
+        .onChange(of: selectedTrack) { previous, track in
+            if let track, previous?.path == track.path { model.updateActiveBeat(track) }
         }
     }
 
@@ -123,12 +128,17 @@ struct BeatFinderView: View {
             )
         } else {
             VStack(spacing: 0) {
-                List(selection: $selection) {
+                List(selection: rowSelection) {
                     ForEach(tracks, id: \.path) { track in
                         BeatRow(track: track)
-                            .tag(track.path)
                             .onDrag { beatFileProvider(track) }
+                            .onTapGesture {
+                                if track.path == selection { replayRequest &+= 1 }
+                                else { select(track.path) }
+                            }
+                            .listRowInsets(EdgeInsets())
                             .onHover { if $0 { model.beats.promote(track) } }
+                            .tag(track.path)
                     }
                 }
                 .listStyle(.inset)
@@ -138,6 +148,12 @@ struct BeatFinderView: View {
                 }
             }
         }
+    }
+
+    private func select(_ path: String?) {
+        guard path != selection else { return }
+        selection = path
+        if let selectedTrack { model.selectBeat(selectedTrack) }
     }
 
     private var statusBar: some View {
@@ -245,6 +261,8 @@ private struct BeatRow: View {
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 5)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
@@ -262,6 +280,7 @@ private func beatFileProvider(_ track: BeatTrack) -> NSItemProvider {
 private struct BeatDetail: View {
     let model: StudioHubModel
     let track: BeatTrack
+    let replayRequest: Int
     @State private var audition = BeatAudition()
     @State private var wave: BeatWaveform?
     @State private var waveformError: String?
@@ -316,8 +335,10 @@ private struct BeatDetail: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task {
+            guard !Task.isCancelled else { return }
             let url = URL(fileURLWithPath: track.path)
             audition.prepare(url)
+            audition.toggle(at: nil)
             let read = Task.detached(priority: .utility) { try BeatWaveform.read(url) }
             do {
                 let value = try await withTaskCancellationHandler { try await read.value } onCancel: { read.cancel() }
@@ -326,6 +347,11 @@ private struct BeatDetail: View {
             } catch {
                 if !Task.isCancelled { waveformError = "The waveform could not be read. \(error.localizedDescription)" }
             }
+        }
+        .onChange(of: replayRequest) {
+            guard !audition.isPlaying else { return }
+            if !audition.isReady { audition.prepare(URL(fileURLWithPath: track.path)) }
+            audition.toggle(at: nil)
         }
         .task(id: model.beats.revision) {
             guard let id = track.id, let library = model.beats.library else { return }

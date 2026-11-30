@@ -1,4 +1,5 @@
 import AppKit
+import StudioAudioCapture
 import SwiftUI
 
 @main
@@ -17,6 +18,7 @@ struct StudioHubApp: App {
         } label: {
             StudioMenuLabel(capture: delegate.model.capture)
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -69,6 +71,7 @@ private struct StudioMenuLabel: View {
         if let key = capture.key, let bpm = capture.bpm {
             Label("\(key) · \(bpm.formatted(.number.precision(.fractionLength(0))))", systemImage: "waveform")
                 .labelStyle(.titleAndIcon)
+                .monospacedDigit()
         } else {
             Image(systemName: "waveform").accessibilityLabel("StudioHub")
         }
@@ -80,25 +83,51 @@ private struct StudioMenu: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Text(model.capture.musicLabel)
-        Text("Short-term \(StudioReadout.level(model.capture.meter?.shortTermLUFS, unit: "LUFS"))")
-        Text("Integrated \(StudioReadout.level(model.capture.meter?.integratedLUFS, unit: "LUFS"))")
-        Text("True Peak \(StudioReadout.level(model.capture.meter?.truePeakDBTP, unit: "dBTP"))")
-        Label(model.ssdTitle, systemImage: model.ssdRoot == nil ? "externaldrive.badge.xmark" : "externaldrive")
-        Divider()
-        Button("ShadowPlay    ⌘⇧S", systemImage: "record.circle") { model.capture.saveShadowPlay() }
-            .disabled(model.capture.isExporting)
-        Button("Bounce to Telegram    ⌘⇧B", systemImage: "paperplane") { model.camp.sendBounce() }
-            .disabled(model.camp.isSending)
-        if let notice = model.capture.notice { Text(notice.text) }
-        if let notice = model.camp.bounceNotice { Text(notice.text) }
-        Divider()
-        Button(model.isHUDVisible ? "Hide Metering HUD" : "Show Metering HUD") { model.toggleHUD() }
-        Button("Open StudioHub") {
-            openWindow(id: "studiohub")
-            NSApp.activate()
+        @Bindable var capture = model.capture
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(capture.musicLabel).font(.headline).lineLimit(1)
+                Spacer()
+                MusicLockButton(capture: capture)
+            }
+            Picker("Key & BPM response", selection: $capture.musicMode) {
+                Text("Fast (2s)").tag(LiveMusicMode.fast)
+                Text("Studio (6s)").tag(LiveMusicMode.studio)
+                Text("Locked (12s)").tag(LiveMusicMode.locked)
+            }
+            Divider()
+            readout("Short-term", value: capture.meter?.shortTermLUFS, unit: "LUFS")
+            readout("Integrated", value: capture.meter?.integratedLUFS, unit: "LUFS")
+            readout("True Peak", value: capture.meter?.truePeakDBTP, unit: "dBTP")
+            Label(model.ssdTitle, systemImage: model.ssdRoot == nil ? "externaldrive.badge.xmark" : "externaldrive")
+                .foregroundStyle(.secondary)
+            Divider()
+            Button("ShadowPlay   ⌘⇧S", systemImage: "record.circle", action: capture.saveShadowPlay)
+                .disabled(capture.isExporting)
+            Button("Bounce to Telegram   ⌘⇧B", systemImage: "paperplane", action: model.camp.sendBounce)
+                .disabled(model.camp.isSending)
+            if let notice = capture.notice { NoticeLabel(notice: notice).lineLimit(1).help(notice.text) }
+            if let notice = model.camp.bounceNotice { NoticeLabel(notice: notice).lineLimit(1).help(notice.text) }
+            Divider()
+            Button(model.isHUDVisible ? "Hide Metering HUD" : "Show Metering HUD") { model.toggleHUD() }
+            Button("Open StudioHub") {
+                openWindow(id: "studiohub")
+                NSApp.activate()
+            }
+            Button("Quit StudioHub") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
         }
-        Button("Quit StudioHub") { NSApp.terminate(nil) }
-            .keyboardShortcut("q")
+        .monospacedDigit()
+        .padding(14)
+        .frame(width: 310)
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private func readout(_ title: String, value: Double?, unit: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(.secondary)
+            Spacer()
+            Text(StudioReadout.level(value, unit: unit)).lineLimit(1)
+        }
     }
 }

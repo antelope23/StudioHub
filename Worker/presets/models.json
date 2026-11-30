@@ -1,5 +1,15 @@
 {
   "schema_version": 1,
+  "tempo": {
+    "weights": {
+      "url": "https://raw.githubusercontent.com/ssmall256/all-in-one-mlx/da5f3474503fde41860b454a48bc9e7899cd5dfa/mlx-weights/harmonix-fold0_mlx.npz",
+      "sha256": "2d04d162842b048c34d9476c061f2612e4b9cd339d264aa2fb6ec88c59fde1c0"
+    },
+    "config": {
+      "url": "https://raw.githubusercontent.com/ssmall256/all-in-one-mlx/da5f3474503fde41860b454a48bc9e7899cd5dfa/mlx-weights/harmonix-fold0_mlx.yaml",
+      "sha256": "669edb57eb2e1a527081b0e1c41455314a5a1b093f30b2407d9ba356e6f0a2d5"
+    }
+  },
   "drumsep": {
     "fallback": "mdx23c-drumsep",
     "custom_stem": "BS-RoFormer-DrumSep-5stem"

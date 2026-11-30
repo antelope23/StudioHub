@@ -2,7 +2,7 @@ import DiskArbitration
 import Foundation
 
 final class SSDUnmountMonitor {
-    private final class CallbackContext {
+    private final class CallbackContext: Sendable {
         let diskName: String
         let mount: URL
         let onUnmount: @Sendable () -> Void
@@ -63,8 +63,8 @@ final class SSDUnmountMonitor {
 
     deinit {
         DASessionSetDispatchQueue(session, nil)
-        // Finish any callback already dispatched before releasing its context.
-        queue.sync {}
+        // Release the callback context after any already-dispatched callbacks.
+        queue.async { [context] in withExtendedLifetime(context) {} }
     }
 }
 

@@ -51,6 +51,74 @@ public struct LiveMusicSnapshot: Equatable, Sendable {
     public let beatsPerMinute: Double?
 }
 
+public enum LiveMusicMode: String, CaseIterable, Sendable {
+    case fast, studio, locked
+
+    public var seconds: Double {
+        switch self {
+        case .fast: 2
+        case .studio: 6
+        case .locked: 12
+        }
+    }
+}
+
+struct LiveMusicStabilizer {
+    var mode: LiveMusicMode {
+        didSet {
+            if mode != oldValue {
+                key.clearCandidate()
+                tempo.clearCandidate()
+            }
+        }
+    }
+    private var key = StableEstimate<LiveKey>()
+    private var tempo = StableEstimate<Double>()
+
+    init(mode: LiveMusicMode) { self.mode = mode }
+
+    mutating func update(key estimate: LiveKey?, bpm: Double?, interval: Double) -> (key: LiveKey?, bpm: Double?) {
+        key.update(estimate, interval: interval, hold: mode.seconds,
+                   matches: { $0.tonic == $1.tonic && $0.mode == $1.mode }, blend: { _, new in new })
+        tempo.update(bpm, interval: interval, hold: mode.seconds,
+                     matches: { abs($0 - $1) <= 2 }, blend: { $0 + 0.2 * ($1 - $0) })
+        return (key.value, tempo.value)
+    }
+}
+
+private struct StableEstimate<Value> {
+    private(set) var value: Value?
+    private var candidate: Value?
+    private var elapsed: Double = 0
+
+    mutating func clearCandidate() {
+        candidate = nil
+        elapsed = 0
+    }
+
+    mutating func update(
+        _ estimate: Value?, interval: Double, hold: Double,
+        matches: (Value, Value) -> Bool, blend: (Value, Value) -> Value
+    ) {
+        if let value, let estimate, matches(value, estimate) {
+            self.value = blend(value, estimate)
+            clearCandidate()
+            return
+        }
+        if let candidate, let estimate {
+            if !matches(candidate, estimate) { elapsed = 0 }
+        } else if (candidate == nil) != (estimate == nil) {
+            elapsed = 0
+        }
+        if elapsed == 0 { candidate = estimate }
+        elapsed += interval
+        if elapsed >= hold {
+            value = estimate
+            clearCandidate()
+        }
+    }
+}
+
 final class LiveMusicAnalysis: PCMProcessor {
     private let sampleRate: Int
     private let transform: OpaquePointer
@@ -74,9 +142,10 @@ final class LiveMusicAnalysis: PCMProcessor {
     private var bufferedFrames = 0
     private var windowsProcessed = 0
     private var tempo: LiveTempo
+    private var stabilizer: LiveMusicStabilizer?
     private(set) var snapshot: LiveMusicSnapshot
 
-    init?(sampleRate: Int, profile: LiveKeyProfile) {
+    init?(sampleRate: Int, profile: LiveKeyProfile, mode: LiveMusicMode? = nil) {
         let windowSize = sampleRate >= 88_200 ? 8_192 : 4_096
         guard let transform = studio_dsp_spectrum_create(windowSize) else { return nil }
         self.transform = transform
@@ -98,10 +167,13 @@ final class LiveMusicAnalysis: PCMProcessor {
         sideSpectrum = spectrum
         previousSpectrum = spectrum
         tempo = LiveTempo(hopsPerSecond: Double(sampleRate) / Double(hopSize))
+        stabilizer = mode.map(LiveMusicStabilizer.init)
         snapshot = LiveMusicSnapshot(sampleRate: sampleRate, key: nil, beatsPerMinute: nil)
     }
 
     deinit { studio_dsp_spectrum_destroy(transform) }
+
+    func setMode(_ mode: LiveMusicMode) { stabilizer?.mode = mode }
 
     func consume(_ pcm: UnsafeBufferPointer<Float>) {
         for index in stride(from: 0, to: pcm.count, by: 2) {
@@ -131,6 +203,7 @@ final class LiveMusicAnalysis: PCMProcessor {
         hasPreviousSpectrum = false
         chroma = [Double](repeating: 0, count: 36)
         tempo.reset()
+        if let mode = stabilizer?.mode { stabilizer = LiveMusicStabilizer(mode: mode) }
         snapshot = LiveMusicSnapshot(sampleRate: sampleRate, key: nil, beatsPerMinute: nil)
     }
 
@@ -146,7 +219,11 @@ final class LiveMusicAnalysis: PCMProcessor {
         addSpectralFlux()
         windowsProcessed += 1
         if windowsProcessed % updateEvery == 0 {
-            snapshot = LiveMusicSnapshot(sampleRate: sampleRate, key: estimateKey(), beatsPerMinute: tempo.estimate())
+            let key = estimateKey()
+            let bpm = tempo.estimate()
+            let interval = Double(updateEvery * hopSize) / Double(sampleRate)
+            let stable = stabilizer?.update(key: key, bpm: bpm, interval: interval) ?? (key: key, bpm: bpm)
+            snapshot = LiveMusicSnapshot(sampleRate: sampleRate, key: stable.key, beatsPerMinute: stable.bpm)
         }
     }
 

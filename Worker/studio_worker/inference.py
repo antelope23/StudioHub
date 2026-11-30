@@ -2,9 +2,11 @@
 
 import gc
 import json
+import math
 import os
 import re
 import sys
+import time
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +24,10 @@ class Quality:
     precision: str
     overlap: int
     tta: bool
+
+    @classmethod
+    def preview(cls):
+        return cls("balanced", "float16", 2, False)
 
     @classmethod
     def from_request(cls, mode="balanced", tta=False):
@@ -62,7 +68,7 @@ def _window_prediction(infer, chunk, stems, tta, clear_cache):
     return values
 
 
-def separate_windows(source, directory, stems, chunk_size, quality, infer, clear_cache):
+def separate_windows(source, directory, stems, chunk_size, quality, infer, clear_cache, on_chunk=None):
     """Overlap-add on a rolling buffer so track length never determines model RAM."""
     hop = max(1, chunk_size // quality.overlap)
     window = np.hamming(chunk_size).astype(np.float32)
@@ -71,6 +77,9 @@ def separate_windows(source, directory, stems, chunk_size, quality, infer, clear
     with ExitStack() as stack:
         mix = stack.enter_context(sf.SoundFile(source))
         outputs = [stack.enter_context(float_wav(directory / f"{stem}.wav")) for stem in stems]
+        chunks = 1 + math.ceil(max(0, mix.frames - chunk_size) / hop)
+        started = time.monotonic()
+        completed = 0
         start = 0
         while start < mix.frames:
             mix.seek(start)
@@ -85,6 +94,10 @@ def separate_windows(source, directory, stems, chunk_size, quality, infer, clear
             ready = count if last else hop
             for index, output in enumerate(outputs):
                 output.write(overlap[index, :ready] / counts[:ready, None])
+            completed += 1
+            if on_chunk is not None:
+                elapsed = time.monotonic() - started
+                on_chunk(completed, chunks, elapsed / completed * (chunks - completed))
             if last:
                 break
             overlap[:, :-hop] = overlap[:, hop:]
@@ -115,19 +128,15 @@ def _mlx_predictor(mx, spec, config, stems, quality):
 
     if architecture == "mel_band_roformer":
         model.match_input_audio_length = True
-    dtype = mx.float16 if quality.precision == "float16" else mx.float32
+    # MDX23C's spectral network produces non-finite masks in FP16, including
+    # with normal-level drum input. Its configured windows still run batch-one.
+    dtype = mx.float16 if quality.precision == "float16" and architecture != "mdx23c" else mx.float32
     model.set_dtype(dtype)
     if dtype == mx.float16:
         # Keep the waveform and spectral transforms in FP32. The tensor
         # projections and nonlinear network operate at the requested precision.
-        if config["is_roformer"]:
-            forward = model._forward_model
-            model._forward_model = lambda stft, stem_idx=None: forward(stft.astype(dtype), stem_idx=stem_idx)
-        else:
-            pack = model.cac2cws
-            unpack = model.cws2cac
-            model.cac2cws = lambda spectrum: pack(spectrum).astype(dtype)
-            model.cws2cac = lambda spectrum: unpack(spectrum).astype(mx.float32)
+        forward = model._forward_model
+        model._forward_model = lambda stft, stem_idx=None: forward(stft.astype(dtype), stem_idx=stem_idx)
 
     training = config["training"]
     instruments = tuple(stem_name(name) for name in training["instruments"])
@@ -200,8 +209,8 @@ def _pymss_predictor(spec, config, stems, quality, chunk_size):
     return predict
 
 
-def infer_model(mx, spec):
-    quality = Quality.from_request(spec["quality"], spec["tta"])
+def infer_model(mx, spec, on_chunk=None):
+    quality = Quality.preview() if spec.get("preview") else Quality.from_request(spec["quality"], spec["tta"])
     config = read_config(Path(spec["config"]))
     audio = config["audio"]
     if audio["sample_rate"] != SAMPLE_RATE:
@@ -224,7 +233,7 @@ def infer_model(mx, spec):
     else:
         predict = _pymss_predictor(spec, config, stems, quality, chunk_size)
     separate_windows(
-        Path(spec["input"]), Path(spec["output"]), stems, chunk_size, quality, predict, mx.clear_cache,
+        Path(spec["input"]), Path(spec["output"]), stems, chunk_size, quality, predict, mx.clear_cache, on_chunk,
     )
 
 
@@ -240,11 +249,17 @@ def main():
 
     # Aggressive allocation-cache policy for both libraries, including TTA.
     mx.set_cache_limit(0)
-    try:
-        infer_model(mx, json.load(sys.stdin))
-    finally:
-        gc.collect()
-        mx.clear_cache()
+    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1) as protocol:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+
+        def on_chunk(completed, total, eta):
+            print(json.dumps([completed, total, eta], allow_nan=False), file=protocol, flush=True)
+
+        try:
+            infer_model(mx, json.load(sys.stdin), on_chunk)
+        finally:
+            gc.collect()
+            mx.clear_cache()
 
 
 if __name__ == "__main__":

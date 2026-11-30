@@ -11,12 +11,12 @@ struct WorkerCommand: Sendable {
     static func studioWorker(directory: URL, ssdRoot: URL, environment: [String: String]) -> Self {
         var environment = environment
         environment["STUDIOHUB_SSD_ROOT"] = ssdRoot.path(percentEncoded: false)
+        environment["STUDIOHUB_SUPERVISED_WORKER"] = "1"
         let storageScript = directory.deletingLastPathComponent().appendingPathComponent("Scripts/ssd_env.sh")
         return Self(
             executable: URL(fileURLWithPath: "/bin/bash"),
             arguments: [
-                "-p", "-c", shellLauncher, "studiohub-worker",
-                storageScript.path(percentEncoded: false), pythonLauncher
+                "-p", "-c", shellLauncher, "studiohub-worker", storageScript.path(percentEncoded: false)
             ],
             directory: directory,
             environment: environment
@@ -29,30 +29,8 @@ struct WorkerCommand: Sendable {
         ssd_prepare
         python="$STUDIOHUB_SSD_ROOT/.venv/bin/python"
         [[ -x "$python" ]] || ssd_error 'Run Scripts/setup_ssd_env.sh first.'
-        exec "$python" -B -c "$2"
+        exec "$python" -B -m studio_worker.worker
         """#
-
-    // The CLI worker starts each inference child in a separate session. Here
-    // the Swift supervisor owns termination, so every child inherits its group.
-    private static let pythonLauncher = """
-        import os
-        import subprocess
-        import sys
-        from studio_worker import worker
-
-        def run_child(command, directory, payload=None):
-            with subprocess.Popen(
-                command, cwd=directory, env={**os.environ, "PYTHONPATH": str(worker.WORKER_ROOT)},
-                stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
-                stdout=sys.stderr, stderr=sys.stderr, text=True,
-            ) as child:
-                child.communicate(payload)
-                if child.returncode:
-                    raise subprocess.CalledProcessError(child.returncode, command)
-
-        worker.run_child = run_child
-        sys.exit(worker.main())
-        """
 }
 
 // The bridge's queue owns all mutable state, including signal delivery.
@@ -85,6 +63,7 @@ final class WorkerProcess: @unchecked Sendable {
         process.arguments = command.arguments
         process.currentDirectoryURL = command.directory
         process.environment = command.environment
+        process.qualityOfService = .utility
     }
 
     func start(request: Data) throws {
@@ -115,8 +94,8 @@ final class WorkerProcess: @unchecked Sendable {
             group = pid
         } else if !leaderExited {
             kill(pid, SIGKILL)
-            process.waitUntilExit()
-            throw StudioMLBridgeError.processGroupUnavailable
+            onPipeError(.processGroupUnavailable)
+            return
         }
 
         stdout = read(stdoutPipe.fileHandleForReading, isStdout: true)
@@ -194,7 +173,7 @@ final class WorkerProcess: @unchecked Sendable {
     }
 
     private static func channel(_ file: FileHandle) -> DispatchIO {
-        DispatchIO(type: .stream, fileDescriptor: file.fileDescriptor, queue: .global()) { _ in
+        DispatchIO(type: .stream, fileDescriptor: file.fileDescriptor, queue: .global(qos: .utility)) { _ in
             try? file.close()
         }
     }

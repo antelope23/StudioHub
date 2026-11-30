@@ -14,22 +14,49 @@ public struct WorkerSource: Decodable, Equatable, Sendable {
 }
 
 public enum WorkerStage: String, Decodable, Sendable {
-    case decode, restoration, vocals, drums, remaining, drumsep
+    case decode, restoration, vocals, drums, remaining, instrumental, drumsep
+    case fullMix = "full_mix"
     case drumToMIDI = "drum_to_midi"
 }
 
 public struct WorkerProgress: Decodable, Equatable, Sendable {
     public let stage: WorkerStage
     public let model: String?
+    public let modelName: String?
     public let completedModels: Int?
     public let totalModels: Int?
+    public let completedChunks: Int?
+    public let totalChunks: Int?
+    public let etaSeconds: Double?
     public let fraction: Double
 
     private enum CodingKeys: String, CodingKey {
         case stage, model
+        case modelName = "model_name"
         case completedModels = "completed_models"
         case totalModels = "total_models"
+        case completedChunks = "completed_chunks"
+        case totalChunks = "total_chunks"
+        case etaSeconds = "eta_sec"
         case fraction = "progress"
+    }
+}
+
+public struct WorkerDownloadProgress: Decodable, Equatable, Sendable {
+    public let modelID: String
+    public let modelName: String?
+    public let downloadedBytes: Int64
+    public let totalBytes: Int64?
+    public let speedBPS: Double
+    public let etaSeconds: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case modelID = "model_id"
+        case modelName = "model_name"
+        case downloadedBytes = "downloaded_bytes"
+        case totalBytes = "total_bytes"
+        case speedBPS = "speed_bps"
+        case etaSeconds = "eta_sec"
     }
 }
 
@@ -66,6 +93,7 @@ public struct WorkerEvent: Decodable, Equatable, Sendable {
     public enum Payload: Equatable, Sendable {
         case source(WorkerSource)
         case progress(WorkerProgress)
+        case downloadProgress(WorkerDownloadProgress)
         case warning(WorkerWarning)
         case result(WorkerResult)
         case error(String)
@@ -76,6 +104,7 @@ public struct WorkerEvent: Decodable, Equatable, Sendable {
 
     private enum Kind: String, Decodable {
         case source, progress, warning, result, error
+        case downloadProgress = "download_progress"
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -91,6 +120,8 @@ public struct WorkerEvent: Decodable, Equatable, Sendable {
             payload = .source(try WorkerSource(from: decoder))
         case .progress:
             payload = .progress(try WorkerProgress(from: decoder))
+        case .downloadProgress:
+            payload = .downloadProgress(try WorkerDownloadProgress(from: decoder))
         case .warning:
             payload = .warning(try WorkerWarning(from: decoder))
         case .result:

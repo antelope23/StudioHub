@@ -9,9 +9,15 @@ import sys
 
 
 def demix(path):
+    from demucs_mlx import model_converter
     from demucs_mlx.api import Separator, save_audio
 
-    separator = Separator(model="htdemucs", batch_size=1, compile=False)
+    # demucs-mlx 1.4.14 falls back to ~/.cache and has no cache or compile
+    # parameter on Separator. Override the cache resolver in this child only.
+    cache = Path(os.environ["DEMUCS_MLX_CACHE_DIR"])
+    cache.mkdir(parents=True, exist_ok=True)
+    model_converter.get_mlx_cache_dir = lambda: cache
+    separator = Separator(model="htdemucs", batch_size=1)
     _, stems = separator.separate_audio_file(path)
     output = Path("stems")
     output.mkdir()
@@ -55,8 +61,19 @@ def structure(path, options):
 
     loaders_mlx.EnsembleMLX = SequentialEnsemble
 
-    def load_model(*args, **kwargs):
-        model = load_pretrained(*args, **kwargs)
+    def load_model(model_name=None, *, weights_dir=None, weights_path=None, **kwargs):
+        if weights_dir is not None and weights_path is None:
+            # Passing an explicit SSD directory disables the upstream fallback.
+            # Populate missing folds using its checksum-verifying downloader.
+            for fold in loaders_mlx.ENSEMBLE_MODELS.get(model_name, [model_name]):
+                base = Path(weights_dir) / f"{fold}_mlx"
+                weights = [base.with_suffix(suffix) for suffix in (".safetensors", ".npz")]
+                configs = [base.with_suffix(suffix) for suffix in (".yaml", ".yml", ".json")]
+                if any(file.is_symlink() for file in weights + configs):
+                    raise ValueError("Harmonix model files cannot be symlinks.")
+                if not any(file.is_file() for file in weights) or not any(file.is_file() for file in configs):
+                    loaders_mlx._resolve_fallback_model(fold, cache_dir=Path(weights_dir))
+        model = load_pretrained(model_name=model_name, weights_dir=weights_dir, weights_path=weights_path, **kwargs)
         # Upstream inference also passes return_embeddings to a single fold.
         return model if isinstance(model, SequentialEnsemble) else MaterializedFold(model)
 

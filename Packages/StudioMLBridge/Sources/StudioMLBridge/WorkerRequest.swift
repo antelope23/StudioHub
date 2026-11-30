@@ -1,35 +1,27 @@
 import Foundation
 
 public enum StemStudioPreset: String, CaseIterable, Codable, Sendable {
-    case bsRoFormerSW = "bs-roformer-sw"
-    case becruilyDeux = "becruily-deux"
-    case instV7n = "instv7n"
-    case hyperACEVocals = "hyperace-v2-voc"
-    case viperx1297 = "viperx-1297"
-    case scnetXLIHF = "scnet-xl-ihf"
+    case fastPreview = "fast-preview"
+    case cleanInstrumental = "clean-instrumental"
+    case studioInstrumental = "studio-instrumental"
+    case cleanAcapella = "clean-acapella"
+    case fullBeat = "full-beat-6-stem"
+    case proBeat = "pro-beat-drum-kit-10-stem"
+    case drumToMIDIOnly = "drum-to-midi-only"
 
     public var title: String {
         switch self {
-        case .bsRoFormerSW: "BS-RoFormer-SW"
-        case .becruilyDeux: "Becruily Deux"
-        case .instV7n: "InstV7n"
-        case .hyperACEVocals: "HyperACE v2 vocals"
-        case .viperx1297: "Viperx 1297"
-        case .scnetXLIHF: "SCNet XL IHF"
+        case .fastPreview: "Fast Preview"
+        case .cleanInstrumental: "Clean Instrumental"
+        case .studioInstrumental: "Studio Instrumental"
+        case .cleanAcapella: "Clean Acapella"
+        case .fullBeat: "Full Beat 6-Stem"
+        case .proBeat: "Pro Beat + Drum Kit 10-Stem"
+        case .drumToMIDIOnly: "Drum-to-MIDI Only"
         }
     }
 
-    // Omitted overrides select the worker's quality-specific defaults.
-    fileprivate var vocalModels: [String]? {
-        switch self {
-        case .bsRoFormerSW, .scnetXLIHF: nil
-        case .becruilyDeux, .instV7n, .hyperACEVocals, .viperx1297: [rawValue]
-        }
-    }
-
-    fileprivate var drumModels: [String]? {
-        self == .scnetXLIHF ? [rawValue] : nil
-    }
+    public var supportsRestoration: Bool { self != .fastPreview && self != .drumToMIDIOnly }
 }
 
 public enum StemQuality: Equatable, Sendable {
@@ -84,17 +76,26 @@ public struct StemStudioOptions: Equatable, Sendable {
     public var quality: StemQuality
     public var restoration: MP3Restoration
     public var drumOutput: DrumOutput
+    public var includeInstrumental: Bool
+    public var sourceIsDrums: Bool
+    public var keepIntermediateStems: Bool
 
     public init(
-        preset: StemStudioPreset = .bsRoFormerSW,
+        preset: StemStudioPreset = .fastPreview,
         quality: StemQuality = .balanced,
         restoration: MP3Restoration = .init(),
-        drumOutput: DrumOutput = .none
+        drumOutput: DrumOutput = .none,
+        includeInstrumental: Bool = false,
+        sourceIsDrums: Bool = false,
+        keepIntermediateStems: Bool = false
     ) {
         self.preset = preset
         self.quality = quality
         self.restoration = restoration
         self.drumOutput = drumOutput
+        self.includeInstrumental = includeInstrumental
+        self.sourceIsDrums = sourceIsDrums
+        self.keepIntermediateStems = keepIntermediateStems
     }
 }
 
@@ -121,13 +122,14 @@ public struct WorkerRequest: Encodable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case action, id, input, quality, tta, restore, delimit, drumsep, bpm
+        case action, id, input, preset, quality, tta, restore, delimit, bpm
         case outputDirectory = "output_dir"
-        case vocalModels = "vocal_models"
-        case drumModels = "drum_models"
         case invertClean = "invert_clean"
         case drumToMIDI = "drum_to_midi"
         case beatOffset = "beat_offset"
+        case includeInstrumental = "include_instrumental"
+        case sourceIsDrums = "source_is_drums"
+        case keepIntermediateStems = "keep_intermediate_stems"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -140,24 +142,28 @@ public struct WorkerRequest: Encodable, Sendable {
         }
 
         let options = separation.options
+        let preset = options.preset
+        let quality = preset == .fastPreview ? .balanced : options.quality
         try body.encode("separate", forKey: .action)
         try body.encodeIfPresent(separation.outputDirectory, forKey: .outputDirectory)
-        try body.encode(options.quality.mode, forKey: .quality)
-        try body.encode(options.quality.tta, forKey: .tta)
-        try body.encodeIfPresent(options.preset.vocalModels, forKey: .vocalModels)
-        try body.encodeIfPresent(options.preset.drumModels, forKey: .drumModels)
-        try body.encode(options.restoration.apollo, forKey: .restore)
+        try body.encode(preset, forKey: .preset)
+        try body.encode(quality.mode, forKey: .quality)
+        try body.encode(quality.tta, forKey: .tta)
+        try body.encode(options.restoration.apollo && preset.supportsRestoration, forKey: .restore)
         try body.encode(options.restoration.delimit, forKey: .delimit)
         try body.encode(options.restoration.invertClean, forKey: .invertClean)
-        try body.encode(options.drumOutput != .none, forKey: .drumsep)
-        if case .midi(let tempo) = options.drumOutput {
+        try body.encode(preset == .cleanAcapella && options.includeInstrumental, forKey: .includeInstrumental)
+        try body.encode(preset == .drumToMIDIOnly && options.sourceIsDrums, forKey: .sourceIsDrums)
+        try body.encode(options.keepIntermediateStems, forKey: .keepIntermediateStems)
+        let canWriteMIDI = preset == .proBeat || preset == .drumToMIDIOnly
+        if canWriteMIDI, case .midi(let tempo) = options.drumOutput {
             try body.encode(true, forKey: .drumToMIDI)
             if case .measured(let bpm, let offset) = tempo {
                 try body.encode(bpm, forKey: .bpm)
                 try body.encode(offset, forKey: .beatOffset)
             }
         } else {
-            try body.encode(false, forKey: .drumToMIDI)
+            try body.encode(preset == .drumToMIDIOnly, forKey: .drumToMIDI)
         }
     }
 }

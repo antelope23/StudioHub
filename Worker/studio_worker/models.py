@@ -3,8 +3,8 @@ import gc
 import hashlib
 import json
 import os
-import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -73,16 +73,35 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def fetch(artifact, path):
+def fetch(artifact, path, on_progress=None):
     if path.is_file() and digest(path) == artifact.sha256:
         return
     with tempfile.TemporaryDirectory(prefix=".download-", dir=path.parent) as scratch:
         pending = Path(scratch) / path.name
+        checksum = hashlib.sha256()
         with urlopen(artifact.url, timeout=60) as response, pending.open("wb") as file:
-            shutil.copyfileobj(response, file, length=1024 * 1024)
-        if digest(pending) != artifact.sha256:
+            headers = getattr(response, "headers", {})
+            length = headers.get("Content-Length", "")
+            total = int(length) if length.isdecimal() and int(length) > 0 else None
+            started = last_report = time.monotonic()
+            downloaded = 0
+            if on_progress is not None:
+                on_progress(0, total, 0, None)
+            while block := response.read(1024 * 1024):
+                file.write(block)
+                checksum.update(block)
+                downloaded += len(block)
+                now = time.monotonic()
+                if on_progress is not None and now - last_report >= 0.5:
+                    speed = downloaded / (now - started)
+                    eta = max(0, total - downloaded) / speed if total is not None else None
+                    on_progress(downloaded, total, speed, eta)
+                    last_report = now
+        if checksum.hexdigest() != artifact.sha256:
             raise ValueError(f"SHA-256 mismatch for {artifact.url}")
         pending.replace(path)
+        if on_progress is not None:
+            on_progress(downloaded, downloaded, downloaded / max(0.001, time.monotonic() - started), 0)
 
 
 class ModelCatalog:
@@ -90,6 +109,8 @@ class ModelCatalog:
         self.ssd = ssd
         document = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
         self.drumsep = document["drumsep"]
+        self.tempo_weights = Artifact(**document["tempo"]["weights"])
+        self.tempo_config = Artifact(**document["tempo"]["config"])
         self.builtins = {
             name: Model(
                 name, entry["name"], entry["backend"], entry["architecture"],
@@ -144,10 +165,10 @@ class ModelCatalog:
             raise ValueError(f"{architecture} needs a PyTorch checkpoint: {weights}")
         return Model(f"custom:{weights.stem}", weights.stem, backend, architecture, weights, config)
 
-    def materialize(self, model):
+    def materialize(self, model, on_download=None):
         model_dir = self.ssd.path(Path("models/studiohub") / model.id.removeprefix("custom:"))
         model_dir.mkdir(parents=True, exist_ok=True)
-        weights = self._materialize_file(model.weights, model_dir)
+        weights = self._materialize_file(model.weights, model_dir, on_download)
         config = self._materialize_file(model.config, model_dir)
         converted = None
         if model.backend == "mlx" and weights.suffix.lower() != ".safetensors":
@@ -159,12 +180,18 @@ class ModelCatalog:
             self.ssd.path(weights.with_suffix(".safetensors"))
         return LocalModel(model, weights, config, converted)
 
-    def _materialize_file(self, artifact, directory):
+    def _materialize_file(self, artifact, directory, on_progress=None):
         if isinstance(artifact, Path):
             return self.ssd.path(artifact)
         destination = self.ssd.path(directory / Path(urlsplit(artifact.url).path).name)
-        fetch(artifact, destination)
+        fetch(artifact, destination, on_progress)
         return destination
+
+    def prepare_tempo(self, on_download):
+        directory = self.ssd.path("models/all-in-one-mlx")
+        directory.mkdir(parents=True, exist_ok=True)
+        self._materialize_file(self.tempo_weights, directory, on_download)
+        self._materialize_file(self.tempo_config, directory)
 
 
 def convert_checkpoint(checkpoint, config, architecture, output):

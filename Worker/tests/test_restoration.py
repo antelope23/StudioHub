@@ -55,7 +55,7 @@ def beat(tmp_path, monkeypatch):
     factors = {"restored": 2, "delimit": 0.75, "instrument": 0.8, "vocals": 0.5,
                "drums": 0.25, "bass": 0.25, "guitar": 0.25, "piano": 0.25}
 
-    def fake_model(catalog, model, input_file, directory, stems, quality):
+    def fake_model(catalog, model, input_file, directory, stems, quality, **callbacks):
         audio, rate = sf.read(input_file, dtype="float32")
         calls.append((model, audio))
         result = {}

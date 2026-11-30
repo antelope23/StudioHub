@@ -22,6 +22,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     private(set) var ssdStatus: SSDStatus = .offline
     private(set) var recordingActive = false
     private(set) var settingsNotice: StudioNotice?
+    private(set) var exportingDiagnostics = false
     private(set) var isHUDVisible = false
 
     @ObservationIgnored private let tokenStore = TelegramBotTokenStore()
@@ -47,6 +48,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     func start() {
         guard monitor == nil else { return }
+        StudioDiagnostics.startSession()
         let route = recordingRoute
         let monitor = DAWRecordingMonitor(setMLJobsPaused: route.recordingChanged)
         self.monitor = monitor
@@ -141,6 +143,35 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         configureBeats()
     }
 
+    func setKeepIntermediateStems(_ keep: Bool) {
+        preferences.keepIntermediateStems = keep
+        preferences.save()
+    }
+
+    func exportDiagnostics() {
+        guard !exportingDiagnostics else { return }
+        exportingDiagnostics = true
+        let panel = NSSavePanel()
+        panel.title = "Export Diagnostics Log"
+        panel.nameFieldStringValue = "StudioHub Diagnostics.log"
+        panel.begin { [weak self] response in
+            guard let self else { return }
+            guard response == .OK, let destination = panel.url else {
+                exportingDiagnostics = false
+                return
+            }
+            Task {
+                defer { exportingDiagnostics = false }
+                do {
+                    try await StudioDiagnostics.export(to: destination)
+                    settingsNotice = StudioNotice(text: "Saved \(destination.lastPathComponent)")
+                } catch {
+                    settingsNotice = StudioNotice(text: "Could not export diagnostics. \(error.localizedDescription)", isError: true)
+                }
+            }
+        }
+    }
+
     func chooseLyricsProject() {
         chooseFolder(title: "Choose the Lyrics project folder", startingAt: camp.lyrics?.project.folder) { [weak self] folder in
             guard let self, camp.setProjectFolder(folder) else { return }
@@ -188,20 +219,20 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         }
     }
 
-    private func updateActiveBeat(_ track: BeatTrack) {
+    func updateActiveBeat(_ track: BeatTrack) {
         let identity = preferences.ssd?.identity ?? ""
         camp.setBeat(track, id: "\(identity):\(track.id.map(String.init) ?? track.path)")
     }
 
     func sendToStemStudio(_ track: BeatTrack) {
         guard !stem.isBusy else { return }
-        stem.select(URL(fileURLWithPath: track.path))
+        stem.add([URL(fileURLWithPath: track.path)])
         tab = .stems
     }
 
     func renderStems() {
         guard let bridge, ssdRoot != nil else { return }
-        stem.render(using: bridge, catalog: beats)
+        stem.render(using: bridge, catalog: beats, keepIntermediateStems: preferences.keepIntermediateStems ?? false)
     }
 
     func toggleHUD() {
@@ -225,22 +256,24 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         bridge = nil
         updateSSD(.offline)
         guard let location = preferences.ssd else { return }
-        do {
-            guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileReadNoSuchFile) }
-            let bridge = try StudioMLBridge(workerDirectory: resources.appending(path: "Worker"), ssd: location.configuration,
-                                            environment: StudioWorkerEnvironment.values)
-            self.bridge = bridge
-            recordingRoute.install(bridge)
-            updateSSD(bridge.ssdStatus)
-            let updates = bridge.ssdStatuses()
-            ssdTask = Task { [weak self] in
+        ssdTask = Task { [weak self] in
+            do {
+                guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileReadNoSuchFile) }
+                let bridge = try await StudioMLBridge(workerDirectory: resources.appending(path: "Worker"),
+                                                     ssd: location.configuration,
+                                                     environment: StudioWorkerEnvironment.values)
+                guard !Task.isCancelled else { return }
+                self?.bridge = bridge
+                self?.recordingRoute.install(bridge)
+                let updates = await bridge.ssdStatuses()
                 for await status in updates {
                     guard !Task.isCancelled, let self else { break }
                     if ssdStatus != status { updateSSD(status) }
                 }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.settingsNotice = StudioNotice(text: error.localizedDescription, isError: true)
             }
-        } catch {
-            settingsNotice = StudioNotice(text: error.localizedDescription, isError: true)
         }
     }
 

@@ -30,6 +30,8 @@ final class LiveCapture {
     private(set) var shortcutError: String?
     private(set) var isExporting = false
     private(set) var notice: StudioNotice?
+    private(set) var musicLocked = false
+    var musicMode: LiveMusicMode = .studio
     var ssdRoot: URL?
 
     @ObservationIgnored let engine = ProcessTapEngine()
@@ -42,7 +44,8 @@ final class LiveCapture {
 
     var key: String? { music?.key?.name }
     var bpm: Double? { music?.beatsPerMinute }
-    var musicLabel: String { "\(key ?? "— Key") · \(StudioReadout.bpm(bpm))" }
+    var musicLabel: String { "\(key ?? "— Key") · \(StudioReadout.bpm(bpm?.rounded()))" }
+    var canLockMusic: Bool { musicLocked || key != nil || bpm != nil }
     var integratedLUFS: Double? {
         guard let value = meter?.integratedLUFS, value.isFinite else { return nil }
         return value
@@ -60,11 +63,11 @@ final class LiveCapture {
             while !Task.isCancelled {
                 let state = await engine.status()
                 let meter = await engine.meteringSnapshot()
-                let music = await engine.liveMusicSnapshot()
+                let music = await engine.liveMusicSnapshot(mode: self?.musicMode ?? .studio)
                 if let self {
                     status = state
                     self.meter = meter
-                    self.music = music
+                    if !musicLocked { self.music = music }
                     if case .running = state { captureError = nil }
                 }
                 try? await Task.sleep(for: .milliseconds(250))
@@ -73,6 +76,12 @@ final class LiveCapture {
     }
 
     func retry() { startCapture(restart: true) }
+
+    func resetMetering() { engine.resetMetering() }
+
+    func toggleMusicLock() {
+        if canLockMusic { musicLocked.toggle() }
+    }
 
     func stop() async {
         stopping = true
@@ -164,11 +173,12 @@ private struct MeteringHUD: View {
                     .monospacedDigit()
                 Spacer()
                 Text(health).font(.caption).foregroundStyle(.secondary)
+                MusicLockButton(capture: capture)
             }
             Divider()
             level("Short-term", value: meter?.shortTermLUFS, unit: "LUFS", range: -60...0)
-            level("Integrated", value: meter?.integratedLUFS, unit: "LUFS", range: -60...0)
-            level("True Peak", value: meter?.truePeakDBTP, unit: "dBTP", range: -36...0)
+            level("Integrated", value: meter?.integratedLUFS, unit: "LUFS", range: -60...0, resets: true)
+            level("True Peak", value: meter?.truePeakDBTP, unit: "dBTP", range: -36...0, resets: true)
             level("Phase correlation", value: meter?.stereoCorrelation, unit: "", range: -1...1)
             if meter?.integratedHistoryTruncated == true {
                 Text("Integrated LUFS covers the first 8 hours of capture.")
@@ -183,6 +193,9 @@ private struct MeteringHUD: View {
                 if let notice = capture.notice {
                     NoticeLabel(notice: notice).lineLimit(1).help(notice.text)
                 }
+                Spacer(minLength: 8)
+                Button("Reset", systemImage: "arrow.counterclockwise", action: capture.resetMetering)
+                    .help("Reset Integrated LUFS and True Peak max hold")
             }
         }
         .padding(16)
@@ -240,7 +253,8 @@ private struct MeteringHUD: View {
         }
     }
 
-    private func level(_ title: String, value: Double?, unit: String, range: ClosedRange<Double>) -> some View {
+    private func level(_ title: String, value: Double?, unit: String, range: ClosedRange<Double>,
+                       resets: Bool = false) -> some View {
         let finite = value.flatMap { $0.isFinite ? $0 : nil }
         let readout = unit.isEmpty
             ? finite?.formatted(.number.precision(.fractionLength(2))) ?? "—"
@@ -269,11 +283,32 @@ private struct MeteringHUD: View {
                     }
             }
             .frame(height: 6)
-            Text(readout).monospacedDigit().frame(width: 99, alignment: .trailing)
+            .accessibilityHidden(true)
+            if resets {
+                Button(action: capture.resetMetering) {
+                    Text(readout).monospacedDigit().frame(width: 99, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Reset Integrated LUFS and True Peak max hold")
+                .accessibilityLabel("Reset \(title), current value \(readout)")
+            } else {
+                Text(readout).monospacedDigit().frame(width: 99, alignment: .trailing)
+            }
         }
         .font(.callout)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(readout)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+struct MusicLockButton: View {
+    let capture: LiveCapture
+
+    var body: some View {
+        Button(capture.musicLocked ? "Unlock" : "Lock",
+               systemImage: capture.musicLocked ? "lock.fill" : "lock.open", action: capture.toggleMusicLock)
+            .controlSize(.small)
+            .disabled(!capture.canLockMusic)
+            .help(capture.musicLocked ? "Resume live key and BPM" : "Hold the current key and BPM")
     }
 }

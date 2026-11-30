@@ -127,7 +127,7 @@ public actor BeatIndexer {
 
     private func startNext() {
         guard !stopped, active == nil, !recordingActive, !separationActive, let job = nextJob() else { return }
-        active = Task(priority: job.priority == .interactive ? .userInitiated : .utility) {
+        active = Task(priority: .utility) {
             do {
                 if let track = try await index(job) {
                     onEvent(.indexed(track))

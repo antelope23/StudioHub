@@ -1,12 +1,23 @@
 import Foundation
+import OSLog
 import Synchronization
 
-public enum SSDBeatAnalysisError: Error, Equatable {
+public enum SSDBeatAnalysisError: LocalizedError, Equatable {
     case pythonUnavailable
     case workerUnavailable
     case volumeUnavailable
     case workerFailed(stage: String, status: Int32)
     case invalidAudioAnalysis
+
+    public var errorDescription: String? {
+        switch self {
+        case .pythonUnavailable: "Set up the SSD Python environment before indexing."
+        case .workerUnavailable: "The beat analysis script is missing from StudioHub."
+        case .volumeUnavailable: "The Beat Finder SSD is unavailable."
+        case .workerFailed(let stage, let status): "Beat analysis failed during \(stage) (exit \(status))."
+        case .invalidAudioAnalysis: "The analyzer returned incomplete audio metadata."
+        }
+    }
 }
 
 /// Runs the bundled analysis entry point using the Python environment provisioned on the SSD.
@@ -43,7 +54,7 @@ public struct SSDBeatAnalyzer: BeatAnalyzing {
         let workspace = ssdRoot.appending(path: "index-work")
         let job = workspace.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let weights = ssdRoot.appending(path: "models/all-in-one-mlx")
-        let caches = ssdRoot.appending(path: "cache")
+        let caches = ssdRoot.appending(path: ".cache")
         let demucs = ssdRoot.appending(path: "models/demucs-mlx")
         guard [job, weights, caches, demucs].allSatisfy({
             $0.resolvingSymlinksInPath().path.hasPrefix(rootPrefix)
@@ -79,6 +90,8 @@ public struct SSDBeatAnalyzer: BeatAnalyzing {
             "UV_CACHE_DIR": caches.appending(path: "uv").path,
             "UV_PYTHON_INSTALL_DIR": ssdRoot.appending(path: "python").path,
             "TORCH_HOME": caches.appending(path: "torch").path,
+            "NUMBA_CACHE_DIR": caches.appending(path: "numba").path,
+            "MPLCONFIGDIR": caches.appending(path: "matplotlib").path,
             "DEMUCS_MLX_CACHE_DIR": demucs.path,
             "MLX_AUDIO_SEPARATOR_DEMUCS_CACHE_DIR": ssdRoot.appending(path: "models/separator-demucs").path,
         ]) { _, override in override }
@@ -94,6 +107,7 @@ public struct SSDBeatAnalyzer: BeatAnalyzing {
                 "--model", mode.harmonixModel, "--mlx-weights-dir", weights.path,
                 "--stems-dir", job.appending(path: "stems").path,
                 "--mlx-batch-size", "1", "--no-ensemble-parallel", "--no-multiprocess", "--no-mlx-compile",
+                "--no-mlx-in-memory",
             ],
             in: job, environment: environment, stage: "structure")
         try await processes.run(
@@ -125,6 +139,7 @@ private final class AnalysisProcesses: Sendable {
     }
 
     private let state = Mutex(State())
+    private let log = Logger(subsystem: "com.studiohub.app", category: "BeatFinder")
 
     func checkRunning() throws {
         try Task.checkCancellation()
@@ -133,8 +148,13 @@ private final class AnalysisProcesses: Sendable {
 
     func run(
         _ executable: URL, arguments: [String], in directory: URL, environment: [String: String],
-        stage: String, standardOutput: FileHandle = .standardError
+        stage: String, standardOutput: FileHandle? = nil
     ) async throws {
+        let diagnosticURL = directory.appending(path: "\(stage).stderr.log")
+        try Data().write(to: diagnosticURL)
+        let diagnostics = try FileHandle(forWritingTo: diagnosticURL)
+        defer { try? diagnostics.close() }
+        log.notice("Starting beat analysis stage \(stage, privacy: .public)")
         let status: Int32 = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 do {
@@ -146,8 +166,9 @@ private final class AnalysisProcesses: Sendable {
                         process.arguments = arguments
                         process.currentDirectoryURL = directory
                         process.environment = environment
-                        process.standardOutput = standardOutput
-                        process.standardError = FileHandle.standardError
+                        process.standardOutput = standardOutput ?? diagnostics
+                        process.standardError = diagnostics
+                        process.qualityOfService = .utility
                         process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
                         try process.run()
                         state.process = process
@@ -160,7 +181,21 @@ private final class AnalysisProcesses: Sendable {
             self.stop(because: CancellationError())
         }
         try checkRunning()
-        guard status == 0 else { throw SSDBeatAnalysisError.workerFailed(stage: stage, status: status) }
+        if status != 0 {
+            let detail = (try? Self.lastDiagnosticLine(at: diagnosticURL)) ?? ""
+            log.error("Beat analysis stage \(stage, privacy: .public) exited with status \(status): \(detail, privacy: .public)")
+            throw SSDBeatAnalysisError.workerFailed(stage: stage, status: status)
+        }
+        log.notice("Finished beat analysis stage \(stage, privacy: .public)")
+    }
+
+    private static func lastDiagnosticLine(at url: URL) throws -> String {
+        let reader = try FileHandle(forReadingFrom: url)
+        defer { try? reader.close() }
+        let size = try reader.seekToEnd()
+        try reader.seek(toOffset: size > 4_096 ? size - 4_096 : 0)
+        let tail = try reader.read(upToCount: 4_096) ?? Data()
+        return String(decoding: tail, as: UTF8.self).split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
     }
 
     func stop(because error: any Error) {

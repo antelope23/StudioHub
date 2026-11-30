@@ -4,65 +4,80 @@ From the repository root, set `STUDIOHUB_SSD_ROOT` to an existing directory on
 the mounted external SSD. Use native Apple Silicon `uv` to provision Python 3.12.
 
 ```sh
-export STUDIOHUB_SSD_ROOT='/Volumes/StudioSSD/StudioHub'
+export STUDIOHUB_SSD_ROOT='/Volumes/Z Slim/StudioHub'
 Scripts/setup_ssd_env.sh
 Scripts/preconvert_safetensors.sh bs-roformer-sw-fp32 bs-roformer-sw-fp16 drumsep
 ```
 
-The optional preconversion command verifies downloads before use and prepares
-MLX safetensors on the SSD. Run it without model IDs to prepare the full
-catalog. The worker also fetches missing built-in models as needed.
+The optional preconversion command verifies downloads and prepares MLX
+safetensors on the SSD. Run it without model IDs to prepare the full catalog.
+The worker also downloads missing built-in models when needed.
 
 Place a custom checkpoint and its matching `.yaml` or `.yml` in
 `$STUDIOHUB_SSD_ROOT/models/custom/`. Use `custom:<filename without extension>`
-in a job. The `drumsep` model automatically picks
+in a model override. The `drumsep` model automatically picks
 `BS-RoFormer-DrumSep-5stem.ckpt` when present. Provide an MLX-layout safetensors
-file or a supported PyTorch checkpoint. The model configuration must specify
-44.1 kHz.
+file or a supported PyTorch checkpoint and a 44.1 kHz model configuration.
 
 ## Separation protocol
 
-Launch `Scripts/run_worker.sh`. Send one JSON object per stdin line, for example
+Launch `Scripts/run_worker.sh` and send one JSON object per stdin line.
 
 ```json
-{"id":"job-1","input":"/Volumes/StudioSSD/Beats/demo.wav","output_dir":"outputs/demo","quality":"balanced"}
+{"id":"job-1","input":"/Volumes/Z Slim/StudioHub/Beats/demo.wav","preset":"studio-instrumental","quality":"balanced"}
 ```
 
-The worker emits `source`, `progress`, `warning`, `result` and `error` events
-as newline-delimited JSON. Each echoes the request's `id`. Library logs go to stderr. Set
-`output_dir` to an empty folder under the SSD root or omit it to generate a
-unique directory under `outputs/`.
+Jobs run sequentially. Each event echoes the request `id`. Standard output
+carries NDJSON, with library logs on stderr.
 
-Balanced uses FP16 neural inference with four overlapping windows. Ultra uses
-FP32 and eight windows, with optional `"tta":true`. DSP uses FP32 for both.
-`vocal_models` and `drum_models` accept lists of catalog IDs for sequential
-waveform averaging. Stems, `vocal_free.wav` and `drum_free.wav` are published
-together as 44.1 kHz stereo float WAVs.
+| Event | Contents |
+| --- | --- |
+| `source` | Codec, bitrate and restoration eligibility |
+| `progress` | Stage, job fraction, model position, and chunk counts and ETA when available |
+| `download_progress` | `model_id`, `model_name`, `downloaded_bytes`, `total_bytes`, `speed_bps`, `eta_sec`. Missing totals and ETAs are `null` |
+| `warning` | Recoverable issue with a code and message |
+| `result` | Published paths, or source metadata for `inspect` |
+| `error` | Terminal error message |
+
+`output_dir` accepts an empty folder under the SSD root. With no explicit
+path, the result goes to `outputs/<TrackName> [<PresetName>]`, with a numeric
+suffix if the name is already taken. Published WAVs are 44.1 kHz stereo float.
+Set `keep_intermediate_stems` to `true` to retain residuals when produced.
+
+| `preset` | Pipeline and published files |
+| --- | --- |
+| `fast-preview` | BS-RoFormer-SW FP16, two overlapping windows, six stems |
+| `clean-instrumental` | Becruily Deux vocal subtraction, `instrumental.wav` |
+| `studio-instrumental` | HyperACE v2 Inst, Becruily Deux and the SCNet XL IHF instrumental residual, `avg_wave` to `instrumental.wav` |
+| `clean-acapella` | HyperACE v2 Vocals and Viperx 1297, `avg_wave` to `vocals.wav`. `include_instrumental` also publishes `instrumental.wav` |
+| `full-beat-6-stem` | BS-RoFormer-SW to bass, drums, guitar, piano, vocals and other |
+| `pro-beat-drum-kit-10-stem` | Vocal ensemble, drum ensemble, then DrumSep. Five music stems and five drum-kit WAVs in `drumsep/`. Set `drum_to_midi` to export MIDI alongside them |
+| `drum-to-midi-only` | BS-RoFormer-SW drums, DrumSep, then `drums.mid`. Set `source_is_drums` to skip the first model |
+
+Balanced uses four overlapping windows and FP16 on supported models. MDX23C
+uses FP32 to keep spectral inference finite. Ultra uses FP32 and eight windows,
+with optional `tta`. DSP runs in FP32. Requests without `preset` still accept
+`vocal_models`, `drum_models`, `drumsep` and `drum_to_midi` for the original
+residual-based workflow.
 
 ## MP3 restoration
 
-With `ffprobe` on PATH, send `{"action":"inspect","input":"…"}` to get the
-codec, bitrate and `restoration_available` before starting a job. Set
-`"restore":true` to run Apollo Lew Universal on MP3s at or below 192 kbps.
-`"delimit":true` adds the De-limiter for brickwalled audio. The final cleaning
-stage applies invert-clean to the estimated vocal residual and rejoins the
-instrumental. Use `"invert_clean":false` to keep the Apollo/Delimit result
-directly. The worker exposes the restored float WAV as `restored_mix` and
-warns when a lossless source is given with restoration enabled.
+With `ffprobe` on PATH, send `{"action":"inspect","input":"…"}` to read the
+codec, bitrate and `restoration_available`. Set `restore` to run Apollo Lew
+Universal on MP3s at or below 192 kbps before separation. `delimit` enables the
+De-limiter. `invert_clean` defaults to `true` and cleans the vocal residual
+before rejoining it with the instrumental. The studio presets publish
+`restored_mix.wav` when `keep_intermediate_stems` is enabled. Fast Preview
+and Drum-to-MIDI Only use their dedicated pipelines.
 
 ## Drum-to-MIDI
 
-Set `"drum_to_midi":true` to split the drums and write `drumsep/drums.mid`
-next to the component WAVs. Use `"drumsep":true` for component WAVs alone.
-The worker uses the single `allin1-mlx` Harmonix fold 0 to detect BPM and the
-beat grid from the separated stems in both quality modes. It verifies the
-weights in the SSD cache before analysis. For long recordings, it analyzes
-a 90-second excerpt and accounts for its offset. You can also pass a
-measured `bpm` and an optional `beat_offset` in seconds.
-
-MIDI exports use GM channel 10, a 1/64-note grid and peak RMS for velocity
-within each stem. When DrumSep supplies combined toms or cymbals, pitch
-and spectral flatness estimate the individual GM notes.
+Pro Beat uses Harmonix fold 0 to estimate BPM and the beat grid from the
+separated stems. Drum-to-MIDI Only estimates the beat from the drum signal.
+Tempo detection uses a centered excerpt for tracks longer than 90 seconds.
+Clients can provide a measured `bpm` and an optional `beat_offset` in seconds.
+MIDI uses GM channel 10, a 1/64-note grid and peak RMS for velocity within each
+stem. Combined toms and cymbals use pitch and spectral flatness to select GM notes.
 
 ```sh
 TMPDIR="$STUDIOHUB_SSD_ROOT/tmp" PYTHONDONTWRITEBYTECODE=1 \

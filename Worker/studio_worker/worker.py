@@ -13,6 +13,7 @@ from uuid import uuid4
 from .audio import combine, prepare_audio
 from .inference import Quality
 from .models import ModelCatalog
+from .presets import PRESETS, average, publish_drum_kit, render_preset
 from .restoration import probe_source
 from .storage import SSD
 
@@ -20,39 +21,49 @@ from .storage import SSD
 WORKER_ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_child(command, directory, payload=None):
+def run_child(command, directory, payload=None, on_chunk=None):
     env = {**os.environ, "PYTHONPATH": str(WORKER_ROOT)}
+    # The application supervises the entire group, including model children.
+    own_group = env.get("STUDIOHUB_SUPERVISED_WORKER") != "1"
     with subprocess.Popen(
-        command, cwd=directory, env=env, text=True, start_new_session=True,
+        command, cwd=directory, env=env, text=True, start_new_session=own_group,
         stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
-        stdout=sys.stderr, stderr=sys.stderr,
+        stdout=subprocess.PIPE if on_chunk is not None else sys.stderr, stderr=sys.stderr,
     ) as process:
         try:
-            process.communicate(payload)
+            if on_chunk is None:
+                process.communicate(payload)
+            else:
+                with process.stdin as request:
+                    request.write(payload)
+                for line in process.stdout:
+                    on_chunk(*json.loads(line))
+                process.wait()
         except BaseException:
+            send_signal = os.killpg if own_group else os.kill
             with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGTERM)
+                send_signal(process.pid, signal.SIGTERM)
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
+                    send_signal(process.pid, signal.SIGKILL)
                 process.wait()
             raise
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, command)
 
 
-def run_model(catalog, model_id, source, directory, stems, quality):
-    local = catalog.materialize(catalog.resolve(model_id))
+def run_model(catalog, model_id, source, directory, stems, quality, *, on_download=None, on_chunk=None):
+    local = catalog.materialize(catalog.resolve(model_id), on_download)
     job = {
         "id": local.model.id, "backend": local.model.backend, "architecture": local.model.architecture,
         "weights": str(local.inference_weights), "config": str(local.config),
         "input": str(source), "output": str(directory), "stems": stems,
-        "quality": quality.mode, "tta": quality.tta,
+        "quality": quality.mode, "tta": quality.tta, "preview": quality.overlap == 2,
     }
     try:
-        run_child([sys.executable, "-B", "-m", "studio_worker.inference"], directory, json.dumps(job))
+        run_child([sys.executable, "-B", "-m", "studio_worker.inference"], directory, json.dumps(job), on_chunk)
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"{local.model.name} exited with status {exc.returncode}. See stderr.") from exc
     results = {file.stem: file for file in directory.glob("*.wav")}
@@ -77,45 +88,104 @@ def _boolean(request, field, default=False):
     return value
 
 
-def _stage(catalog, models, source, scratch, output, stems, quality, label, progress, emit):
-    runs = []
-    for number, model in enumerate(models, start=1):
-        emit({"event": "progress", "stage": label, "model": model,
-              "completed_models": number - 1, "total_models": len(models), "progress": progress})
-        directory = scratch / f"{label}-{number}"
-        directory.mkdir()
-        runs.append(run_model(catalog, model, source, directory, stems, quality))
-    return {
-        stem: combine([(run[stem], 1 / len(runs)) for run in runs], output / f"{stem}.wav")
-        for stem in stems
-    }
+def _download_reporter(emit, model_id, model_name):
+    def report(downloaded, total, speed, eta):
+        emit({"event": "download_progress", "model_id": model_id, "model_name": model_name,
+              "downloaded_bytes": downloaded, "total_bytes": total, "speed_bps": speed, "eta_sec": eta})
+    return report
 
 
-def _restore(catalog, mix, scratch, output, quality, delimit, invert_clean, emit):
-    def predict(model, source, stem, progress):
-        emit({"event": "progress", "stage": "restoration", "model": model, "progress": progress})
-        directory = scratch / model
-        directory.mkdir()
-        return run_model(catalog, model, source, directory, (stem,), quality)[stem]
+class Render:
+    def __init__(self, catalog, scratch, quality, emit):
+        self.catalog = catalog
+        self.scratch = scratch
+        self.quality = quality
+        self.emit = emit
 
-    restored = predict("apollo-lew-universal", mix, "restored", 0.025)
+    def predict(self, stage, span, source, models):
+        runs = []
+        start, end = span
+        width = (end - start) / len(models)
+        for index, (model_id, stems) in enumerate(models):
+            model = self.catalog.resolve(model_id)
+            info = {"stage": stage, "model": model_id, "model_name": model.name,
+                    "completed_models": index, "total_models": len(models)}
+            position = start + index * width
+            self.emit({"event": "progress", **info, "progress": position})
+
+            def chunk(completed, total, eta):
+                self.emit({"event": "progress", **info, "progress": position + width * (completed / total),
+                           "completed_chunks": completed, "total_chunks": total, "eta_sec": eta})
+
+            directory = Path(tempfile.mkdtemp(prefix=f"{stage}-", dir=self.scratch))
+            download = _download_reporter(self.emit, model.id, model.name)
+            runs.append(run_model(self.catalog, model_id, source, directory, stems, self.quality,
+                                  on_download=download, on_chunk=chunk))
+        return runs
+
+
+def _restore(render, mix, destination, delimit, invert_clean):
+    def predict(model, source, stem, span):
+        tracks, = render.predict("restoration", span, source, ((model, (stem,)),))
+        return tracks[stem]
+
+    restored = predict("apollo-lew-universal", mix, "restored", (0.02, 0.06))
     if delimit:
-        restored = predict("delimit-becruily", restored, "delimit", 0.06)
-    restored_mix = output / "restored_mix.wav"
+        restored = predict("delimit-becruily", restored, "delimit", (0.06, 0.09))
     if invert_clean:
-        instrumental = predict("hyperace-v2-inst", restored, "instrument", 0.09)
-        inverted = combine([(restored, 1.0), (instrumental, -1.0)], scratch / "inverted_vocals.wav")
-        cleaned = predict("invert-clean", inverted, "vocals", 0.12)
-        combine([(instrumental, 1.0), (cleaned, 1.0)], restored_mix)
-    else:
-        restored.rename(restored_mix)
-    return restored_mix
+        instrumental = predict("hyperace-v2-inst", restored, "instrument", (0.09, 0.12))
+        inverted = combine([(restored, 1), (instrumental, -1)], render.scratch / "inverted_vocals.wav")
+        cleaned = predict("invert-clean", inverted, "vocals", (0.12, 0.15))
+        return combine([(instrumental, 1), (cleaned, 1)], destination)
+    return restored.rename(destination)
+
+
+def _legacy_stems(request, render, mix, output, sw, keep):
+    balanced = render.quality.mode == "balanced"
+    vocal_models = _models(request, "vocal_models", (sw,) if balanced else (sw, "hyperace-v2-voc"))
+    drum_models = _models(request, "drum_models", (sw,) if balanced else (sw, "scnet-xl-ihf"))
+    vocals = average([run["vocals"] for run in render.predict(
+        "vocals", (0.15, 0.4), mix, [(model, ("vocals",)) for model in vocal_models],
+    )], output / "vocals.wav")
+    residuals = output if keep else render.scratch
+    vocal_free = combine([(mix, 1), (vocals, -1)], residuals / "vocal_free.wav")
+    drums = average([run["drums"] for run in render.predict(
+        "drums", (0.4, 0.65), vocal_free, [(model, ("drums",)) for model in drum_models],
+    )], output / "drums.wav")
+    drum_free = combine([(vocal_free, 1), (drums, -1)], residuals / "drum_free.wav")
+    instruments = ("bass", "guitar", "piano")
+    remaining, = render.predict("remaining", (0.65, 0.82), drum_free, ((sw, instruments),))
+    stems = {"vocals": vocals, "drums": drums}
+    stems.update({stem: path.rename(output / path.name) for stem, path in remaining.items()})
+    stems["other"] = combine([(drum_free, 1), *((stems[stem], -1) for stem in instruments)], output / "other.wav")
+    if keep:
+        stems.update(vocal_free=vocal_free, drum_free=drum_free)
+    return stems, drums
+
+
+def _destination(ssd, requested, track, preset):
+    if requested is not None:
+        path = ssd.path(requested)
+        if path.exists() and (not path.is_dir() or any(path.iterdir())):
+            raise ValueError(f"Output directory must be empty: {path}")
+        return path
+    # Keep room for the preset and collision suffix within a 255-byte filename.
+    name = track.encode("utf-8")[:180].decode("utf-8", errors="ignore")
+    base = f"{name} [{PRESETS[preset] if preset is not None else 'Separation'}]"
+    parent = ssd.path("outputs")
+    path = parent / base
+    suffix = 2
+    while path.exists() or path.is_symlink():
+        path = parent / f"{base} ({suffix})"
+        suffix += 1
+    return ssd.path(path)
 
 
 def run_job(request, ssd, emit):
     if not isinstance(request, dict) or not isinstance(request.get("input"), str) or not request["input"]:
         raise ValueError("Request must include an input audio path.")
-    source = Path(request["input"]).expanduser().resolve(strict=True)
+    track = Path(request["input"]).expanduser()
+    source = track.resolve(strict=True)
     if not source.is_file():
         raise ValueError(f"Input is not an audio file: {source}")
     action = request.get("action", "separate")
@@ -123,11 +193,20 @@ def run_job(request, ssd, emit):
         return {"source": probe_source(source).as_dict()}
     if action != "separate":
         raise ValueError("action must be inspect or separate.")
-    restore = _boolean(request, "restore")
+    preset = request.get("preset")
+    if preset is not None and (not isinstance(preset, str) or preset not in PRESETS):
+        raise ValueError(f"Unknown Stem Studio preset: {preset!r}")
+    legacy = preset is None
+    midi_only = preset == "drum-to-midi-only"
+    pro = preset == "pro-beat-drum-kit-10-stem"
+    keep = _boolean(request, "keep_intermediate_stems")
+    include_instrumental = _boolean(request, "include_instrumental")
+    source_is_drums = _boolean(request, "source_is_drums")
+    restore = _boolean(request, "restore") and not (midi_only or preset == "fast-preview")
     delimit = _boolean(request, "delimit")
     invert_clean = _boolean(request, "invert_clean", default=True)
-    drum_to_midi = _boolean(request, "drum_to_midi")
-    drumsep = _boolean(request, "drumsep") or drum_to_midi
+    drum_to_midi = midi_only or (_boolean(request, "drum_to_midi") and (legacy or pro))
+    drumsep = pro or drum_to_midi or (_boolean(request, "drumsep") and legacy)
     try:
         source_info = probe_source(source)
     except (RuntimeError, ValueError) as exc:
@@ -145,70 +224,71 @@ def run_job(request, ssd, emit):
             restore = False
 
     quality = Quality.from_request(request.get("quality", "balanced"), request.get("tta", False))
-    balanced = quality.mode == "balanced"
-    sw = "bs-roformer-sw-fp16" if balanced else "bs-roformer-sw-fp32"
-    vocal_models = _models(request, "vocal_models", (sw,) if balanced else (sw, "hyperace-v2-voc"))
-    drum_models = _models(request, "drum_models", (sw,) if balanced else (sw, "scnet-xl-ihf"))
-    job_id = uuid4().hex
-    requested_output = request.get("output_dir", f"outputs/{job_id}")
-    if not isinstance(requested_output, str) or not requested_output:
+    if preset == "fast-preview":
+        quality = Quality.preview()
+    sw = "bs-roformer-sw-fp16" if quality.mode == "balanced" else "bs-roformer-sw-fp32"
+    requested_output = request.get("output_dir")
+    if "output_dir" in request and (not isinstance(requested_output, str) or not requested_output):
         raise ValueError("output_dir must be an SSD directory path.")
-    destination = ssd.path(requested_output)
     drum_stems = {}
     midi = None
     bpm = None
+    publish_restored = restore and (legacy or keep)
 
     with ssd.inference_lock():
-        if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
-            raise ValueError(f"Output directory must be empty: {destination}")
+        destination = _destination(ssd, requested_output, track.stem, preset)
         catalog = ModelCatalog(ssd)
-        with tempfile.TemporaryDirectory(prefix=f"{job_id}-", dir=ssd.path("tmp")) as work:
+        with tempfile.TemporaryDirectory(prefix=f"{uuid4().hex}-", dir=ssd.path("tmp")) as work:
             scratch = Path(work)
+            render = Render(catalog, scratch, quality, emit)
             output = scratch / "stems"
             output.mkdir()
             mix = scratch / "mix.wav"
             emit({"event": "progress", "stage": "decode", "progress": 0.0})
             prepare_audio(source, mix)
             if restore:
-                mix = _restore(catalog, mix, scratch, output, quality, delimit, invert_clean, emit)
-            stems = _stage(catalog, vocal_models, mix, scratch, output, ("vocals",), quality, "vocals", 0.15, emit)
-            vocal_free = combine([(mix, 1.0), (stems["vocals"], -1.0)], output / "vocal_free.wav")
-            stems.update(_stage(
-                catalog, drum_models, vocal_free, scratch, output, ("drums",), quality, "drums", 0.4, emit,
-            ))
-            drum_free = combine([(vocal_free, 1.0), (stems["drums"], -1.0)], output / "drum_free.wav")
-            remaining = ("bass", "guitar", "piano")
-            stems.update(_stage(
-                catalog, (sw,), drum_free, scratch, output, remaining, quality, "remaining", 0.65, emit,
-            ))
-            stems["other"] = combine(
-                [(drum_free, 1.0), *((stems[stem], -1.0) for stem in remaining)], output / "other.wav",
-            )
-            stems.update(vocal_free=vocal_free, drum_free=drum_free)
+                mix = _restore(render, mix, (output if publish_restored else scratch) / "restored_mix.wav",
+                               delimit, invert_clean)
+            if legacy:
+                stems, drums = _legacy_stems(request, render, mix, output, sw, keep)
+            else:
+                stems, drums = render_preset(preset, render, mix, output, sw, keep=keep,
+                                             include_instrumental=include_instrumental, source_is_drums=source_is_drums)
             if drumsep:
-                emit({"event": "progress", "stage": "drumsep", "progress": 0.82})
-                drum_dir = output / "drumsep"
-                drum_dir.mkdir()
-                drum_stems = run_model(catalog, "drumsep", stems["drums"], drum_dir, None, quality)
+                start = (0.15 if source_is_drums else 0.56) if midi_only else 0.82
+                drum_tracks, = render.predict("drumsep", (start, 0.92 if drum_to_midi else 0.99), drums,
+                                               (("drumsep", None),))
+                drum_dir = output if midi_only else output / "drumsep"
+                drum_dir.mkdir(exist_ok=True)
                 if drum_to_midi:
-                    from .drum_to_midi import detect_tempo, write_drum_midi
+                    from .drum_to_midi import detect_drum_tempo, detect_tempo, write_drum_midi
 
                     emit({"event": "progress", "stage": "drum_to_midi", "progress": 0.92})
                     bpm = request.get("bpm")
-                    if bpm is None:
-                        bpm, beat_offset = detect_tempo(mix, stems, ssd, run_child)
-                    else:
-                        beat_offset = request.get("beat_offset", 0.0)
-                    midi = write_drum_midi(drum_stems, bpm, drum_dir, beat_offset=beat_offset)
+                    beat_offset = request.get("beat_offset", 0.0)
+                    if bpm is None and midi_only:
+                        bpm, beat_offset = detect_drum_tempo(drums)
+                        if bpm is None:
+                            bpm = 120.0
+                            emit({"event": "warning", "code": "default_midi_tempo",
+                                  "message": "No steady beat detected. MIDI uses 120 BPM."})
+                    elif bpm is None:
+                        catalog.prepare_tempo(_download_reporter(emit, "harmonix-fold0", "Harmonix tempo model"))
+                        bpm, beat_offset = detect_tempo(mix, {**stems, "drums": drums}, ssd, run_child)
+                    midi = write_drum_midi(drum_tracks, bpm, drum_dir, beat_offset=beat_offset)
+                if pro:
+                    drum_stems = publish_drum_kit(drum_tracks, drum_dir)
+                elif legacy:
+                    drum_stems = {stem: path.rename(drum_dir / path.name) for stem, path in drum_tracks.items()}
             destination.parent.mkdir(parents=True, exist_ok=True)
             output.rename(ssd.path(destination))
     return {
         "output_dir": str(destination), "quality": quality.mode,
         "source": source_info.as_dict() if source_info is not None else None,
-        "restored_mix": str(destination / "restored_mix.wav") if restore else None,
-        "stems": {stem: str(destination / file.name) for stem, file in stems.items()},
-        "drum_stems": {stem: str(destination / "drumsep" / path.name) for stem, path in drum_stems.items()},
-        "drums_midi": str(destination / "drumsep" / midi.name) if midi else None,
+        "restored_mix": str(destination / "restored_mix.wav") if publish_restored else None,
+        "stems": {stem: str(destination / file.relative_to(output)) for stem, file in stems.items()},
+        "drum_stems": {stem: str(destination / file.relative_to(output)) for stem, file in drum_stems.items()},
+        "drums_midi": str(destination / midi.relative_to(output)) if midi else None,
         "bpm": bpm,
     }
 

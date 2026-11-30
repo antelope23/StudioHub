@@ -64,6 +64,7 @@ struct StudioPreferences: Codable {
     var channelID = ""
     var campChatID = ""
     var beatAnalysisMode: BeatAnalysisMode?
+    var keepIntermediateStems: Bool?
 
     static func load() -> Self {
         if let data = UserDefaults.standard.data(forKey: storageKey),
@@ -123,6 +124,13 @@ struct StudioSettingsView: View {
                 .disabled(model.stem.isBusy)
             }
 
+            Section("Stem Studio") {
+                Toggle("Keep intermediate stems", isOn: Binding(
+                    get: { model.preferences.keepIntermediateStems ?? false }, set: model.setKeepIntermediateStems
+                ))
+                .disabled(model.stem.isBusy)
+            }
+
             Section("Telegram") {
                 TextField("Beats channel chat ID", text: $channel, prompt: Text("-100…"))
                 TextField("Camp chat ID", text: $campChat, prompt: Text("Chat ID or @username"))
@@ -135,9 +143,14 @@ struct StudioSettingsView: View {
                         .buttonStyle(.borderedProminent)
                 }
             }
-            if let notice = model.settingsNotice {
-                NoticeLabel(notice: notice)
+            Section("Diagnostics") {
+                HStack {
+                    Button("Export Diagnostics Log", systemImage: "square.and.arrow.up", action: model.exportDiagnostics)
+                        .disabled(model.exportingDiagnostics)
+                    if model.exportingDiagnostics { ProgressView().controlSize(.small) }
+                }
             }
+            if let notice = model.settingsNotice { NoticeLabel(notice: notice) }
         }
         .formStyle(.grouped)
         .onAppear {

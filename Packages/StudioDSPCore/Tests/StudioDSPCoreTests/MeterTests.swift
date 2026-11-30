@@ -108,6 +108,24 @@ private func meterMatchesKWeightingAtEachSampleRate(_ reference: KWeightingCase)
     #expect(studio_dsp_meter_read_loudness(meter).max_momentary_lufs == -.infinity)
 }
 
+@Test func resetHoldStartsANewMeasurementWhileShortTermKeepsRunning() throws {
+    let meter = try #require(studio_dsp_meter_create(48_000, STUDIO_DSP_METER_STEREO, 30))
+    defer { studio_dsp_meter_destroy(meter) }
+    feedMeterTone(meter, frames: 144_000, amplitudes: [0.5, 0.5])
+    let shortTerm = studio_dsp_meter_read_loudness(meter).short_term_lufs
+
+    studio_dsp_meter_reset_hold(meter)
+    #expect(studio_dsp_meter_read_loudness(meter).short_term_lufs == shortTerm)
+    #expect(studio_dsp_meter_read_integrated_loudness(meter).lufs == -.infinity)
+    #expect(studio_dsp_meter_read_true_peak(meter, true) == -.infinity)
+
+    feedMeterTone(meter, frames: 19_152, amplitudes: [0.1, 0.1])
+    #expect(studio_dsp_meter_read_integrated_loudness(meter).lufs == -.infinity)
+    feedMeterTone(meter, frames: 48, amplitudes: [0.1, 0.1])
+    #expect(abs(studio_dsp_meter_read_integrated_loudness(meter).lufs - (-20)) < 0.1)
+    #expect(abs(studio_dsp_meter_read_true_peak(meter, false) - (-20)) < 0.3)
+}
+
 @Test func lfeContributesToTruePeakAndIsExcludedFromLoudness() throws {
     let meter = try #require(studio_dsp_meter_create(48_000, STUDIO_DSP_METER_5_1, 16))
     defer { studio_dsp_meter_destroy(meter) }

@@ -175,7 +175,7 @@ case "$stage" in
                 --mlx-weights-dir) test "$2" = "$STUDIOHUB_SSD_ROOT/models/all-in-one-mlx"; shift ;;
                 --mlx-batch-size) test "$2" = 1; shift ;;
                 --stems-dir) test "$2" -ef stems; shift ;;
-                --no-mlx-compile|--no-ensemble-parallel|--no-multiprocess) ;;
+                --no-mlx-compile|--no-mlx-in-memory|--no-ensemble-parallel|--no-multiprocess) ;;
                 *) exit 2 ;;
             esac
             shift

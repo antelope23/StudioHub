@@ -28,6 +28,7 @@ public final class ProcessTapEngine: @unchecked Sendable {
     private var captureStatus: ProcessTapStatus = .stopped
     private var health: CaptureHealth?
     private var consumers: CaptureConsumers?
+    private let meterReset = MeteringReset()
     let shadowPlayExportInProgress = Atomic(false)
     private var timer: DispatchSourceTimer?
     private var needsReconnect = false
@@ -101,8 +102,16 @@ public final class ProcessTapEngine: @unchecked Sendable {
         await activeConsumers()?.metering.read { $0.snapshot }
     }
 
-    public func liveMusicSnapshot() async -> LiveMusicSnapshot? {
-        await activeConsumers()?.music?.read { $0.snapshot }
+    /// Publish a lock-free request for the metering reader to apply on its own queue.
+    public func resetMetering() {
+        meterReset.generation.wrappingAdd(1, ordering: .relaxed)
+    }
+
+    public func liveMusicSnapshot(mode: LiveMusicMode = .studio) async -> LiveMusicSnapshot? {
+        await activeConsumers()?.music?.read { analysis in
+            analysis.setMode(mode)
+            return analysis.snapshot
+        }
     }
 
     func shadowPlaySnapshot() async -> ShadowPlaySnapshot? {
@@ -341,7 +350,7 @@ public final class ProcessTapEngine: @unchecked Sendable {
             captureStatus = updated
         }
         if consumers == nil, let rate = health?.sampleRate?.effective {
-            consumers = CaptureConsumers(source: source, sampleRate: rate, keyProfile: keyProfile)
+            consumers = CaptureConsumers(source: source, sampleRate: rate, keyProfile: keyProfile, meterReset: meterReset)
         }
     }
 

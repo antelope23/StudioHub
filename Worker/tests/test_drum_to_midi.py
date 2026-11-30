@@ -94,7 +94,7 @@ def test_worker_runs_drumsep_then_bpm_tool_in_unique_ssd_directories(tmp_path, m
     scratch_paths = []
     observed = []
 
-    def model(catalog, name, source, directory, stems, quality):
+    def model(catalog, name, source, directory, stems, quality, **callbacks):
         if name == "drumsep":
             assert source.name == "drums.wav"
             observed.append(name)
@@ -130,6 +130,7 @@ def test_worker_runs_drumsep_then_bpm_tool_in_unique_ssd_directories(tmp_path, m
 
     monkeypatch.setattr(worker, "run_model", model)
     monkeypatch.setattr(worker, "run_child", allin1)
+    monkeypatch.setattr(worker.ModelCatalog, "prepare_tempo", lambda catalog, on_download: on_download(4, 8, 16, 0.25))
     monkeypatch.setattr(worker, "probe_source", lambda path: SourceAudio("pcm_f32le", None))
     requests = io.StringIO("".join(
         json.dumps({"input": str(source), "drum_to_midi": True, "id": str(number)}) + "\n"
@@ -137,8 +138,11 @@ def test_worker_runs_drumsep_then_bpm_tool_in_unique_ssd_directories(tmp_path, m
     ))
     protocol = io.StringIO()
     worker.serve(requests, protocol, ssd)
-    terminal = [event for line in protocol.getvalue().splitlines()
-                if (event := json.loads(line))["event"] in ("result", "error")]
+    events = [json.loads(line) for line in protocol.getvalue().splitlines()]
+    terminal = [event for event in events if event["event"] in ("result", "error")]
+    downloads = [event for event in events if event["event"] == "download_progress"]
+    assert [item["model_id"] for item in downloads] == ["harmonix-fold0", "harmonix-fold0"]
+    assert all(item["downloaded_bytes"] == 4 and item["total_bytes"] == 8 for item in downloads)
     assert [event["event"] for event in terminal] == (["error", "result"] if first_fails else ["result", "result"])
     if first_fails:
         assert "tempo" in terminal[0]["message"].lower()
@@ -195,13 +199,24 @@ def test_tempo_cli_populates_a_fresh_ssd_weights_directory_before_analysis(tmp_p
         assert (weights / "harmonix-fold0_mlx.npz").exists()
         assert (weights / "harmonix-fold0_mlx.yaml").exists()
         assert sys.argv[-2:] == ["--mlx-weights-path", str(weights / "harmonix-fold0_mlx.npz")]
+        assert analysis.load_pretrained_model_mlx()(None, return_embeddings=False).embeddings is None
         calls.append("analyze")
 
+    class Model:
+        cfg = object()
+
+        def __call__(self, samples):
+            return SimpleNamespace(embeddings=1)
+
+    analysis = SimpleNamespace(load_pretrained_model_mlx=Model)
     core = SimpleNamespace(
         set_cache_limit=lambda limit: calls.append(limit), clear_cache=lambda: calls.append("clear"),
     )
-    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core))
+    nn = SimpleNamespace(Module=object)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core, nn=nn))
     monkeypatch.setitem(sys.modules, "mlx.core", core)
+    monkeypatch.setitem(sys.modules, "mlx.nn", nn)
+    monkeypatch.setitem(sys.modules, "allin1_mlx.analyze", analysis)
     monkeypatch.setitem(sys.modules, "allin1_mlx.cli", SimpleNamespace(main=analyze, make_parser=lambda: parser))
     monkeypatch.setitem(sys.modules, "allin1_mlx.models.loaders_mlx", SimpleNamespace(_resolve_fallback_model=resolve))
     allin1_cli()

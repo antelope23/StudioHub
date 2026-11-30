@@ -21,15 +21,18 @@ def separation(tmp_path, monkeypatch):
     sf.write(source, mix, 44100, subtype="FLOAT")
     observed = []
 
-    def fake_run(catalog, model, source, directory, stems, quality):
+    def fake_run(catalog, model, source, directory, stems, quality, *, on_download=None, on_chunk=None):
         data, sr = sf.read(source, dtype="float32", always_2d=True)
         observed.append((model, source.name, stems, quality, data))
         scales = {"vocals": 0.25 if model == "viperx-1297" else 0.5, "drums": 0.25,
-                  "bass": 0.25, "guitar": 0.125, "piano": 0.125}
+                  "bass": 0.25, "guitar": 0.125, "piano": 0.125, "other": 0.125,
+                  "instrument": 0.25, "instrumental": 0.75}
         result = {}
-        for stem in stems:
+        for stem in stems or ("kick", "snare", "toms", "hh", "ride", "crash"):
             result[stem] = directory / f"{stem}.wav"
-            sf.write(result[stem], data * scales[stem], sr, subtype="FLOAT")
+            sf.write(result[stem], data * scales.get(stem, 0.1), sr, subtype="FLOAT")
+        if on_chunk:
+            on_chunk(1, 2, 0.5)
         return result
 
     monkeypatch.setattr(worker, "run_model", fake_run)
@@ -86,7 +89,7 @@ def test_rejects_tta_in_balanced_and_output_paths_off_ssd(separation):
 def test_failed_model_leaves_no_partially_published_job(separation, monkeypatch):
     worker, ssd, source, _, _ = separation
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise RuntimeError("model failed")
 
     monkeypatch.setattr(worker, "run_model", fail)
@@ -97,15 +100,53 @@ def test_failed_model_leaves_no_partially_published_job(separation, monkeypatch)
 
 
 def test_ndjson_survives_bad_requests_and_reports_completion(separation):
-    worker, ssd, source, _, _ = separation
-    requests = io.StringIO("{broken json\n" + json.dumps({"input": str(source), "id": "demo"}) + "\n")
+    worker, ssd, source, mix, observed = separation
+    cases = [
+        ("fast-preview", {}, ["bs-roformer-sw-fp16"], {"vocals", "bass", "drums", "guitar", "piano", "other"}),
+        ("clean-instrumental", {}, ["becruily-deux"], {"instrumental"}),
+        ("studio-instrumental", {}, ["hyperace-v2-inst", "becruily-deux", "scnet-xl-ihf"], {"instrumental"}),
+        ("clean-acapella", {"include_instrumental": True}, ["hyperace-v2-voc", "viperx-1297"],
+         {"vocals", "instrumental"}),
+        ("full-beat-6-stem", {}, ["bs-roformer-sw-fp16"], {"vocals", "bass", "drums", "guitar", "piano", "other"}),
+        ("pro-beat-drum-kit-10-stem", {},
+         ["hyperace-v2-voc", "viperx-1297", "bs-roformer-sw-fp16", "scnet-xl-ihf", "drumsep"],
+         {"vocals", "bass", "guitar", "piano", "other"}),
+        ("drum-to-midi-only", {"bpm": 120}, ["bs-roformer-sw-fp16", "drumsep"], set()),
+        ("drum-to-midi-only", {"bpm": 120, "source_is_drums": True}, ["drumsep"], set()),
+    ]
+    requests = io.StringIO("{broken json\n" + "".join(
+        json.dumps({"input": str(source), "id": str(index), "preset": preset, **options}) + "\n"
+        for index, (preset, options, _, _) in enumerate(cases)
+    ))
     protocol = io.StringIO()
     worker.serve(requests, protocol, ssd)
     events = [json.loads(line) for line in protocol.getvalue().splitlines()]
     assert events[0]["event"] == "error"
-    assert events[-1]["event"] == "result"
-    assert events[-1]["id"] == "demo"
-    assert Path(events[-1]["stems"]["drums"]).is_file()
+    for index, (preset, _, models, stems) in enumerate(cases):
+        track_events = [event for event in events if event["id"] == str(index)]
+        result = track_events[-1]
+        assert result["event"] == "result", result
+        assert set(result["stems"]) == stems
+        assert [observed.pop(0)[0] for _ in models] == models
+        progress = [event for event in track_events if event.get("completed_chunks") == 1]
+        assert len(progress) == len(models)
+        assert [event["progress"] for event in progress] == sorted(event["progress"] for event in progress)
+        folder = Path(result["output_dir"])
+        if preset == "clean-instrumental":
+            assert folder.name == "beat [Clean Instrumental]"
+            np.testing.assert_allclose(sf.read(folder / "instrumental.wav")[0], mix * 0.5, atol=1e-7)
+        if preset == "studio-instrumental":
+            np.testing.assert_allclose(sf.read(folder / "instrumental.wav")[0], mix * 0.5, atol=1e-7)
+        if preset == "drum-to-midi-only":
+            assert {path.name for path in folder.iterdir()} == {"drums.mid"}
+            assert Path(result["drums_midi"]).is_file()
+        if preset == "pro-beat-drum-kit-10-stem":
+            assert len(list(folder.rglob("*.wav"))) == 10
+            assert Path(result["drum_stems"]["cymbals"]).is_file()
+        assert not (folder / "vocal_free.wav").exists()
+        assert not (folder / "drum_free.wav").exists()
+    assert Path(events[-1]["output_dir"]).name == "beat [Drum-to-MIDI Only] (2)"
+    assert not observed
 
 
 def test_ssd_lock_prevents_overlapping_model_jobs(separation):

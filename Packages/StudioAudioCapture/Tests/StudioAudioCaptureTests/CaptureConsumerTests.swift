@@ -52,6 +52,12 @@ import Testing
     #expect(abs((meter.truePeakDBTP ?? 0) - (-12.04)) < 0.3)
     #expect(meter.stereoCorrelation > 0.999)
 
+    engine.resetMetering()
+    let cleared = try #require(await engine.meteringSnapshot())
+    #expect(cleared.integratedLUFS == nil)
+    #expect(cleared.truePeakDBTP == -.infinity)
+    #expect(cleared.momentaryLUFS == meter.momentaryLUFS)
+
     let music = try #require(await engine.liveMusicSnapshot())
     #expect(music.sampleRate == 48_000)
 
@@ -60,6 +66,27 @@ import Testing
     let block = samples.withUnsafeBytes { Data($0) }
     #expect(history.pcm == block + block + block)
     try await engine.stop()
+}
+
+@Test(arguments: [LiveMusicMode.fast, .studio, .locked])
+func liveMusicModeRejectsBriefKeyAndTempoChanges(mode: LiveMusicMode) throws {
+    var stabilizer = LiveMusicStabilizer(mode: mode)
+    let c = LiveKey(tonic: .c, mode: .major, confidence: 0.3)
+    let d = LiveKey(tonic: .d, mode: .minor, confidence: 0.4)
+    let hold = Int(mode.seconds)
+    for _ in 0..<hold { _ = stabilizer.update(key: c, bpm: 120, interval: 1) }
+    for _ in 1..<hold {
+        let briefJump = stabilizer.update(key: d, bpm: 60, interval: 1)
+        #expect(briefJump.key == c)
+        #expect(briefJump.bpm == 120)
+    }
+    let back = stabilizer.update(key: c, bpm: 121, interval: 1)
+    #expect(back.key == c)
+    #expect((120...121).contains(try #require(back.bpm)))
+    for _ in 1..<hold { _ = stabilizer.update(key: d, bpm: 60, interval: 1) }
+    let stable = stabilizer.update(key: d, bpm: 60, interval: 1)
+    #expect(stable.key == d)
+    #expect(stable.bpm == 60)
 }
 
 @Test(arguments: [LiveKeyProfile.edma, .bgate])

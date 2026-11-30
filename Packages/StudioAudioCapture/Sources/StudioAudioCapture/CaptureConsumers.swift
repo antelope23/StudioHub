@@ -1,6 +1,7 @@
 import CStudioCapture
 import CStudioDSP
 import Dispatch
+import Synchronization
 
 #if compiler(>=6.2)
 protocol PCMProcessorMetatype: SendableMetatype {}
@@ -73,10 +74,11 @@ struct CaptureConsumers: Sendable {
     let music: PCMConsumer<LiveMusicAnalysis>?
     let shadowPlay: PCMConsumer<ShadowHistory>
 
-    init(source: CaptureSource, sampleRate: Int, keyProfile: LiveKeyProfile) {
-        metering = PCMConsumer(source: source, reader: .metering, processor: MeteringAnalysis(sampleRate: sampleRate),
+    init(source: CaptureSource, sampleRate: Int, keyProfile: LiveKeyProfile, meterReset: MeteringReset) {
+        metering = PCMConsumer(source: source, reader: .metering,
+                              processor: MeteringAnalysis(sampleRate: sampleRate, reset: meterReset),
                               updatesPerSecond: 60)
-        music = LiveMusicAnalysis(sampleRate: sampleRate, profile: keyProfile).map {
+        music = LiveMusicAnalysis(sampleRate: sampleRate, profile: keyProfile, mode: .studio).map {
             PCMConsumer(source: source, reader: .music, processor: $0, updatesPerSecond: 30)
         }
         shadowPlay = PCMConsumer(source: source, reader: .shadowPlay, processor: ShadowHistory(sampleRate: sampleRate),
@@ -90,20 +92,28 @@ public struct MeteringSnapshot: Equatable, Sendable {
     public let shortTermLUFS: Double?
     public let integratedLUFS: Double?
     public let integratedHistoryTruncated: Bool
-    /// The maximum true peak in the current uninterrupted capture.
+    /// The maximum true peak since reset or the last capture discontinuity.
     public let truePeakDBTP: Double?
     public let stereoCorrelation: Double
+}
+
+final class MeteringReset: Sendable {
+    let generation = Atomic<UInt64>(0)
 }
 
 final class MeteringAnalysis: PCMProcessor {
     private let sampleRate: Int
     private let meter: OpaquePointer?
+    private let resetRequest: MeteringReset
+    private var appliedReset: UInt64
     private var correlation: Double?
     private var integrated: StudioDSPIntegratedLoudness?
     private var framesUntilIntegratedRead: Int
 
-    init(sampleRate: Int) {
+    init(sampleRate: Int, reset: MeteringReset) {
         self.sampleRate = sampleRate
+        resetRequest = reset
+        appliedReset = reset.generation.load(ordering: .relaxed)
         framesUntilIntegratedRead = sampleRate * 4 / 10
         // Eight hours of 100 ms blocks, retained without allocations during processing.
         meter = studio_dsp_meter_create(UInt32(sampleRate), STUDIO_DSP_METER_STEREO, 8 * 60 * 60 * 10)
@@ -112,6 +122,7 @@ final class MeteringAnalysis: PCMProcessor {
     deinit { if let meter { studio_dsp_meter_destroy(meter) } }
 
     func consume(_ pcm: UnsafeBufferPointer<Float>) {
+        applyReset()
         let frames = pcm.count / 2
         correlation = studio_dsp_stereo_correlation(pcm.baseAddress, frames)
         guard let meter else { return }
@@ -132,6 +143,7 @@ final class MeteringAnalysis: PCMProcessor {
     }
 
     var snapshot: MeteringSnapshot? {
+        applyReset()
         guard let correlation else { return nil }
         let loudness = meter.map { studio_dsp_meter_read_loudness($0) }
         return MeteringSnapshot(
@@ -141,5 +153,14 @@ final class MeteringAnalysis: PCMProcessor {
             truePeakDBTP: meter.map { studio_dsp_meter_read_true_peak($0, false) },
             stereoCorrelation: correlation
         )
+    }
+
+    private func applyReset() {
+        let reset = resetRequest.generation.load(ordering: .relaxed)
+        guard reset != appliedReset else { return }
+        appliedReset = reset
+        integrated = nil
+        framesUntilIntegratedRead = sampleRate * 4 / 10
+        if let meter { studio_dsp_meter_reset_hold(meter) }
     }
 }

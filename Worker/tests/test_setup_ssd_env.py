@@ -22,7 +22,10 @@ def provisioning(tmp_path):
     diskutil = commands / "diskutil"
     diskutil.write_text('#!/bin/bash\ncat "$DISK_INFO"\n')
     diskutil.chmod(0o755)
+    python_launcher = commands / "Python with spaces"
+    python_launcher.symlink_to(sys.executable)
     uv = commands / "uv"
+    # A kernel shebang cannot quote an interpreter path containing spaces.
     uv.write_text(
         """#!/bin/sh
 exec "$PYTHON" - "$@" <<'PYTHON_SCRIPT'
@@ -49,7 +52,7 @@ PYTHON_SCRIPT
     env = {
         "STUDIOHUB_SSD_ROOT": str(root),
         "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
-        "PYTHON": sys.executable,
+        "PYTHON": str(python_launcher),
         "UV_COMMANDS": str(log),
         "DISK_INFO": str(disk_info),
         "UV_CACHE_DIR": str(tmp_path / "outside-cache"),

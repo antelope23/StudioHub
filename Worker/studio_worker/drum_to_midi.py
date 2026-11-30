@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from importlib import import_module
 from pathlib import Path
 from uuid import uuid4
 
@@ -36,9 +37,9 @@ def _tempo_value(bpm):
     return mido.bpm2tempo(bpm)
 
 
-def _rms_envelope(audio, hop):
+def _rms_envelope(audio, hop, frames=-1):
     energy = []
-    for chunk in audio.blocks(blocksize=1024 * hop, dtype="float32", always_2d=True):
+    for chunk in audio.blocks(blocksize=1024 * hop, frames=frames, dtype="float32", always_2d=True):
         squared = np.mean(chunk * chunk, axis=1)
         if len(squared) % hop:
             squared = np.pad(squared, (0, -len(squared) % hop))
@@ -152,6 +153,25 @@ def _excerpt(source, destination, start):
             remaining -= count
 
 
+def detect_drum_tempo(source):
+    """Track the beat on the drum signal without separating other instruments."""
+    hop = SAMPLE_RATE // 100
+    with sf.SoundFile(source) as audio:
+        start = max(0, (audio.frames - MAX_TEMPO_FRAMES) // 2)
+        audio.seek(start)
+        envelope = _rms_envelope(audio, hop, min(audio.frames, MAX_TEMPO_FRAMES))
+    if len(envelope) < 100 or envelope.max(initial=0) < 0.0002:
+        return None, 0.0
+    from librosa.beat import beat_track
+
+    onsets = np.maximum(0, np.diff(envelope, prepend=0))
+    tempo, beats = beat_track(onset_envelope=onsets, sr=SAMPLE_RATE, hop_length=hop, trim=False)
+    bpm = float(np.asarray(tempo).item())
+    if len(beats) < 2 or not 30 <= bpm <= 300:
+        return None, 0.0
+    return bpm, (start + int(beats[0]) * hop) / SAMPLE_RATE
+
+
 def detect_tempo(source, stems, ssd, run_child):
     with tempfile.TemporaryDirectory(prefix=f"{uuid4().hex}-", dir=ssd.path("tmp")) as work:
         directory = Path(work)
@@ -197,8 +217,24 @@ def detect_tempo(source, stems, ssd, run_child):
 
 def allin1_cli():
     import mlx.core as mx
+    import mlx.nn as nn
     from allin1_mlx.cli import main, make_parser
     from allin1_mlx.models.loaders_mlx import _resolve_fallback_model
+
+    analysis = import_module("allin1_mlx.analyze")
+    load_pretrained = analysis.load_pretrained_model_mlx
+
+    class SingleFold(nn.Module):
+        def __init__(self, model):
+            super().__init__()
+            self.model = model
+            self.cfg = model.cfg
+
+        def __call__(self, samples, return_embeddings=True):
+            result = self.model(samples)
+            if not return_embeddings:
+                result.embeddings = None
+            return result
 
     mx.set_cache_limit(0)
     original_argv = sys.argv[:]
@@ -214,8 +250,11 @@ def allin1_cli():
                 raise ValueError("Tempo weight files cannot be symlinks.")
         weights = _resolve_fallback_model(options.model, cache_dir=cache_dir)
         sys.argv.extend(("--mlx-weights-path", str(weights)))
+        # The pinned CLI passes this keyword to a single fold as well as to ensembles.
+        analysis.load_pretrained_model_mlx = lambda *args, **kwargs: SingleFold(load_pretrained(*args, **kwargs))
         main()
     finally:
+        analysis.load_pretrained_model_mlx = load_pretrained
         sys.argv[:] = original_argv
         gc.collect()
         mx.clear_cache()

@@ -238,6 +238,17 @@ void studio_dsp_meter_reset(StudioDSPMeter *meter) {
     meter->momentary = {meter->momentary.frames};
     meter->shortTerm = {meter->shortTerm.frames};
     meter->historyIndex = 0;
+    studio_dsp_meter_reset_hold(meter);
+}
+
+void studio_dsp_meter_reset_hold(StudioDSPMeter *meter) {
+    if (!meter) {
+        return;
+    }
+    for (size_t channel = 0; channel < meter->layout.channels; ++channel) {
+        meter->channels[channel].peak = {};
+    }
+    // The first gated block must contain 400 ms of audio after this reset.
     meter->framesUntilGate = meter->momentary.frames;
     meter->peak = 0;
     meter->publishedBlocks.store(0, std::memory_order_relaxed);

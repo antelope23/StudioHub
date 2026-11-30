@@ -62,6 +62,9 @@ typedef struct {
 StudioDSPMeter *studio_dsp_meter_create(uint32_t sample_rate, StudioDSPMeterLayout layout,
                                        size_t integrated_block_capacity);
 void studio_dsp_meter_reset(StudioDSPMeter *meter);
+// Starts new integrated and true-peak measurements, preserving the rolling
+// loudness windows. Serialize with processing and all reads of this meter.
+void studio_dsp_meter_reset_hold(StudioDSPMeter *meter);
 void studio_dsp_meter_destroy(StudioDSPMeter *meter);
 
 // Process interleaved Float32 PCM without allocating. Nonfinite values are
