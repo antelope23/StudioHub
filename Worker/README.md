@@ -33,7 +33,7 @@ carries NDJSON, with library logs on stderr.
 | Event | Contents |
 | --- | --- |
 | `source` | Codec, bitrate and restoration eligibility |
-| `progress` | Stage, job fraction, model position, and chunk counts and ETA when available |
+| `progress` | Stage, job fraction, optional `effect`, model position, and chunk counts and ETA when available |
 | `download_progress` | `model_id`, `model_name`, `downloaded_bytes`, `total_bytes`, `speed_bps`, `eta_sec`. Missing totals and ETAs are `null` |
 | `warning` | Recoverable issue with a code and message |
 | `result` | Published paths, or source metadata for `inspect` |
@@ -59,6 +59,34 @@ uses FP32 to keep spectral inference finite. Ultra uses FP32 and eight windows,
 with optional `tta`. DSP runs in FP32. Requests without `preset` still accept
 `vocal_models`, `drum_models`, `drumsep` and `drum_to_midi` for the original
 residual-based workflow.
+
+## Phase Fix
+
+Set `phase_fix` to `true` with Clean Instrumental, Studio Instrumental, Clean
+Acapella or Pro Beat. The instrumental presets take STFT magnitude from HyperACE
+v2 Inst and phase from Becruily Deux. Clean Acapella and Pro Beat use HyperACE
+v2 Vocals for magnitude and Viperx 1297 for phase before backing subtraction.
+When a reference bin is silent, it keeps the original phase. The two models
+run sequentially, and the FP32 resynthesis streams aligned WAVs in blocks.
+The spectral autotune cache lives on the external SSD.
+
+## Post-FX
+
+Fast Preview, Clean Acapella, Full Beat, Pro Beat and the legacy workflow
+accept three independent booleans. Enabled stages run in this order after
+separation, using the result of the previous stage.
+Clean Instrumental and Studio Instrumental also accept `denoise` for their
+instrumental stem.
+
+| Flag | Output |
+| --- | --- |
+| `dereverb` | Dry vocals from DeReverb anvuew |
+| `denoise` | Clean vocals or instrumental from DeNoise/DeBleed Gabox |
+| `karaoke` | `vocals_lead.wav` and `vocals_backing.wav` from Karaoke anvuew in place of `vocals.wav` |
+
+```json
+{"input":"/Volumes/Z Slim/StudioHub/Beats/demo.wav","preset":"clean-acapella","phase_fix":true,"dereverb":true,"denoise":true,"karaoke":true}
+```
 
 ## MP3 restoration
 

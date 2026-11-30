@@ -23,8 +23,11 @@ class SSD:
         settings = dict(
             pair.split("=", 1) for pair in os.fsdecode(result.stdout).split("\0") if pair
         )
+        ssd = cls(settings["STUDIOHUB_SSD_ROOT"])
+        # mlx-spectro ignores XDG_CACHE_HOME on macOS unless given an explicit path.
+        settings["SPEC_MLX_AUTOTUNE_CACHE_PATH"] = str(ssd.path(".cache/mlx-spectro/spec_mlx_autotune.json"))
         os.environ.update(settings)
-        return cls(settings["STUDIOHUB_SSD_ROOT"])
+        return ssd
 
     def path(self, path):
         """Resolve a managed path without following links or crossing volumes."""

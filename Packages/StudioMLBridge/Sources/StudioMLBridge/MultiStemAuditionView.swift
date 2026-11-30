@@ -1,0 +1,129 @@
+import SwiftUI
+
+/// Audition controls for a player loaded with `load(directory:)`.
+/// Use the worker result's `outputDirectory` as the directory URL.
+@MainActor
+public struct MultiStemAuditionView: View {
+    private let player: MultiStemAuditionPlayer
+    @State private var scrubPosition: TimeInterval?
+    @State private var playbackError: String?
+
+    public init(player: MultiStemAuditionPlayer) {
+        self.player = player
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if player.stems.isEmpty {
+                Text("No WAV stems to audition.")
+                    .foregroundStyle(.secondary)
+            } else {
+                transport
+                Divider()
+                ForEach(player.stems) { stem in
+                    stemControls(stem)
+                }
+                if let playbackError {
+                    Text(playbackError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .onChange(of: player.stems.map(\.id)) {
+            scrubPosition = nil
+            playbackError = nil
+        }
+        .onDisappear { player.pause() }
+    }
+
+    private var transport: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button {
+                    perform {
+                        if player.isPlaying { player.pause() } else { try player.play() }
+                    }
+                } label: {
+                    Label(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill")
+                        .labelStyle(.iconOnly)
+                }
+                Text(clock(scrubPosition ?? player.position))
+                    .monospacedDigit()
+                Slider(value: seek, in: 0...max(player.duration, .ulpOfOne), onEditingChanged: editingSeek)
+                    .accessibilityLabel("Playback position")
+                    .accessibilityValue(clock(scrubPosition ?? player.position))
+                Text(clock(player.duration))
+                    .monospacedDigit()
+            }
+            HStack {
+                Image(systemName: "speaker.wave.2")
+                    .accessibilityHidden(true)
+                Slider(value: Binding(get: { player.volume }, set: { player.setVolume($0) }), in: 0...1)
+                    .frame(maxWidth: 140)
+                    .accessibilityLabel("Master volume")
+                    .accessibilityValue(percent(player.volume))
+            }
+            .controlSize(.small)
+        }
+    }
+
+    private func stemControls(_ stem: MultiStemAuditionPlayer.Stem) -> some View {
+        HStack(spacing: 8) {
+            Text(stem.name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(stem.id.path(percentEncoded: false))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Toggle("Solo", isOn: Binding(get: { stem.isSoloed }, set: { player.setSolo($0, for: stem.id) }))
+                .accessibilityLabel("Solo \(stem.name)")
+            Toggle("Mute", isOn: Binding(get: { stem.isMuted }, set: { player.setMute($0, for: stem.id) }))
+                .accessibilityLabel("Mute \(stem.name)")
+            Slider(value: Binding(get: { stem.gain }, set: { player.setGain($0, for: stem.id) }), in: 0...1) {
+                Text("Gain")
+            }
+            .frame(maxWidth: 120)
+            .accessibilityLabel("Gain for \(stem.name)")
+            .accessibilityValue(percent(stem.gain))
+        }
+        .toggleStyle(.button)
+        .controlSize(.small)
+    }
+
+    private var seek: Binding<TimeInterval> {
+        Binding(get: { scrubPosition ?? player.position }, set: { time in
+            if scrubPosition != nil {
+                scrubPosition = time
+            } else {
+                perform { try player.seek(to: time) }
+            }
+        })
+    }
+
+    private func editingSeek(_ editing: Bool) {
+        if editing {
+            scrubPosition = player.position
+        } else if let time = scrubPosition {
+            scrubPosition = nil
+            perform { try player.seek(to: time) }
+        }
+    }
+
+    private func perform(_ action: () throws -> Void) {
+        do {
+            try action()
+            playbackError = nil
+        } catch {
+            playbackError = error.localizedDescription
+        }
+    }
+
+    private func clock(_ seconds: TimeInterval) -> String {
+        let whole = Int(seconds)
+        return String(format: "%d:%02d", whole / 60, whole % 60)
+    }
+
+    private func percent(_ level: Float) -> String {
+        level.formatted(.percent.precision(.fractionLength(0)))
+    }
+}
