@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -7,8 +7,18 @@ let package = Package(
     products: [
         .library(name: "StudioCampTools", targets: ["StudioCampTools"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
+    ],
     targets: [
-        .target(name: "StudioCampTools", resources: [.copy("Resources/Teleprompter.html")]),
-        .testTarget(name: "StudioCampToolsTests", dependencies: ["StudioCampTools"]),
+        .target(
+            name: "StudioCampTools",
+            dependencies: [.product(name: "GRDB", package: "GRDB.swift")],
+            resources: [.copy("Resources/Teleprompter.html")]
+        ),
+        .testTarget(
+            name: "StudioCampToolsTests",
+            dependencies: ["StudioCampTools", .product(name: "GRDB", package: "GRDB.swift")]
+        ),
     ]
 )
