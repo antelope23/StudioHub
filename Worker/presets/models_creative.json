@@ -1,0 +1,177 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "mlx_audio": "git+https://github.com/Blaizzy/mlx-audio.git@1e8264a487dd74d4ea327a8250c071558a7cd8f4",
+    "mlx": "0.32.5",
+    "mlx_lm": "0.31.1"
+  },
+  "models": {
+    "acestep-5Hz-lm-0.6B": {
+      "backend": "mlx",
+      "profile_id": "ace-step-0.6b-mlx-q4",
+      "repo_id": "WaveCut/acestep-5Hz-lm-0.6B-mlx_4bit",
+      "revision": "af2bb2da50ab47c534a6c52ac40703a3bc40b4a9",
+      "license": "MIT AND Apache-2.0",
+      "license_tier": "commercial_safe",
+      "license_source": "https://huggingface.co/WaveCut/acestep-5Hz-lm-0.6B-mlx_4bit/blob/af2bb2da50ab47c534a6c52ac40703a3bc40b4a9/README.md",
+      "files": ["config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "special_tokens_map.json", "README.md"],
+      "weights": {
+        "model.safetensors": "daf824eb72d3be99fd8682767d7c84b9dd7be41ece9b5b45a65c73b54907eec1"
+      }
+    },
+    "ace-qwen3-embedding-0.6b": {
+      "backend": "mlx",
+      "profile_id": "ace-step-qwen3-text-mlx-bf16",
+      "repo_id": "Qwen/Qwen3-Embedding-0.6B",
+      "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+      "license": "Apache-2.0",
+      "license_tier": "commercial_safe",
+      "license_source": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/blob/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/LICENSE",
+      "files": ["config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "LICENSE"],
+      "weights": {
+        "model.safetensors": "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd"
+      }
+    },
+    "ace-vae": {
+      "backend": "mlx",
+      "profile_id": "ace-step-oobleck-mlx-tiled",
+      "repo_id": "Avdpro/ACE-Step-1.5-Turbo-MLX",
+      "revision": "ea6bb1523660feb518563f203314528294880d1f",
+      "license": "MIT",
+      "license_tier": "commercial_safe",
+      "license_source": "https://huggingface.co/Avdpro/ACE-Step-1.5-Turbo-MLX/blob/ea6bb1523660feb518563f203314528294880d1f/LICENSE",
+      "files": ["vae/config.json", "LICENSE"],
+      "weights": {
+        "vae/diffusion_pytorch_model.safetensors": "da17edb604c40deaf09e9b24974e590d1ca83a374070e5d0884cfa4bed9a99b0"
+      }
+    },
+    "acestep-v15-turbo": {
+      "backend": "mlx",
+      "profile_id": "ace-step-turbo-2b-mlx-q4",
+      "repo_id": "mlx-community/ACE-Step1.5-MLX-4bit",
+      "revision": "f2e8b71a84006c4b115cba69279df2a89df1d4be",
+      "license": "MIT",
+      "license_tier": "commercial_safe",
+      "license_source": "https://huggingface.co/ACE-Music/Ace-Step1.5/blob/19671f406d603126926c1b7e2adc169acbcade22/README.md",
+      "files": ["config.json", "README.md"],
+      "weights": {
+        "model.safetensors": "91365d57f9e30ac9cef8f3214227d048d6e7d4d26b56bb1325620ea293504050",
+        "silence_latent.npy": "9db4567c16ea0f603d0cd03ce8a4a89d22de914adeeefad0f3cf99a01083ef8f"
+      }
+    },
+    "sam-t5-base": {
+      "backend": "mlx",
+      "profile_id": "sam-t5-base-mlx-fp32",
+      "repo_id": "google-t5/t5-base",
+      "revision": "a9723ea7f1b39c1eae772870f3b547bf6ef7e6c1",
+      "license": "Apache-2.0",
+      "license_tier": "commercial_safe",
+      "license_source": "https://huggingface.co/google-t5/t5-base/blob/a9723ea7f1b39c1eae772870f3b547bf6ef7e6c1/README.md",
+      "files": ["config.json", "tokenizer.json", "tokenizer_config.json", "spiece.model", "README.md"],
+      "weights": {
+        "model.safetensors": "a90903540cc02cbeb7ff9f823f1a80eb778c7e22426a0e620b01c77a5ec8f5b4"
+      }
+    },
+    "sam-audio-small-fp16": {
+      "backend": "mlx",
+      "profile_id": "sam-audio-small-mlx-fp16-10s",
+      "repo_id": "mlx-community/sam-audio-small-fp16",
+      "revision": "64f1eb58120088c46f0f2ea78b13d5efd0778a88",
+      "license": "MIT AND LicenseRef-SAM-License",
+      "license_tier": "personal_research_only",
+      "license_source": "https://github.com/facebookresearch/sam-audio/blob/bb4c6999d2677c7402360e426afc01ddfad6dce0/LICENSE",
+      "files": ["config.json", "README.md"],
+      "weights": {
+        "model.safetensors": "e68faefe92104426edc7ae2e7ee42fb5fbc2d331c62a999b395497d011e10617"
+      }
+    },
+    "apollo": {
+      "backend": "metal",
+      "profile_id": "audio-cpp-apollo-metal",
+      "repo_id": "audio-cpp/audio.cpp-gguf",
+      "revision": "260c7cdefe0c7508190235869deae079782dd5e4",
+      "license": "Apache-2.0 AND CC-BY-SA-4.0",
+      "license_tier": "personal_research_only",
+      "license_source": "https://huggingface.co/JusperLee/Apollo/tree/c68bd80fdd9c0d93d2f4a833cb154624f660a561",
+      "weights": {"Apollo-GGUF/apollo-orig.gguf": "41ee9eb6c5c265f126c1baaa3aca94d506dd604f4750f6da46d3cec00310df00"},
+      "family": "apollo",
+      "task": "s2s",
+      "module": "vocal_rescue",
+      "operations": ["restore", "apollo"],
+      "input_rates_hz": [44100],
+      "sample_rate_hz": 44100,
+      "request_options": ["audio_chunk_duration_sec=6", "audio_chunk_overlap_sec=1", "edge_pad_duration_sec=1"]
+    },
+    "universr": {
+      "backend": "metal",
+      "profile_id": "audio-cpp-universr-metal",
+      "repo_id": "audio-cpp/audio.cpp-gguf",
+      "revision": "260c7cdefe0c7508190235869deae079782dd5e4",
+      "license": "Apache-2.0 AND CC-BY-4.0",
+      "license_tier": "commercial_safe",
+      "license_source": "https://huggingface.co/woongzip1/universr-audio",
+      "weights": {"UniverSR-GGUF/universr-audio-orig.gguf": "86d2980546effb2255fff79d813f5d4ccd09171d151f3f103c6c44be1e490a1e"},
+      "family": "universr",
+      "task": "s2s",
+      "module": "vocal_rescue",
+      "operations": ["super_resolution", "universr"],
+      "input_rates_hz": [8000, 12000, 16000, 24000],
+      "sample_rate_hz": 48000,
+      "request_options": ["audio_chunk_duration_sec=6"]
+    },
+    "mossformer2": {
+      "backend": "metal",
+      "profile_id": "audio-cpp-mossformer2-se-metal",
+      "repo_id": "audio-cpp/audio.cpp-gguf",
+      "revision": "260c7cdefe0c7508190235869deae079782dd5e4",
+      "license": "Apache-2.0",
+      "license_tier": "commercial_safe",
+      "license_source": "https://huggingface.co/alibabasglab/MossFormer2_SE_48K/tree/eff8c97925c8bec812af707814b3e5d777fd4503",
+      "weights": {"MossFormer2-GGUF/mossformer2-se-48k-f32.gguf": "5bf9c8bfc1b08a0c7a655a3cbd408967f0c807ad8cab3a3365cad5b8f743246c"},
+      "family": "mossformer2",
+      "task": "s2s",
+      "module": "vocal_rescue",
+      "operations": ["enhance", "denoise", "mossformer2"],
+      "sample_rate_hz": 48000,
+      "request_options": ["audio_chunk_duration_sec=4", "audio_chunk_overlap_sec=1"]
+    },
+    "seed-vc": {
+      "backend": "metal",
+      "profile_id": "audio-cpp-seed-vc-metal",
+      "repo_id": "audio-cpp/audio.cpp-gguf",
+      "revision": "260c7cdefe0c7508190235869deae079782dd5e4",
+      "license": "Apache-2.0 AND GPL-3.0-only",
+      "license_tier": "personal_research_only",
+      "license_source": "https://huggingface.co/Plachta/Seed-VC",
+      "weights": {"SeedVC-MLX-GGUF/seed-vc-mlx-q8_0.gguf": "17aaccb16e230a5b105187b7bccf3a67ec9899047cddac255c335c73091a88c8"},
+      "family": "seed_vc",
+      "task": "svc",
+      "module": "voice_lab",
+      "operations": ["voice_conversion", "singing_voice_conversion", "seed-vc"],
+      "operation_tasks": {"voice_conversion": "vc"},
+      "requires_reference": true
+    },
+    "soulx-singer": {
+      "backend": "metal",
+      "profile_id": "audio-cpp-soulx-singer-svc-metal",
+      "repo_id": "audio-cpp/SoulX-Singer-GGUF",
+      "revision": "ded36295f789661e590e4bf6ad49a25470cf830d",
+      "license": "Apache-2.0 AND MIT",
+      "license_tier": "commercial_safe",
+      "license_source": "https://huggingface.co/audio-cpp/SoulX-Singer-GGUF/tree/ded36295f789661e590e4bf6ad49a25470cf830d/SoulX-Singer-SVC-GGUF",
+      "weights": {"SoulX-Singer-SVC-GGUF/soulx-singer-svc-q8_0.gguf": "1ed47055d338ddaadd7951fd8e19057fb9c367725c91e21b1b3761515db39bbb"},
+      "family": "soulx_singer",
+      "task": "svc",
+      "module": "voice_lab",
+      "operations": ["voice_conversion", "singing_voice_conversion", "soulx-singer"],
+      "requires_reference": true
+    }
+  },
+  "audio_cpp": {
+    "url": "https://github.com/0xShug0/audio.cpp.git",
+    "revision": "dbbf1c35e602426c2a6809e6c0d21ebfc1975410",
+    "license": "Apache-2.0",
+    "license_source": "https://github.com/0xShug0/audio.cpp/blob/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/LICENSE",
+    "families": ["soulx_singer", "seed_vc", "apollo", "universr", "mossformer2"]
+  }
+}
