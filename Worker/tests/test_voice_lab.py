@@ -1,0 +1,477 @@
+import fcntl
+import hashlib
+import json
+import math
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+
+SR = 48_000
+
+
+def tone(hz, seconds=1.0, level=0.1):
+    time = np.arange(round(seconds * SR), dtype=np.float32) / np.float32(SR)
+    return (level * np.sin(2 * np.pi * hz * time)).astype(np.float32)
+
+
+def test_f0_mask_applies_to_backend_frames_before_interpolation():
+    from studio_worker.voice_lab.pitch import mask_f0, sample_f0
+
+    raw = np.array([100, 200, 400, 800, np.nan], dtype=np.float32)
+    masked = mask_f0(raw, [0.5, 0.499, 0.6, np.nan, 1.0])
+    np.testing.assert_array_equal(masked, [100, 0, 400, 0, 0])
+    assert masked.dtype == np.float32
+    np.testing.assert_array_equal(raw[:-1], [100, 200, 400, 800])
+    np.testing.assert_array_equal(sample_f0(masked[:3], [0, .01, .02], [.004, .006, .01, .016]),
+                                  [100, 0, 0, 400])
+
+
+def test_swiftf0_boosts_whisper_for_analysis_only():
+    from studio_worker.voice_lab.pitch import whisper_gain
+
+    whisper = tone(180, level=.002)
+    assert 20 * math.log10(np.sqrt(np.mean((whisper * whisper_gain(whisper)) ** 2))) == pytest.approx(-27)
+    assert whisper_gain(tone(180)) == 1
+    assert whisper_gain(np.zeros(SR, dtype=np.float32)) == 1
+
+
+def test_sweetspot_moves_chest_an_octave_and_preserves_high_falsetto():
+    from studio_worker.voice_lab.pitch import SweetspotAnalyzer, VocalRange
+
+    chest, falsetto = np.linspace(102, 153, 100), np.linspace(271, 340, 60)
+    source = np.r_[chest, np.zeros(10), falsetto].astype(np.float32)
+    result = SweetspotAnalyzer().analyze(source, VocalRange(205, 390))
+    assert result.source.low_hz == pytest.approx(110.2, abs=.2)
+    np.testing.assert_allclose(result.semitones[:100], 12)
+    np.testing.assert_allclose(result.semitones[100:], 0)
+
+
+@pytest.mark.parametrize(("preset", "count", "names"), [
+    ("tight_doubles", 2, ["unison_L", "unison_R"]),
+    ("tight_doubles", 4, ["unison_L", "unison_R", "octave_low", "octave_high"]),
+    ("wide_harmonies", 6, ["unison_L", "unison_R", "third_L", "third_R", "seventh", "air_falsetto"]),
+    ("gospel_choir", 8, ["unison", "unison_L", "unison_R", "octave_low", "third_L", "third_R", "fifth", "upper_choir"]),
+    ("folk_cossack_choir", 6, ["unison_L", "bass_drone", "fifth_L", "descant_R", "unison_R", "fifth_R"]),
+    ("folk_cossack_choir", 8, ["unison_L", "bass_drone", "fifth_L", "descant_R", "unison_R", "fifth_R", "descant_L", "chest_unison"]),
+])
+def test_choir_presets_supply_requested_parts(preset, count, names):
+    from studio_worker.voice_lab.choir import choir_parts, layer_f0, parse_key
+
+    parts = choir_parts(preset, count)
+    assert [part.name for part in parts] == names
+    f0 = np.full(500, 261.625565, dtype=np.float32)
+    f0[:20] = 0
+    semitones = {}
+    for i, part in enumerate(parts):
+        processed = layer_f0(f0, np.zeros_like(f0), part, parse_key("C major"), (), seed=i)
+        np.testing.assert_array_equal(processed[:20], 0)
+        semitones[part.name] = np.median(12 * np.log2(processed[20:] / f0[20:]))
+        assert .3 <= abs(part.formant_st) <= .8
+    if "bass_drone" in semitones:
+        assert semitones["bass_drone"] == pytest.approx(-12, abs=.13)
+        assert semitones["fifth_L"] == pytest.approx(7, abs=.13)
+    if "seventh" in semitones:
+        assert semitones["seventh"] == pytest.approx(11, abs=.13)
+        assert semitones["third_R"] == pytest.approx(4, abs=.13)
+
+
+def test_chords_change_diatonic_harmony_before_synthesis():
+    from studio_worker.voice_lab.choir import choir_parts, layer_f0, parse_chords, parse_key
+
+    f0 = np.full(200, 261.625565, dtype=np.float32)
+    chords = parse_chords([{"start_sec": 0, "chord": "C"}, {"start_sec": 1, "chord": "Cm"}])
+    thirds = layer_f0(f0, np.zeros_like(f0), choir_parts("wide_harmonies")[3],
+                      parse_key("C major"), chords, seed=7)
+    interval = 12 * np.log2(thirds / f0)
+    assert np.median(interval[:100]) == pytest.approx(4, abs=.14)
+    assert np.median(interval[100:]) == pytest.approx(3, abs=.14)
+
+
+def test_chunk_plan_pads_last_and_hann_reconstructs_with_unpaired_edges():
+    from studio_worker.voice_lab.audio import ChunkPlan
+
+    sr = 100
+    plan = ChunkPlan(sr, 1810, seconds=10)
+    assert [(chunk.start, chunk.valid) for chunk in plan.chunks] == [(0, 1000), (800, 1000), (1600, 210)]
+    source = np.arange(1810, dtype=np.float32) / 1810
+    chunks = [plan.get(source, chunk) for chunk in plan.chunks]
+    assert chunks[-1].shape == (1000,)
+    np.testing.assert_array_equal(chunks[-1][210:], 0)
+    np.testing.assert_allclose(plan.join(iter(chunks)), source, rtol=2e-7)
+    assert len(ChunkPlan(sr, 1000, seconds=10).chunks) == 1
+
+
+def test_preprocessing_normalizes_k_weighted_loudness_and_filters_rumble():
+    from studio_worker.voice_lab.audio import integrated_lufs, normalize, pre_filter
+
+    dry = pre_filter(tone(30, 2) + tone(440, 2))
+    output = normalize(dry)
+    assert integrated_lufs(output) == pytest.approx(-16, abs=.05)
+    assert abs(np.vdot(dry, tone(30, 2))) < .04 * abs(np.vdot(dry, tone(440, 2)))
+
+
+def test_studio_post_dsp_controls_presence_and_both_sibilance_bands():
+    from studio_worker.voice_lab.audio import studio_post_dsp
+
+    low, harsh, esses, air = [tone(f, level=.30) for f in (440, 3500, 5500, 9500)]
+    rendered = studio_post_dsp(low + harsh + esses + air)
+    assert rendered.dtype == np.float32
+    assert abs(np.vdot(rendered, low)) / np.vdot(low, low) == pytest.approx(1, abs=.08)
+    for band in (harsh, esses, air):
+        assert abs(np.vdot(rendered, band)) / np.vdot(band, band) < .8
+
+
+def test_stereo_bus_keeps_common_low_end_and_correlation_above_half():
+    from studio_worker.voice_lab.audio import phase_correlation, stereo_bus
+
+    left = tone(100) + 2 * tone(3000)
+    right = .25 * tone(100) - 2 * tone(3000) + tone(650)
+    mixed = stereo_bus([(left, -1, 1), (right, 1, 1)])
+    assert mixed.shape == (SR, 2)
+    assert phase_correlation(mixed) > .5
+    assert np.linalg.norm(np.mean(mixed, axis=1)) > 0.1
+    low = tone(100)[SR // 2:]
+    assert abs(np.vdot(mixed[SR // 2:, 0] - mixed[SR // 2:, 1], low)) < .4 * abs(
+        np.vdot(mixed[SR // 2:, 0] + mixed[SR // 2:, 1], low))
+
+
+def test_warp_map_uses_project_schema_and_fallback_preserves_grid_and_pitch():
+    from studio_worker.voice_lab.warp import build_warp_map, stretch_fallback, validate_warp_map
+
+    audio = tone(200, 3)
+    kinds = np.repeat(["vowel", "consonant", "breath", "vowel"], (100, 50, 50, 100))
+    warp = build_warp_map(audio.size, kinds, vowel_ms=25, consonant_ms=5, seed=9)
+    points = validate_warp_map(warp, len(audio))
+    assert points[0] == (0, 0)
+    assert points[-1] == (len(audio), len(audio))
+    assert warp[-1]["kind"] == warp[-2]["kind"]
+    assert {anchor["kind"] for anchor in warp} == {"vowel", "consonant", "breath"}
+    for prev, anchor in zip(warp, warp[1:]):
+        assert set(anchor) == {"src_sec", "dst_sec", "kind"}
+        bound = .025 if {prev["kind"], anchor["kind"]} == {"vowel"} else .005
+        assert abs(anchor["src_sec"] - anchor["dst_sec"]) <= bound + 1 / SR
+    rendered = stretch_fallback(audio, warp, formant_st=.5)
+    assert rendered.shape == audio.shape
+    assert np.argmax(np.abs(np.fft.rfft(rendered[SR:2 * SR]))) == pytest.approx(200, abs=2)
+
+
+def test_warp_map_rejects_duplicate_sample_anchors():
+    from studio_worker.voice_lab.warp import validate_warp_map
+
+    with pytest.raises(ValueError):
+        validate_warp_map([{"src_sec": 0, "dst_sec": 0, "kind": "vowel"},
+                           {"src_sec": .000001, "dst_sec": .00001, "kind": "vowel"}], SR)
+
+
+@pytest.mark.parametrize(("model_id", "rate", "out_rate", "tier", "stages"), [
+    ("yingmusic-svc", 44_100, 44_100, "personal_research_only", ("content", "speaker", "acoustic", "vocoder")),
+    ("soulx-singer-svc", 24_000, 48_000, "commercial_safe", ("content", "acoustic", "vocoder", "universr")),
+    ("rvc-mlx-48k", 48_000, 48_000, "personal_research_only", ("content", "acoustic", "vocoder")),
+    ("seed-vc", 44_100, 44_100, "personal_research_only", ("content", "speaker", "acoustic", "vocoder")),
+])
+def test_engine_model_contracts_and_catalog_license_filter(model_id, rate, out_rate, tier, stages):
+    from studio_worker.voice_lab.models import Registry
+
+    catalog = Registry()
+    model = catalog.models[model_id]
+    assert (model.sample_rate_hz, model.output_rate_hz, model.license_tier) == (rate, out_rate, tier)
+    assert tuple(model.stages) == stages
+    assert catalog.available(commercial_safe_only=True) == ("soulx-singer-svc",)
+    assert model.license
+
+
+def test_rvc_voice_uses_48k_manifest_protect_defaults_and_rejects_mislabeled_checkpoint(tmp_path):
+    from studio_worker.voice_lab.models import Registry, VoiceLabError
+    from studio_worker.voice_lab.stages import Volume
+
+    path = tmp_path / "models/rvc_voices/camp"
+    path.mkdir(parents=True)
+    weights = path / "vocal.pth"
+    weights.write_bytes(b"checkpoint")
+    index = path / "vocal.index"
+    index.write_bytes(b"index")
+    manifest = {
+        "artifact": weights.name, "sha256": hashlib.sha256(weights.read_bytes()).hexdigest(),
+        "index": index.name, "index_sha256": hashlib.sha256(index.read_bytes()).hexdigest(),
+        "sample_rate_hz": 48000, "vocoder": "TITAN", "encoder": "SPIN",
+        "f0_range_hz": [105, 240], "revision": "local-v1", "license": "LicenseRef-Unpublished",
+        "license_tier": "personal_research_only", "license_url": "https://example.com/local-weights",
+    }
+    file = path / "manifest.json"
+    file.write_text(json.dumps(manifest))
+    catalog = Registry()
+    voice = catalog.rvc_voice(Volume(tmp_path), "camp", {})
+    assert (voice.weights, voice.index, voice.encoder, voice.vocoder) == (weights, index, "SPIN", "TITAN")
+    assert (voice.protect, voice.index_rate, voice.rms_mix_rate) == (.33, .40, 0)
+    manifest["sample_rate_hz"] = 40000
+    file.write_text(json.dumps(manifest))
+    with pytest.raises(VoiceLabError, match="48 kHz"):
+        catalog.rvc_voice(Volume(tmp_path), "camp", {})
+    manifest["sample_rate_hz"] = 48000
+    file.write_text(json.dumps(manifest))
+    weights.write_bytes(b"mismatched")
+    with pytest.raises(VoiceLabError, match="SHA-256"):
+        catalog.rvc_voice(Volume(tmp_path), "camp", {})
+
+
+def test_training_adam_keeps_parameter_identity_and_contiguous_state():
+    torch = pytest.importorskip("torch")
+    from studio_worker.voice_lab.drivers import contiguous_adam
+
+    weight = torch.nn.Parameter(torch.ones((3, 4), dtype=torch.float32).T)
+    assert not weight.is_contiguous()
+    with contiguous_adam(torch):
+        optimizer = torch.optim.Adam([weight], lr=.1)
+        assert optimizer.param_groups[0]["params"][0] is weight
+        assert weight.is_contiguous()
+        weight.grad = torch.ones((3, 4)).T
+        optimizer.step()
+        optimizer.state[weight]["exp_avg"] = torch.ones((3, 4)).T
+        optimizer.step()
+        assert weight.grad.is_contiguous()
+        assert optimizer.state[weight]["exp_avg"].is_contiguous()
+        assert float(weight[0, 0].detach()) < .9
+
+
+def job_paths(root):
+    directory = root / "tmp" / "v3" / "test-job"
+    directory.mkdir(parents=True)
+    lead, reference = root / "lead.wav", root / "reference.wav"
+    sf.write(lead, tone(261.625565, 1.31), SR, subtype="FLOAT")
+    sf.write(reference, tone(261.625565, 1), SR, subtype="FLOAT")
+    events = []
+    context = SimpleNamespace(ssd_root=root, work_dir=directory, emit=events.append,
+                              check_cancelled=lambda: None, run_stage=lambda _s, _m, _p, body: body())
+    request = SimpleNamespace(input=lead, commercial_safe_only=True, options={
+        "model_id": "soulx-singer-svc", "reference": str(reference), "choir_preset": "folk_cossack_choir",
+        "layer_count": 6, "key": "C major", "render_mix": True,
+    })
+    return request, context, events
+
+
+def test_v3_job_delivers_individual_dry_files_and_mono_safe_bus(tmp_path, monkeypatch):
+    from studio_worker.voice_lab import run
+    from studio_worker.voice_lab import stages
+    from studio_worker.voice_lab.audio import phase_correlation
+
+    request, context, events = job_paths(tmp_path)
+    request.options["apply_studio_post_dsp"] = True
+    monkeypatch.setattr(stages, "check_pressure", lambda: None)
+    received_f0 = []
+
+    def synthetic_model(_runtime, model, stage, tasks, params, directory, **kwargs):
+        for task in tasks:
+            size = 100 * kwargs["seconds"]
+            if stage == "pitch":
+                np.savez(task["output"], f0=np.full(size, 261.625565, dtype=np.float32),
+                         confidence=np.ones(size, dtype=np.float32), time_sec=np.arange(size) * .01)
+            elif stage == "content":
+                np.savez(task["output"], source=np.ones((1, size // 2, 1), np.float32))
+            elif stage == "acoustic":
+                f0 = np.load(task["f0"], allow_pickle=False)
+                received_f0.append(f0)
+                np.save(task["output"], f0, allow_pickle=False)
+            elif stage == "vocoder":
+                f0 = np.load(task["mel"], allow_pickle=False)
+                pitch = np.repeat(f0, task["output_rate"] // 100)
+                audio = np.sin(np.cumsum(2 * np.pi * pitch / task["output_rate"], dtype=np.float64)) * .09
+                sf.write(task["output"], audio, task["output_rate"], subtype="FLOAT")
+            elif stage == "universr":
+                audio, sample_rate = sf.read(task["input"], dtype="float32")
+                assert sample_rate == 24_000
+                sf.write(task["output"], np.repeat(audio, 2), 48_000, subtype="FLOAT")
+            else:
+                pytest.fail(f"Unexpected stage {stage} on {model}")
+
+    monkeypatch.setattr(stages.Runtime, "run", synthetic_model)
+    artifacts = run(request, context)
+    dry = [artifact.path for artifact in artifacts if artifact.role == "dry_voice"]
+    assert [item.name for item in dry] == [f"voice_{i:02}.wav" for i in range(1, 7)]
+    for path in dry:
+        assert path.is_relative_to(context.work_dir)
+        info = sf.info(path)
+        assert (info.samplerate, info.channels, info.frames, info.subtype) == (SR, 1, 62_880, "FLOAT")
+    assert np.median(received_f0[1][:131]) == pytest.approx(130.8, abs=1)  # bass octave
+    assert np.median(received_f0[2][:131]) == pytest.approx(392, abs=3)    # open fifth
+    assert not np.any(received_f0[2][131:])
+    mix = next(artifact.path for artifact in artifacts if artifact.role == "voice_mix")
+    assert phase_correlation(sf.read(mix, dtype="float32")[0]) > .5
+    layout = json.loads(next(artifact.path for artifact in artifacts if artifact.role == "voice_layout").read_text())
+    assert layout["layers"][1]["name"] == "bass_drone"
+    progress = [event["progress"] for event in events if event["event"] == "progress"]
+    assert progress and progress == sorted(progress) and progress[-1] < 1
+
+
+def test_commercial_filter_rejects_nested_voice_before_any_stage(tmp_path):
+    from studio_worker.voice_lab import VoiceLabError, run
+
+    request, context, _ = job_paths(tmp_path)
+    request.options["voices"] = [{"model_id": "yingmusic-svc", "reference": request.options["reference"]}]
+    context.run_stage = lambda *_: pytest.fail("A blocked voice reached the model gate.")
+    with pytest.raises(VoiceLabError, match="commercial mode") as error:
+        run(request, context)
+    assert error.value.code == "license_tier_blocked"
+    assert list(context.work_dir.iterdir()) == []
+
+
+def test_budget_rejects_profile_above_five_decimal_gb_and_unlimited_mps(monkeypatch):
+    from studio_worker.voice_lab.models import VoiceLabError
+    from studio_worker.voice_lab.stages import _budget, check_positive_mps_limit
+
+    assert _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0}) == (4_500_000_000, 0)
+    with pytest.raises(VoiceLabError) as error:
+        _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0, "memory_budget_bytes": 5_000_000_001})
+    assert error.value.code == "memory_budget_exceeded"
+    monkeypatch.setenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
+    with pytest.raises(VoiceLabError, match="positive"):
+        check_positive_mps_limit()
+
+
+def test_seed_training_limits_validate_duration_and_step_count():
+    from studio_worker.voice_lab.models import Registry, VoiceLabError
+
+    registry = Registry()
+    assert registry.few_shot_steps(None, 60) == 200
+    assert registry.few_shot_steps(300, 300) == 300
+    for steps, seconds in ((99, 60), (301, 60), (200, 59.99), (200, 300.01)):
+        with pytest.raises(VoiceLabError):
+            registry.few_shot_steps(steps, seconds)
+
+
+def test_rvc_inspects_actual_checkpoint_rate_without_loading_weights(tmp_path):
+    torch = pytest.importorskip("torch")
+    from studio_worker.voice_lab.models import VoiceLabError
+    from studio_worker.voice_lab.rvc import check_checkpoint
+
+    checkpoint = tmp_path / "voice.pth"
+    config = [0] * 17 + [40000]
+    torch.save({"sr": "48k", "config": config, "weight": {"test": torch.zeros(1)}}, checkpoint)
+    with pytest.raises(VoiceLabError, match="48 kHz"):
+        check_checkpoint(checkpoint)
+    config[-1] = 48000
+    torch.save({"sr": "48k", "config": config, "weight": {"test": torch.zeros(1)}}, checkpoint)
+    assert check_checkpoint(checkpoint)[-1] == 48000
+
+
+def test_stage_subprocess_inherits_legacy_lock_and_releases_it(tmp_path, monkeypatch):
+    from studio_worker.voice_lab import stages
+
+    request, context, _ = job_paths(tmp_path)
+    monkeypatch.setattr(stages, "check_pressure", lambda: None)
+    runtime = stages.Runtime(context, request.commercial_safe_only)
+    lock_path = context.ssd_root / ".studiohub-inference.lock"
+    probe = """
+import fcntl, os, sys
+assert os.fstat(int(sys.argv[1])).st_ino == os.stat(sys.argv[3]).st_ino
+for path in sys.argv[2:]:
+    with open(path, 'ab') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            continue
+        sys.exit(1)
+"""
+    v3_lock = context.ssd_root / "tmp" / "studiohub-model.lock"
+    with v3_lock.open("ab") as slot:
+        fcntl.flock(slot, fcntl.LOCK_EX)
+        context.stage_lock_fd = slot.fileno()
+        assert runtime.command([sys.executable, "-c", probe, str(slot.fileno()), lock_path, v3_lock], context.work_dir,
+                               budget=100_000_000, model_stage=True) == 0
+    with lock_path.open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_stage_terminates_process_over_budget(tmp_path, monkeypatch):
+    from studio_worker.voice_lab import stages, VoiceLabError
+
+    request, context, _ = job_paths(tmp_path)
+    monkeypatch.setattr(stages, "check_pressure", lambda: None)
+    runtime = stages.Runtime(context, request.commercial_safe_only)
+    with pytest.raises(VoiceLabError) as error:
+        runtime.command([sys.executable, "-c", "import time; time.sleep(0.35)"], context.work_dir, budget=1)
+    assert error.value.code == "memory_budget_exceeded"
+
+
+def test_refinegan_mlx_vocoder_keeps_pitch_guided_grid():
+    mx = pytest.importorskip("mlx.core")
+    torch = pytest.importorskip("torch")
+    from studio_worker.voice_lab.refinegan import RefineGAN
+
+    weights = {"m_source.merge.0.weight": torch.ones(1, 1)}
+
+    def add_conv(name, output, input_, size):
+        weights[f"{name}.weight"] = torch.full((output, input_, size), .015)
+
+    add_conv("pre_conv", 2, 1, 3)
+    add_conv("downsample_blocks.0", 4, 2, 3)
+    add_conv("downsample_blocks.1", 8, 4, 3)
+    add_conv("mel_conv", 8, 2, 3)
+    add_conv("cond", 8, 2, 1)
+    for level, channels, inputs in ((0, 8, 20), (1, 4, 10)):
+        prefix = f"upsample_conv_blocks.{level}"
+        add_conv(f"{prefix}.input_conv", channels, inputs, 3)
+        for block in range(3):
+            base = f"{prefix}.blocks.{block}"
+            weights[f"{base}.0.weight"] = torch.zeros(channels)
+            weights[f"{base}.2.weight"] = torch.zeros(channels)
+            for j in range(3):
+                add_conv(f"{base}.1.convs1.{j}", channels, channels, 3)
+                add_conv(f"{base}.1.convs2.{j}", channels, channels, 3)
+    add_conv("conv_post", 1, 4, 3)
+    generator = RefineGAN(weights, (3, 2), 48_000)
+    condition = mx.ones((1, 2, 5), dtype=mx.float32)
+    style = mx.ones((1, 1, 2), dtype=mx.float32)
+    mx.random.seed(7)
+    low = np.asarray(generator(condition, mx.full((1, 5), 120.0), style))
+    mx.random.seed(7)
+    high = np.asarray(generator(condition, mx.full((1, 5), 240.0), style))
+    assert low.shape == high.shape == (1, 30, 1)
+    assert low.dtype == high.dtype == np.float32
+    assert np.isfinite(low).all() and np.isfinite(high).all()
+    assert not np.array_equal(low, high)
+
+
+def test_ying_seed_cfg_runs_one_example_per_forward():
+    torch = pytest.importorskip("torch")
+    from studio_worker.voice_lab.seed import serial_cfg
+
+    class Estimator(torch.nn.Module):
+        def forward(self, x, scale, *, offset):
+            assert x.shape == (1, 3)
+            return x * scale + offset
+
+    estimator = Estimator()
+    serial_cfg(torch, estimator)
+    features = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+    result = estimator(features, torch.tensor([2.0]), offset=torch.tensor([[2.0], [-5.0]]))
+    assert torch.equal(result, torch.tensor([[2.0, 4.0, 6.0], [1.0, 3.0, 5.0]]))
+
+
+def test_missing_profile_returns_unsupported_without_artifacts(tmp_path, monkeypatch):
+    from studio_worker.voice_lab import VoiceLabError, run, stages
+
+    request, context, _ = job_paths(tmp_path)
+    monkeypatch.setattr(stages, "check_pressure", lambda: None)
+    with pytest.raises(VoiceLabError, match="No admitted Voice Lab profile") as error:
+        run(request, context)
+    assert error.value.code == "unsupported_backend"
+    assert list(context.work_dir.iterdir()) == []
+
+
+def test_rvc_stage_requires_profile_for_exact_voice_and_index(tmp_path, monkeypatch):
+    from studio_worker.voice_lab import VoiceLabError, stages
+
+    _, context, _ = job_paths(tmp_path)
+    context.run_stage = lambda *_: pytest.fail("Unprofiled RVC index reached the model gate.")
+    runtime = stages.Runtime(context, False)
+    voice = tmp_path / "voice.pth"
+    measured = SimpleNamespace(files={"voice": voice, "index": tmp_path / "measured.index"})
+    monkeypatch.setattr(runtime, "profiles", lambda *_args, **_kwargs: iter([measured]))
+    with pytest.raises(VoiceLabError, match="pin this voice and enabled index") as error:
+        runtime.run("rvc-mlx-48k", "acoustic", [], {"weights": voice, "index_rate": .4, "index": tmp_path / "other.index"},
+                    context.work_dir, seconds=10, sample_rate=SR)
+    assert error.value.code == "unsupported_backend"
