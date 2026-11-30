@@ -1,0 +1,264 @@
+"""SSD WAV entry point and adapter for the Release 3 Worker context."""
+
+from contextlib import nullcontext
+from dataclasses import dataclass
+import fcntl
+import gc
+from importlib.util import find_spec
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from time import sleep
+from uuid import uuid4
+
+import numpy as np
+import soundfile as sf
+
+from ..storage import SSD
+from .budget import MatcherError, check_budget, check_pressure, check_watermark
+from .dsp import integrated_lufs, render_preset, true_peak_dbtp
+from .features import subbass_db
+from .matcher import FitResult, fit_mastering, fit_vocal
+from .schema import SAMPLE_RATE, dumps_preset
+from .segments import read_excerpt
+
+
+@dataclass(frozen=True)
+class FileMatch:
+    """Optimizer output and the final preset and measurements after renderer calibration."""
+
+    fit: FitResult
+    preset: dict
+    preset_path: Path
+    preview_path: Path | None
+    source_start_seconds: float
+    reference_start_seconds: float
+    reference_verified: bool
+    rendered_lufs: float
+    rendered_true_peak: float
+    rendered_subbass_db: float | None
+
+
+@dataclass(frozen=True)
+class _Artifact:
+    role: str
+    path: Path
+    media_type: str
+
+
+def _artifact(role, path, media_type):
+    try:
+        from ..release3.contracts import V3Artifact
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("studio_worker.release3", "studio_worker.release3.contracts"):
+            raise
+        V3Artifact = _Artifact
+    return V3Artifact(role=role, path=path, media_type=media_type)
+
+
+def _vocal_or_mix(scope, source, reference, ssd, checkpoint, device, stage_runner, **fit_options):
+    if scope == "vocal":
+        return fit_vocal(source, reference, **fit_options)
+
+    for module, requirement in (("torch", "PyTorch 2.15"), ("dasp_pytorch", "dasp-pytorch==0.0.1")):
+        if find_spec(module) is None:
+            raise MatcherError("unsupported_backend", f"Install {requirement} in the SSD environment")
+
+    from .afx import MODEL_ID, MODEL_PATH
+
+    model_path = ssd.path(MODEL_PATH if checkpoint is None else checkpoint)
+
+    def fit():
+        from .afx import AfxRep, dasp_eq_sos
+
+        afx = AfxRep(model_path, device=device, check_cancelled=fit_options["check_cancelled"])
+        try:
+            return fit_mastering(source, reference, afx=afx, eq_builder=dasp_eq_sos, **fit_options)
+        finally:
+            afx.close()
+            gc.collect()
+
+    if stage_runner is not None:
+        return stage_runner("mix_matcher.fit", MODEL_ID, f"mix-matcher-afx-rep-{device}-fp32-v1", fit)
+
+    # Coordinate with both the existing Worker and future V3 model-owning processes.
+    lock = ssd.path("tmp/studiohub-model.lock")
+    lock.parent.mkdir(exist_ok=True)
+    with lock.open("ab") as stream:
+        while True:
+            fit_options["check_cancelled"]()
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                sleep(0.1)
+        with ssd.inference_lock():
+            return fit()
+
+
+def _native_render(cli, source_path, preset_path, rendered_path, check_cancelled):
+    command = [cli, "--input", source_path, "--preset", preset_path, "--output", rendered_path]
+    with TemporaryDirectory(prefix="renderer-", dir=preset_path.parent) as directory:
+        with (Path(directory) / "stderr.log").open("w+b") as log:
+            with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log) as process:
+                try:
+                    while True:
+                        check_cancelled()
+                        try:
+                            code = process.wait(timeout=0.2)
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+                except BaseException:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                    raise
+            if code != 0:
+                log.seek(0)
+                message = log.read(1024).decode("utf-8", errors="replace").strip()
+                raise MatcherError("stage_failed", message or f"studio-preset-render-cli exited with {code}")
+
+
+def _checked_render(source, fit, cli, root, emit, check_cancelled):
+    preset_path = root / f'{fit.preset["id"]}.json'
+    rendered_path = root / f'{fit.preset["id"]}-preview.wav'
+    scope = fit.preset["scope"]
+    ceiling = fit.mastering_controls["limiter.ceiling_dbtp"] if scope == "mix" else np.inf
+    preset = fit.preset
+    if cli is not None:
+        input_path = root.parent / "excerpt.wav"
+        sf.write(input_path, source, SAMPLE_RATE, subtype="FLOAT")
+    else:
+        emit({"event": "warning", "code": "reference_renderer_unavailable",
+              "message": "Python DSP preview used. Install studio-preset-render-cli for AU verification."})
+
+    def render():
+        check_cancelled()
+        preset_path.write_text(dumps_preset(preset, filename=preset_path), encoding="utf-8")
+        if cli is None:
+            return render_preset(source, preset, include_tail=True)
+        rendered_path.unlink(missing_ok=True)
+        _native_render(cli, input_path, preset_path, rendered_path, check_cancelled)
+        with sf.SoundFile(rendered_path) as output:
+            if (output.format not in ("WAV", "WAVEX", "RF64") or output.subtype != "FLOAT"
+                    or output.samplerate != SAMPLE_RATE or output.channels != source.shape[1]
+                    or not len(source) <= output.frames <= len(source) + 30 * SAMPLE_RATE):
+                raise MatcherError("stage_failed", "Invalid WAV from studio-preset-render-cli")
+            return output.read(dtype="float32", always_2d=True)
+
+    rendered = render()
+    if not np.isfinite(rendered).all():
+        raise MatcherError("stage_failed", "Preset renderer returned nonfinite samples")
+    aligned = rendered[:len(source)]
+    measured = integrated_lufs(aligned)
+    peak = true_peak_dbtp(rendered)
+    if not np.isfinite(measured) or not np.isfinite(peak):
+        raise MatcherError("stage_failed", "Preset render is below the BS.1770 loudness gate")
+    correction = min(preset["target_lufs"] - measured, ceiling - peak)
+    if abs(correction) > 0.01:
+        adjusted_gain = float(np.clip(preset["output_gain_db"] + correction, -24, 24))
+        if adjusted_gain != preset["output_gain_db"]:
+            preset = dict(preset, output_gain_db=adjusted_gain)
+            rendered = render()
+            aligned = rendered[:len(source)]
+            measured, peak = integrated_lufs(aligned), true_peak_dbtp(rendered)
+    if not np.isfinite(rendered).all() or not np.isfinite(measured) or not np.isfinite(peak):
+        raise MatcherError("stage_failed", "Invalid level after preset gain calibration")
+    if peak > ceiling + 0.01:
+        raise MatcherError("stage_failed", "Projected mix exceeds the true-peak ceiling at minimum output gain")
+    if abs(measured - preset["target_lufs"]) > 0.75:
+        emit({"event": "warning", "code": "target_lufs_unreachable",
+              "message": f"Target {preset['target_lufs']:.2f} LUFS, verified {measured:.2f} LUFS at allowed gain"})
+    sub = subbass_db(aligned, SAMPLE_RATE) if scope == "mix" else None
+    return preset, rendered, preset_path, rendered_path, measured, peak, sub
+
+
+def match_wavs(source_path, reference_path, output_dir, *, scope, ssd_root=None, preview=False,
+               target_lufs=None, analysis_seconds=20, source_start_seconds=None, reference_start_seconds=None,
+               steps=None, preset_id="reference-fit", name=None, checkpoint=None, device="mps",
+               require_reference_renderer=False, check_cancelled=lambda: None, emit=lambda event: None,
+               stage_runner=None):
+    """Fit WAV excerpts and stage a v1 preset and optional 48 kHz float preview on SSD."""
+    check_watermark()
+    check_pressure()
+    check_budget()
+    if scope not in ("vocal", "mix") or type(preview) is not bool:
+        raise MatcherError("invalid_request", "Expected vocal or mix scope and a boolean preview flag")
+    if type(analysis_seconds) not in (int, float) or not 15 <= analysis_seconds <= 30:
+        raise MatcherError("invalid_request", "Analysis window must be 15–30 seconds")
+    ssd_root = ssd_root if ssd_root is not None else os.environ.get("STUDIOHUB_SSD_ROOT")
+    if not ssd_root:
+        raise MatcherError("ssd_unavailable", "STUDIOHUB_SSD_ROOT must point to the external SSD")
+    try:
+        ssd = SSD(ssd_root)
+        output_dir = ssd.path(output_dir)
+        cli = ssd.path("bin/studio-preset-render-cli")
+    except (OSError, ValueError) as exc:
+        raise MatcherError("ssd_unavailable", str(exc)) from exc
+    if not cli.is_file() or not os.access(cli, os.X_OK):
+        if require_reference_renderer:
+            raise MatcherError("unsupported_backend", "Install studio-preset-render-cli for Release 3 preset verification")
+        cli = None
+    if output_dir.exists() or not output_dir.parent.is_dir():
+        raise MatcherError("invalid_request", "Provide a new output directory under an existing SSD folder")
+
+    emit({"event": "progress", "stage": "mix_matcher.excerpt", "progress": 0.0})
+    source, source_start = read_excerpt(source_path, analysis_seconds, source_start_seconds, check_cancelled)
+    reference, reference_start = read_excerpt(reference_path, analysis_seconds, reference_start_seconds, check_cancelled)
+
+    def progress(fraction, completed, total):
+        emit({"event": "progress", "stage": "mix_matcher.fit", "progress": 0.05 + 0.88 * fraction,
+              "completed_chunks": completed, "total_chunks": total})
+
+    try:
+        fit = _vocal_or_mix(scope, source, reference, ssd, checkpoint, device, stage_runner,
+                            steps=(160 if scope == "vocal" else 120) if steps is None else steps,
+                            analysis_seconds=analysis_seconds, target_lufs=target_lufs, preset_id=preset_id,
+                            name=f"{scope.capitalize()} Reference Fit" if name is None else name,
+                            check_cancelled=check_cancelled, progress=progress)
+    except MemoryError as exc:
+        raise MatcherError("memory_budget_exceeded", "Matcher exhausted its memory budget") from exc
+    except RuntimeError as exc:
+        if "out of memory" in str(exc).lower():
+            raise MatcherError("memory_budget_exceeded", "Matcher exhausted its memory budget") from exc
+        raise
+
+    emit({"event": "progress", "stage": "mix_matcher.verify", "progress": 0.95})
+    with TemporaryDirectory(prefix=".mix-matcher-", dir=output_dir.parent) as staging:
+        artifacts = Path(staging) / "verified"
+        artifacts.mkdir()
+        preset, rendered, preset_path, rendered_path, lufs, peak, sub = _checked_render(
+            source, fit, cli, artifacts, emit, check_cancelled,
+        )
+        if preview and cli is None:
+            sf.write(rendered_path, rendered, SAMPLE_RATE, subtype="FLOAT")
+        if not preview:
+            rendered_path.unlink(missing_ok=True)
+        check_cancelled()
+        check_budget()
+        if output_dir.exists():
+            raise MatcherError("invalid_request", "Matcher output directory already exists")
+        artifacts.rename(ssd.path(output_dir))
+    return FileMatch(fit, preset, output_dir / preset_path.name, output_dir / rendered_path.name if preview else None,
+                     source_start, reference_start, cli is not None, lufs, peak, sub)
+
+
+def run(request, ctx):
+    """Release 3 adapter. The Worker owns final publication and terminal events."""
+    options = request.options
+    reference = options.get("reference")
+    if type(reference) is not str or not Path(reference).is_absolute() or not Path(request.input).is_absolute():
+        raise MatcherError("invalid_request", "mix_matcher requires absolute input and reference WAV paths")
+    result = match_wavs(request.input, reference, Path(ctx.work_dir) / "mix_matcher", scope=options.get("scope"),
+                        ssd_root=ctx.ssd_root, target_lufs=options.get("target_lufs"), preview=options.get("preview", False),
+                        preset_id=f"reference-fit-{uuid4().hex}",
+                        require_reference_renderer=True, check_cancelled=ctx.check_cancelled,
+                        emit=ctx.emit, stage_runner=ctx.run_stage)
+    artifacts = [_artifact("preset", result.preset_path, "application/json")]
+    if result.preview_path is not None:
+        artifacts.append(_artifact("mix_preview", result.preview_path, "audio/wav"))
+    return artifacts
