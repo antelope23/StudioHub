@@ -13,7 +13,7 @@ from uuid import uuid4
 from .audio import combine, prepare_audio
 from .inference import Quality
 from .models import ModelCatalog
-from .presets import PRESETS, average, publish_drum_kit, render_preset
+from .presets import PHASE_FIX_PRESETS, PRESETS, average, publish_drum_kit, render_preset
 from .restoration import probe_source
 from .storage import SSD
 
@@ -123,6 +123,16 @@ class Render:
                                   on_download=download, on_chunk=chunk))
         return runs
 
+    def phase_fix(self, stage, span, source, models, destination):
+        from .phase_swapper import swap_phase
+
+        start, end = span
+        synthesis_start = start + 0.95 * (end - start)
+        fullness, reference = self.predict(stage, (start, synthesis_start), source, models)
+        (fullness_stem,), (reference_stem,) = (stems for _, stems in models)
+        self.emit({"event": "progress", "stage": stage, "effect": "phase_fix", "progress": synthesis_start})
+        return swap_phase(fullness[fullness_stem], reference[reference_stem], destination)
+
 
 def _restore(render, mix, destination, delimit, invert_clean):
     def predict(model, source, stem, span):
@@ -199,6 +209,9 @@ def run_job(request, ssd, emit):
     legacy = preset is None
     midi_only = preset == "drum-to-midi-only"
     pro = preset == "pro-beat-drum-kit-10-stem"
+    phase_fix = _boolean(request, "phase_fix")
+    if phase_fix and preset not in PHASE_FIX_PRESETS:
+        raise ValueError(f"phase_fix is unavailable for {preset or 'the legacy pipeline'}.")
     keep = _boolean(request, "keep_intermediate_stems")
     include_instrumental = _boolean(request, "include_instrumental")
     source_is_drums = _boolean(request, "source_is_drums")
@@ -253,7 +266,8 @@ def run_job(request, ssd, emit):
                 stems, drums = _legacy_stems(request, render, mix, output, sw, keep)
             else:
                 stems, drums = render_preset(preset, render, mix, output, sw, keep=keep,
-                                             include_instrumental=include_instrumental, source_is_drums=source_is_drums)
+                                             include_instrumental=include_instrumental, source_is_drums=source_is_drums,
+                                             phase_fix=phase_fix)
             if drumsep:
                 start = (0.15 if source_is_drums else 0.56) if midi_only else 0.82
                 drum_tracks, = render.predict("drumsep", (start, 0.92 if drum_to_midi else 0.99), drums,

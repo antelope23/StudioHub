@@ -14,6 +14,9 @@ PRESETS = {
 }
 SIX_STEMS = ("bass", "drums", "guitar", "piano", "vocals", "other")
 VOCAL_MODELS = (("hyperace-v2-voc", ("vocals",)), ("viperx-1297", ("vocals",)))
+INSTRUMENTAL_MODELS = (("hyperace-v2-inst", ("instrument",)), ("becruily-deux", ("instrumental",)))
+INSTRUMENTAL_PRESETS = {"clean-instrumental", "studio-instrumental"}
+PHASE_FIX_PRESETS = INSTRUMENTAL_PRESETS | {"clean-acapella", "pro-beat-drum-kit-10-stem"}
 
 
 def average(paths, destination):
@@ -22,11 +25,16 @@ def average(paths, destination):
     return combine([(path, 1 / len(paths)) for path in paths], destination)
 
 
-def render_preset(preset, render, mix, output, sw, *, keep, include_instrumental, source_is_drums):
+def render_preset(preset, render, mix, output, sw, *, keep, include_instrumental, source_is_drums, phase_fix):
     """Return the published stems and the drum track for any downstream work."""
     if preset in ("fast-preview", "full-beat-6-stem"):
         tracks, = render.predict("full_mix", (0.15, 0.99), mix, ((sw, SIX_STEMS),))
         return {stem: track.rename(output / track.name) for stem, track in tracks.items()}, None
+
+    if phase_fix and preset in INSTRUMENTAL_PRESETS:
+        fixed = render.phase_fix("instrumental", (0.15, 0.96), mix, INSTRUMENTAL_MODELS,
+                                 output / "instrumental.wav")
+        return {"instrumental": fixed}, None
 
     if preset == "clean-instrumental":
         tracks, = render.predict("vocals", (0.15, 0.96), mix, (("becruily-deux", ("vocals",)),))
@@ -35,8 +43,7 @@ def render_preset(preset, render, mix, output, sw, *, keep, include_instrumental
 
     if preset == "studio-instrumental":
         hyperace, becruily, scnet = render.predict("instrumental", (0.15, 0.96), mix, (
-            ("hyperace-v2-inst", ("instrument",)), ("becruily-deux", ("instrumental",)),
-            ("scnet-xl-ihf", ("vocals",)),
+            *INSTRUMENTAL_MODELS, ("scnet-xl-ihf", ("vocals",)),
         ))
         # The four-stem SCNet has no instrumental head. Fold its estimate into
         # the average as (mix - vocals) on the same sample grid.
@@ -53,10 +60,12 @@ def render_preset(preset, render, mix, output, sw, *, keep, include_instrumental
         return {}, tracks["drums"]
 
     acapella = preset == "clean-acapella"
-    vocals = average(
-        [run["vocals"] for run in render.predict("vocals", (0.15, 0.96 if acapella else 0.40), mix, VOCAL_MODELS)],
-        output / "vocals.wav",
-    )
+    vocal_span = (0.15, 0.96 if acapella else 0.40)
+    if phase_fix:
+        vocals = render.phase_fix("vocals", vocal_span, mix, VOCAL_MODELS, output / "vocals.wav")
+    else:
+        tracks = render.predict("vocals", vocal_span, mix, VOCAL_MODELS)
+        vocals = average([run["vocals"] for run in tracks], output / "vocals.wav")
     stems = {"vocals": vocals}
     if acapella:
         if include_instrumental:

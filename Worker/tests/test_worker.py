@@ -154,3 +154,51 @@ def test_ssd_lock_prevents_overlapping_model_jobs(separation):
     with ssd.inference_lock(), pytest.raises(RuntimeError, match="already running"):
         worker.run_job({"input": str(source)}, ssd, lambda event: None)
     assert not runs
+
+
+@pytest.mark.parametrize(("preset", "models", "stem", "scale"), [
+    ("clean-instrumental", ["hyperace-v2-inst", "becruily-deux"], "instrumental", 0.25),
+    ("studio-instrumental", ["hyperace-v2-inst", "becruily-deux"], "instrumental", 0.25),
+    ("clean-acapella", ["hyperace-v2-voc", "viperx-1297"], "vocals", 0.5),
+    ("pro-beat-drum-kit-10-stem", ["hyperace-v2-voc", "viperx-1297", "bs-roformer-sw-fp16",
+                                  "scnet-xl-ihf", "drumsep"], "vocals", 0.5),
+])
+def test_phase_fix_uses_the_matching_model_pair_and_publishes_the_resynthesis(
+    separation, monkeypatch, preset, models, stem, scale,
+):
+    worker, ssd, source, mix, runs = separation
+    events = []
+    predict = worker.run_model
+
+    def invert_reference(catalog, model, *args, **kwargs):
+        tracks = predict(catalog, model, *args, **kwargs)
+        if model in {"becruily-deux", "viperx-1297"}:
+            for track in tracks.values():
+                samples, rate = sf.read(track, dtype="float32")
+                sf.write(track, -samples, rate, subtype="FLOAT")
+        return tracks
+
+    monkeypatch.setattr(worker, "run_model", invert_reference)
+
+    result = worker.run_job({"input": str(source), "preset": preset, "phase_fix": True}, ssd, events.append)
+
+    assert [run[0] for run in runs] == models
+    # Bins below the reference floor retain the original phase.
+    np.testing.assert_allclose(sf.read(result["stems"][stem])[0], -mix * scale, atol=2e-5)
+    progress = [event for event in events if event["event"] == "progress"]
+    effects = [event for event in progress if event.get("effect") == "phase_fix"]
+    assert len(effects) == 1
+    assert effects[0]["stage"] == stem
+    assert [event["progress"] for event in progress] == sorted(event["progress"] for event in progress)
+
+
+@pytest.mark.parametrize(("preset", "flag", "message"), [
+    ("fast-preview", True, "phase_fix is unavailable"),
+    ("drum-to-midi-only", True, "phase_fix is unavailable"),
+    ("studio-instrumental", "true", "phase_fix must be a boolean"),
+])
+def test_invalid_phase_fix_requests_fail_before_running_a_model(separation, preset, flag, message):
+    worker, ssd, source, _, runs = separation
+    with pytest.raises(ValueError, match=message):
+        worker.run_job({"input": str(source), "preset": preset, "phase_fix": flag}, ssd, lambda event: None)
+    assert not runs

@@ -19,8 +19,13 @@ public enum WorkerStage: String, Decodable, Sendable {
     case drumToMIDI = "drum_to_midi"
 }
 
+public enum WorkerEffect: String, Decodable, Sendable {
+    case phaseFix = "phase_fix"
+}
+
 public struct WorkerProgress: Decodable, Equatable, Sendable {
     public let stage: WorkerStage
+    public let effect: WorkerEffect?
     public let model: String?
     public let modelName: String?
     public let completedModels: Int?
@@ -31,7 +36,7 @@ public struct WorkerProgress: Decodable, Equatable, Sendable {
     public let fraction: Double
 
     private enum CodingKeys: String, CodingKey {
-        case stage, model
+        case stage, effect, model
         case modelName = "model_name"
         case completedModels = "completed_models"
         case totalModels = "total_models"

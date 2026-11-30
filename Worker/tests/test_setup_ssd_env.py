@@ -129,3 +129,19 @@ def test_rejects_cache_directory_redirected_off_ssd(provisioning, tmp_path):
     assert "symlink" in result.stderr.lower()
     assert not list(escaped.iterdir())
     assert not log.exists()
+
+
+def test_worker_routes_mlx_spectro_autotune_cache_to_external_ssd(provisioning):
+    root, env, _, _ = provisioning
+    result = subprocess.run([sys.executable, "-B", "-c", """
+import os
+from studio_worker.storage import SSD
+
+SSD.configure()
+print(os.environ['SPEC_MLX_AUTOTUNE_CACHE_PATH'])
+"""], capture_output=True, text=True, env={
+        **env, "PYTHONPATH": str(SETUP.parents[1] / "Worker"),
+        "SPEC_MLX_AUTOTUNE_CACHE_PATH": str(root.parent / "outside-autotune.json"),
+    })
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()) == root / ".cache/mlx-spectro/spec_mlx_autotune.json"

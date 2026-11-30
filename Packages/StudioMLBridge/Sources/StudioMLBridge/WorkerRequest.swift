@@ -22,6 +22,13 @@ public enum StemStudioPreset: String, CaseIterable, Codable, Sendable {
     }
 
     public var supportsRestoration: Bool { self != .fastPreview && self != .drumToMIDIOnly }
+
+    public var supportsPhaseFix: Bool {
+        switch self {
+        case .cleanInstrumental, .studioInstrumental, .cleanAcapella, .proBeat: true
+        case .fastPreview, .fullBeat, .drumToMIDIOnly: false
+        }
+    }
 }
 
 public enum StemQuality: Equatable, Sendable {
@@ -79,6 +86,7 @@ public struct StemStudioOptions: Equatable, Sendable {
     public var includeInstrumental: Bool
     public var sourceIsDrums: Bool
     public var keepIntermediateStems: Bool
+    public var phaseFix: Bool
 
     public init(
         preset: StemStudioPreset = .fastPreview,
@@ -87,7 +95,8 @@ public struct StemStudioOptions: Equatable, Sendable {
         drumOutput: DrumOutput = .none,
         includeInstrumental: Bool = false,
         sourceIsDrums: Bool = false,
-        keepIntermediateStems: Bool = false
+        keepIntermediateStems: Bool = false,
+        phaseFix: Bool = false
     ) {
         self.preset = preset
         self.quality = quality
@@ -96,6 +105,7 @@ public struct StemStudioOptions: Equatable, Sendable {
         self.includeInstrumental = includeInstrumental
         self.sourceIsDrums = sourceIsDrums
         self.keepIntermediateStems = keepIntermediateStems
+        self.phaseFix = phaseFix
     }
 }
 
@@ -130,6 +140,7 @@ public struct WorkerRequest: Encodable, Sendable {
         case includeInstrumental = "include_instrumental"
         case sourceIsDrums = "source_is_drums"
         case keepIntermediateStems = "keep_intermediate_stems"
+        case phaseFix = "phase_fix"
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -155,6 +166,7 @@ public struct WorkerRequest: Encodable, Sendable {
         try body.encode(preset == .cleanAcapella && options.includeInstrumental, forKey: .includeInstrumental)
         try body.encode(preset == .drumToMIDIOnly && options.sourceIsDrums, forKey: .sourceIsDrums)
         try body.encode(options.keepIntermediateStems, forKey: .keepIntermediateStems)
+        try body.encode(options.phaseFix, forKey: .phaseFix)
         let canWriteMIDI = preset == .proBeat || preset == .drumToMIDIOnly
         if canWriteMIDI, case .midi(let tempo) = options.drumOutput {
             try body.encode(true, forKey: .drumToMIDI)
