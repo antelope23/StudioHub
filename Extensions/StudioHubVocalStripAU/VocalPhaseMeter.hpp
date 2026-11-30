@@ -9,14 +9,14 @@ public:
     VocalPhaseMeter();
     ~VocalPhaseMeter();
 
-    void start();
-    void stop() noexcept;
-
-    // These run in the host's render context. The workgroup pointer is borrowed.
-    void observe(void *workgroup) noexcept;
-    void submit(const float *left, const float *right, uint32_t frames) noexcept;
-
+    // Single audio producer. Publish the latest input/output peak and stereo phase.
+    void submit(float inputPeak, const float *left, const float *right, uint32_t frames) noexcept;
+    static float peak(const float *left, const float *right, uint32_t frames) noexcept;
     float correlation() const noexcept;
+
+    // Control queue only. Call stop with rendering suspended.
+    void pollIPC(const char *socketPath) noexcept;
+    void stop() noexcept;
 
 private:
     struct State;

@@ -60,9 +60,11 @@
       "source": "https://github.com/lars76/swift-f0"
     },
     "rmvpe": {
-      "license": "Apache-2.0",
-      "license_tier": "commercial_safe",
-      "source": "https://github.com/Dream-High/RMVPE"
+      "license": "MIT AND LicenseRef-Unpublished",
+      "license_tier": "personal_research_only",
+      "source": "https://github.com/openmirlab/rmvpe-infer/tree/014572b7d4fdafb570396da4fb350eb627e6e279",
+      "license_source": "https://github.com/openmirlab/rmvpe-infer/blob/014572b7d4fdafb570396da4fb350eb627e6e279/README.md#license",
+      "weights_source": "https://github.com/yxlllc/RMVPE/releases/tag/230917"
     },
     "universr": {
       "license": "MIT AND CC-BY-4.0",

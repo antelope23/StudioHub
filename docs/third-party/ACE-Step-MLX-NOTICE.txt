@@ -1,0 +1,3 @@
+ACE-Step 1.5 by ACE-Step contributors, MIT License.
+Qwen3 components by Alibaba Cloud, Apache License 2.0; see QWEN-LICENSE.
+MLX conversion by AI2Apps; layout/key changes described in README.md.

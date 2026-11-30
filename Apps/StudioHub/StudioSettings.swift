@@ -65,6 +65,7 @@ struct StudioPreferences: Codable {
     var campChatID = ""
     var beatAnalysisMode: BeatAnalysisMode?
     var keepIntermediateStems: Bool?
+    var commercialSafeOnly: Bool?
 
     static func load() -> Self {
         if let data = UserDefaults.standard.data(forKey: storageKey),
@@ -104,7 +105,7 @@ struct StudioSettingsView: View {
             Section("Storage") {
                 folder("External SSD root", url: model.ssdRoot ?? model.preferences.ssd?.originalURL,
                        action: model.chooseSSD)
-                    .disabled(model.stem.isBusy)
+                    .disabled(model.stem.isBusy || model.vocalMixLab.isBusy)
                 Label(model.ssdTitle, systemImage: model.ssdRoot == nil ? "externaldrive.badge.xmark" : "externaldrive")
                     .foregroundStyle(model.ssdRoot == nil ? Color.secondary : Color.green)
                 folder("Beats", url: model.beatsFolder ?? model.preferences.ssd?.originalURL
@@ -130,6 +131,17 @@ struct StudioSettingsView: View {
                 ))
                 .disabled(model.stem.isBusy)
             }
+
+            Section("AI Models") {
+                Picker("License Mode", selection: Binding(
+                    get: { model.commercialSafeOnly }, set: model.setCommercialSafeOnly
+                )) {
+                    Text("Personal / Camp (Max Quality)").tag(false)
+                    Text("Commercial Safe Only").tag(true)
+                }
+            }
+
+            VocalStripSettingsSection(model: model)
 
             AUv3SettingsSection(plugin: model.auv3)
 

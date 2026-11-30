@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..models import Artifact, ModelCatalog, fetch
+from ..models import Artifact, ModelCatalog, digest, fetch
+from ..release3.contracts import V3Error
 
 
 CATALOG_PATH = Path(__file__).resolve().parents[2] / "presets/models_suno_rescue.json"
@@ -24,9 +25,10 @@ class Catalog:
         self.models[VOCAL_REFERENCE] = {
             "name": "Viperx 1297", "backend": "mlx-roformer", "architecture": "bs_roformer",
             "native_stem": "vocals", "sample_rate": 44_100,
+            "license": "LicenseRef-Unpublished", "license_tier": "personal_research_only",
         }
 
-    def materialize(self, model_id, emit):
+    def materialize(self, model_id, emit, *, local_only=False):
         entry = self.models[model_id]
 
         def download(completed, total, speed, eta):
@@ -37,7 +39,11 @@ class Catalog:
 
         if model_id == VOCAL_REFERENCE:
             shared = ModelCatalog(self.ssd)
-            local = shared.materialize(shared.resolve(model_id), download)
+            model = shared.resolve(model_id)
+            if local_only:
+                directory = self.ssd.path(Path("models/studiohub") / model.id)
+                return tuple(self._authorized_local(artifact, directory) for artifact in (model.weights, model.config))
+            local = shared.materialize(model, download)
             return local.weights, local.config
 
         directory = self.ssd.path(Path("models/suno-rescue") / model_id)
@@ -45,7 +51,16 @@ class Catalog:
         files = []
         for name in ("weights", "config"):
             artifact = Artifact(**entry[name])
-            path = self.ssd.path(directory / Path(urlsplit(artifact.url).path).name)
-            fetch(artifact, path, download if name == "weights" else None)
+            if local_only:
+                path = self._authorized_local(artifact, directory)
+            else:
+                path = self.ssd.path(directory / Path(urlsplit(artifact.url).path).name)
+                fetch(artifact, path, download if name == "weights" else None)
             files.append(path)
         return tuple(files)
+
+    def _authorized_local(self, artifact, directory):
+        path = self.ssd.path(directory / Path(urlsplit(artifact.url).path).name)
+        if not path.is_file() or digest(path) != artifact.sha256:
+            raise V3Error("unsupported_backend", f"Supply the rights-holder-authorized, pinned file on the SSD: {path}.")
+        return path

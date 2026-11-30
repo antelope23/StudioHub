@@ -18,9 +18,17 @@ the host gets the current selector labels.
   full-size model. NAM metadata sets input and output calibration against a
   +18 dBu reference at digital full scale. A file without level metadata uses
   unity calibration. Use Input Gain to change drive and Output Gain to match level.
-- Put version 1 JSON files in `vocal_presets/`. A preset changes the listed knobs.
-  Values use dB for gain and percentages for the other controls. Names are
-  case-sensitive. Sessions save the knobs and look up both selectors by filename.
+- Put [Release 3 v1 presets](../../SPEC_V3.md#2-studiohubpresetjson) with scope
+  `vocal` in `vocal_presets/<id>.json` and scope `mix` in `presets/<id>.json`.
+  Select the preset by its display name. The AU uses the full v1 signal chain
+  with its own input and output gains. Mixer presets can use all six EQ bands
+  and the multiband compressor, effects and model saturation. Registered
+  [saturation models](../../Packages/StudioVocalDSP/README.md#saturation-model-slots)
+  live in `vocal_models/<id>/`. The Meter AU uses `presets/state.json`.
+- Select **Manual** to use the original continuous controls. Legacy knob presets
+  in `vocal_presets/` apply their listed settings to those controls. Values use
+  dB for gains and percentages for the other controls. Sessions save the knobs
+  and identify preset and capture selectors by their shared paths.
 
 ```json
 {
@@ -39,15 +47,16 @@ the host gets the current selector labels.
 }
 ```
 
-The saved capture is prepared before a render pass begins. Capture changes
-are prepared on the control queue even with the editor closed. The profile
-selector is a non-real-time parameter because it can initiate a file load.
-The audio path fades between the aligned dry and model signals when a profile
-becomes ready. The stereo phase meter reads a bounded mailbox from an auxiliary
-thread that joins the host workgroup provided by the render context observer.
-The observer transfers a Mach send right on context changes, which involves
-the kernel's IPC-space lock. The audio render block uses preallocated buffers
-and atomics. Workgroup join and leave run on the meter thread.
+The AU prepares a saved preset or capture before the first render block. The
+preset and capture selectors load their files on the control queue and publish
+prepared state at block boundaries. When a preset fails validation, playback
+continues with the last valid preset.
+
+The audio render block calculates stereo phase correlation and input and output
+peaks with preallocated buffers and lock-free atomics. The control queue connects
+to the host through the App Group socket. It maps the shared meter segment and
+falls back to the App Group file mapping when the App Sandbox denies POSIX shm
+access. [Release 3 meter IPC](../../SPEC_V3.md#5-auv3-app-sandbox-и-rt-ipc)
 
 ## Validate
 

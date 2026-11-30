@@ -171,12 +171,14 @@ T3.1 владеет C++-обёрткой Signalsmith Stretch и CLI. T3.3, T3.4 
 
 | `module` | `options` |
 | --- | --- |
-| `vocal_rescue` | `mode` — `suno`, `dirty_vocal` или `dry_rap`, по умолчанию `dirty_vocal`. |
-| `voice_lab` | `model_id` — ключ модели. Для RVC-MLX обязателен `voice_id` установленного голоса, для остальных конвертеров обязателен `reference` (WAV). `choir_preset` — ID из §7, отсутствие означает одиночный голос. `f0_backend` — `swiftf0` (по умолчанию) или `rmvpe`. Опциональный `few_shot_inputs` — непустой массив WAV-путей для адаптации Seed-VC. Опциональный `post_preset` — JSON пресета для обработки `voice_mix`. |
-| `auto_aligner` | `reference` — целевой WAV, `input` — выравниваемый дубль. `language` — `ru` или `en`. Если передан непустой `transcript`, CTC использует его как общий текст дублей. |
-| `mix_matcher` | `reference` — WAV, `scope` — `vocal` или `mix`. Опциональный `target_lufs` переопределяет измеренную громкость референса. |
+| `vocal_rescue` | `mode` — `suno`, `dirty_vocal` или `dry_rap`, по умолчанию `dirty_vocal`. `input_sr` задаёт De-Sand 12 кГц (24000) или 8 кГц (16000). Для `dry_rap` укажите `content` со значением `dry_rap` или `speech`. |
+| `voice_lab` | `model_id` — ключ модели. RVC-MLX принимает `voice_id` или путь `checkpoint` из SSD-манифеста. Другие конвертеры принимают `reference` (WAV). `choir_preset` — ID из §7, отсутствие означает одиночный голос. Для хора доступны `voices`, `layer_count`, `key` и `export_individual_dry`. `f0_backend` — `swiftf0` (по умолчанию для Python) или `rmvpe`. Опциональный `few_shot_inputs` — массив WAV-путей для адаптации Seed-VC. Опциональный `post_preset` — JSON для обработки `voice_mix`. |
+| `auto_aligner` | `reference` — лид, `input` — первый дубль, `backings` — остальные WAV в порядке экспорта. `mode` принимает `auto`, `textless`, `singing` или `ctc`. Для `singing` и `ctc` задайте общий `transcript` и язык `language`. Дополнительные настройки включают `tightness` (0–100), `protect_breaths` и `protect_consonants`. |
+| `mix_matcher` | `reference` — WAV, `scope` — `vocal` или `mix`. Опциональный `target_lufs` переопределяет измеренную громкость референса. `preview` запрашивает WAV эталонного рендера. |
 | `creative_ai` | `operation` — `vocal_to_bgm` или `sam_audio`. `prompt` — строка стиля для Vocal-to-BGM или текстовый запрос разделения для SAM-Audio. |
-| `pitch_editor` | `pitch_curve` — путь к JSON траектории из §3. `warp_map` — опциональный путь к WarpMap. |
+| `pitch_editor` | `pitch_curve` — путь к JSON траектории из §3. `modified_f0` — путь к JSON с параллельными массивами `timestamps`, `pitch_hz` и `confidence` из редактора. Для ранних запросов Worker ищет `modified-f0.json` рядом с траекторией. `warp_map` — опциональный путь к WarpMap. |
+
+Worker также принимает имена `suno_rescue` и `vocal_align` для `vocal_rescue` и `auto_aligner` соответственно. В событиях и именах стадий сохраняется имя из запроса.
 
 ```json
 {"id":"v3-42","action":"v3","module":"mix_matcher","input":"/Volumes/Studio/StudioHub/verse.wav","options":{"reference":"/Volumes/Studio/StudioHub/reference.wav","scope":"vocal"},"commercial_safe_only":false}
@@ -226,7 +228,7 @@ def audio_cpp_bridge(
 | T3.2 | `vocal_rescue` | `rescued_vocal` |
 | T3.3 | `voice_lab` | `voice_mix`, `dry_voice` для каждого отдельно экспортируемого голоса |
 | T3.4 | `auto_aligner` | `aligned_vocal`, `warp_map` |
-| T3.5 | `mix_matcher` | `preset`, опционально `mix_preview` |
+| T3.5 | `mix_matcher` | `preset`, `fit_report` с измерениями и 46 контролами для микса, опционально `mix_preview` |
 | T3.6 | `creative_ai` | `background_music` для Vocal-to-BGM или `separated_audio` для SAM-Audio |
 | T3.7 | `pitch_editor` | `pitch_bounce` для HQ Neural Bounce |
 

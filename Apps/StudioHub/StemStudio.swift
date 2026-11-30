@@ -255,6 +255,7 @@ final class StemStudio {
                 }
                 activeWarning = warning.message
             case .result(.separation(let result)): activeOutput = result
+            case .v3Progress, .result(.v3): break
             case .error: break // The bridge throws the terminal worker error.
             }
         }
@@ -555,7 +556,7 @@ struct StemStudioView: View {
                 } else {
                     Button(stem.queue.count > 1 ? "Render Queue" : "Render", systemImage: "play.fill", action: model.renderStems)
                         .buttonStyle(.borderedProminent)
-                        .disabled(model.ssdRoot == nil || !stem.canRender)
+                        .disabled(model.ssdRoot == nil || !stem.canRender || model.vocalMixLab.isBusy)
                 }
             }
             if stem.isBusy {

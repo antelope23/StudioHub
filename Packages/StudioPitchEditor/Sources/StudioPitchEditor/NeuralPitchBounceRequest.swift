@@ -1,7 +1,6 @@
 import Foundation
 
-/// The three input artifacts and the exact V3 worker request for a prepared bounce.
-/// The modified F0 is provided alongside the canonical wire options for local consumers.
+/// The staged input artifacts and the V3 worker request for a prepared bounce.
 public struct NeuralPitchBounceRequest: Encodable, Sendable {
     public let id: String
     public let inputWAV: URL
@@ -18,6 +17,7 @@ public struct NeuralPitchBounceRequest: Encodable, Sendable {
     private struct Options: Encodable {
         let pitch_curve: String
         let warp_map: String
+        let modified_f0: String
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -26,7 +26,8 @@ public struct NeuralPitchBounceRequest: Encodable, Sendable {
         try values.encode("v3", forKey: .action)
         try values.encode("pitch_editor", forKey: .module)
         try values.encode(inputWAV.path, forKey: .input)
-        try values.encode(Options(pitch_curve: pitchCurve.path, warp_map: warpMap.path), forKey: .options)
+        try values.encode(Options(pitch_curve: pitchCurve.path, warp_map: warpMap.path,
+                                  modified_f0: modifiedF0.path), forKey: .options)
         try values.encode(commercialSafeOnly, forKey: .commercialSafeOnly)
     }
 

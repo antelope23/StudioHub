@@ -1,175 +1,138 @@
 import AVFoundation
 import CStudioVocalDSP
-import Darwin
 import Foundation
+import StudioAudioCLI
 
 private let usage = """
 Usage
-  studio-stretch-cli INPUT OUTPUT.wav [options]
+  studio-stretch-cli --input INPUT.wav --output OUTPUT.wav [options]
+  studio-stretch-cli INPUT OUTPUT.wav [legacy options]
 
 Options
-  --time FACTOR           Duration multiplier from 0.25 to 4 (default 1)
-  --semitones SHIFT       Pitch shift from -36 to 36 semitones (default 0)
-  --tonality-hz HZ        Tonality limit in Hz (default 0 for linear transposition)
-  --formant-factor FACTOR Formant multiplier from 0.25 to 4 (default 1)
-  --formant-base-hz HZ    Approximate fundamental in Hz (default 0 for automatic)
-  --compensate-formants   Compensate for pitch changes when adjusting formants
-  -h, --help              Show this help
+  --warp-map FILE.json       Source and destination anchors (default identity)
+  --pitch-semitones SHIFT    Pitch shift in semitones (default 0)
+  --formant-factor FACTOR    Positive, pitch-compensated formant multiplier (default 1)
+  --vocal-mode               Use a 50 ms window and 15 ms hop
+  --tonality-limit HZ        Tonality limit in Hz (default 0)
 
-Reads mono or stereo audio through AVFoundation and writes a 32-bit float WAV
-at the input sample rate. Successful renders are silent on stdout.
+Legacy options
+  --time FACTOR              Duration multiplier from 0.25 to 4 (default 1)
+  --semitones SHIFT          Pitch shift from -36 to 36 semitones (default 0)
+  --tonality-hz HZ           Tonality limit in Hz (default 0)
+  --formant-factor FACTOR    Formant multiplier from 0.25 to 4 (default 1)
+  --formant-base-hz HZ       Approximate fundamental (default 0 for automatic)
+  --compensate-formants      Keep the formant envelope independent of pitch shift
 """
 
-private struct CLIError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
+private struct Command {
+    let legacy: Bool
+    let input: URL
+    let output: URL
+    var map: URL?
+    var durationFactor = 1.0
+    var options = StudioVocalWarpOptions(pitch_semitones: 0, tonality_limit_hz: 0, formant_factor: 1, vocal_mode: false)
+    var legacyOptions = studio_vocal_stretch_default_options()
 
-    init(_ message: String) {
-        self.message = message
+    init(_ arguments: [String]) throws {
+        legacy = arguments.first.map { !$0.hasPrefix("--") } ?? false
+        var inputPath: String?, outputPath: String?
+        var iterator = arguments[...].makeIterator()
+        if legacy {
+            inputPath = iterator.next()
+            outputPath = iterator.next()
+        }
+        var seen = Set<String>()
+        while let flag = iterator.next() {
+            guard legacy || seen.insert(flag).inserted else { throw CLIError("Repeated option \(flag).") }
+            if flag == "--vocal-mode", !legacy {
+                options.vocal_mode = true
+                continue
+            }
+            if flag == "--compensate-formants", legacy {
+                legacyOptions.compensate_formants = true
+                continue
+            }
+            guard let value = iterator.next(), !value.isEmpty, !value.hasPrefix("--") else {
+                throw CLIError("Supply a value after \(flag).")
+            }
+            if !legacy {
+                switch flag {
+                case "--input": inputPath = value
+                case "--output": outputPath = value
+                case "--warp-map": map = URL(fileURLWithPath: value)
+                case "--pitch-semitones": options.pitch_semitones = try finite(value, flag)
+                case "--formant-factor": options.formant_factor = try finite(value, flag)
+                case "--tonality-limit": options.tonality_limit_hz = try finite(value, flag)
+                default: throw CLIError("Unknown option \(flag).")
+                }
+            } else {
+                switch flag {
+                case "--time": durationFactor = try finite(value, flag)
+                case "--semitones": legacyOptions.pitch_semitones = Float(try finite(value, flag))
+                case "--formant-factor": legacyOptions.formant_factor = Float(try finite(value, flag))
+                case "--tonality-hz": legacyOptions.tonality_limit_hz = Float(try finite(value, flag))
+                case "--formant-base-hz": legacyOptions.formant_base_hz = Float(try finite(value, flag))
+                default: throw CLIError("Unknown option \(flag).")
+                }
+            }
+        }
+        guard let inputPath, !inputPath.isEmpty, let outputPath, !outputPath.isEmpty else {
+            throw CLIError("Supply both an input and an output path. Run studio-stretch-cli --help for usage.")
+        }
+        input = URL(fileURLWithPath: inputPath)
+        output = URL(fileURLWithPath: outputPath).standardizedFileURL
+        if legacy {
+            guard output.pathExtension.lowercased() == "wav", (0.25...4).contains(durationFactor),
+                  (-36...36).contains(legacyOptions.pitch_semitones), (0.25...4).contains(legacyOptions.formant_factor) else {
+                throw CLIError("Use a .wav output, duration and formant factors in 0.25–4 and pitch in −36–36 semitones.")
+            }
+        } else if options.formant_factor <= 0 {
+            throw CLIError("Formant factor must be positive.")
+        }
     }
 }
 
-private struct Command {
-    private enum NumericOption: String {
-        case time = "--time"
-        case semitones = "--semitones"
-        case tonality = "--tonality-hz"
-        case formantFactor = "--formant-factor"
-        case formantBase = "--formant-base-hz"
-    }
-
-    let input: URL
-    let output: URL
-    var durationFactor = 1.0
-    var options = studio_vocal_stretch_default_options()
-
-    init(arguments: [String]) throws {
-        guard arguments.count >= 2 else { throw CLIError("Supply an input file and an output WAV path.") }
-        input = URL(fileURLWithPath: arguments[0])
-        output = URL(fileURLWithPath: arguments[1])
-        guard output.pathExtension.lowercased() == "wav" else {
-            throw CLIError("The output path must end in .wav.")
-        }
-
-        var iterator = arguments.dropFirst(2).makeIterator()
-        while let flag = iterator.next() {
-            if flag == "--compensate-formants" {
-                options.compensate_formants = true
-                continue
-            }
-            guard let option = NumericOption(rawValue: flag) else {
-                throw CLIError("Unknown option \(flag).")
-            }
-            guard let text = iterator.next(), let value = Double(text), value.isFinite else {
-                throw CLIError("Supply a finite number after \(flag).")
-            }
-            switch option {
-            case .time: durationFactor = value
-            case .semitones: options.pitch_semitones = Float(value)
-            case .tonality: options.tonality_limit_hz = Float(value)
-            case .formantFactor: options.formant_factor = Float(value)
-            case .formantBase: options.formant_base_hz = Float(value)
-            }
-        }
-        guard studio_vocal_stretch_offline_frame_count(1, durationFactor) > 0 else {
-            throw CLIError("Duration multiplier must be between 0.25 and 4.")
-        }
-        guard (-36...36).contains(options.pitch_semitones), (0.25...4).contains(options.formant_factor) else {
-            throw CLIError("Pitch shift must be between -36 and 36 semitones and formant factor must be between 0.25 and 4.")
-        }
-    }
+private func finite(_ value: String, _ flag: String) throws -> Double {
+    guard let number = Double(value), number.isFinite else { throw CLIError("Supply a finite number for \(flag).") }
+    return number
 }
 
 private func render(_ command: Command) throws {
-    let inputURL = command.input.resolvingSymlinksInPath().standardizedFileURL
-    let outputURL = command.output.resolvingSymlinksInPath().standardizedFileURL
-    let sourceID = try? inputURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-    let targetID = try? outputURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-    guard inputURL != outputURL, (sourceID as? NSObject)?.isEqual(targetID) != true else {
-        throw CLIError("Choose an output path different from the input file.")
-    }
-
-    let inputFile = try AVAudioFile(forReading: inputURL, commonFormat: .pcmFormatFloat32, interleaved: true)
-    let format = inputFile.processingFormat
-    let channels = Int(format.channelCount)
-    guard channels == 1 || channels == 2 else { throw CLIError("The input must be mono or stereo.") }
-    guard (8_000...384_000).contains(format.sampleRate) else {
-        throw CLIError("The input sample rate must be between 8000 and 384000 Hz.")
-    }
-    let nyquist = Float(format.sampleRate / 2)
+    try requireVacantOutput(command.output)
+    let wav = try WaveSource(command.input, canonical: !command.legacy)
+    let nyquist = wav.sampleRate / 2
     guard (0...nyquist).contains(command.options.tonality_limit_hz),
-          (0...nyquist).contains(command.options.formant_base_hz) else {
-        throw CLIError("Tonality limit and formant base must be between zero and half the input sample rate.")
+          (0...Float(nyquist)).contains(command.legacyOptions.tonality_limit_hz),
+          (0...Float(nyquist)).contains(command.legacyOptions.formant_base_hz) else {
+        throw CLIError("Tonality limit and legacy formant base must be between zero and Nyquist.")
     }
-    let inputLength = inputFile.length
-    guard inputLength > 0, inputLength <= Int32.max,
-          let inputBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(inputLength)) else {
-        throw CLIError("The input is empty or too large to read into memory.")
+    var map: OpaquePointer?
+    if let path = command.map {
+        let file = try FileHandle(forReadingFrom: path)
+        try file.close()
+        var message = [CChar](repeating: 0, count: 512)
+        map = studio_vocal_warp_open(path.path, &message, message.count)
+        guard map != nil else { throw CLIError(nativeDiagnostic(message)) }
     }
-    try inputFile.read(into: inputBuffer)
-
-    let inputFrames = Int(inputBuffer.frameLength)
-    let outputFrames = studio_vocal_stretch_offline_frame_count(inputFrames, command.durationFactor)
-    guard outputFrames > 0,
-          let outputBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(outputFrames)),
-          let inputSamples = inputBuffer.floatChannelData?[0],
-          let outputSamples = outputBuffer.floatChannelData?[0] else {
-        throw CLIError("The render is empty or too large to fit in memory.")
+    defer { studio_vocal_warp_destroy(map) }
+    var anchorCount = 0
+    let anchors = studio_vocal_warp_anchors(map, &anchorCount)
+    let length = command.legacy ? studio_vocal_stretch_offline_frame_count(wav.frames, command.durationFactor)
+        : studio_vocal_warp_frame_count(wav.sampleRate, wav.frames, anchors, anchorCount)
+    guard length > 0 else { throw CLIError("WarpMap anchors must strictly increase before and after rounding to frames and stay within the source.") }
+    try wav.checkMemory(outputFrames: length)
+    let input = try wav.read()
+    let output = try wav.makeBuffer(frames: length)
+    guard let source = input.floatChannelData?.pointee, let target = output.floatChannelData?.pointee else {
+        throw CLIError("Float PCM buffers are unavailable.", status: 1)
     }
-    outputBuffer.frameLength = AVAudioFrameCount(outputFrames)
-    guard studio_vocal_stretch_render_offline(
-        format.sampleRate, channels, command.options, inputSamples, inputFrames,
-        command.durationFactor, outputSamples, outputFrames
-    ) else {
-        throw CLIError("Signalsmith Stretch could not render the requested audio.")
-    }
-
-    try writeWave(outputBuffer, to: command.output.standardizedFileURL)
+    let succeeded = command.legacy ? studio_vocal_stretch_render_offline(
+        wav.sampleRate, wav.channels, command.legacyOptions, source, wav.frames, command.durationFactor, target, length
+    ) : studio_vocal_warp_render(
+        wav.sampleRate, wav.channels, command.options, anchors, anchorCount, nil, 0, source, wav.frames, target, 0, length, nil
+    )
+    guard succeeded else { throw CLIError("Signalsmith Stretch could not render the audio.", status: 1) }
+    try writeWave(output, to: command.output)
 }
 
-private func writeWave(_ buffer: AVAudioPCMBuffer, to destination: URL) throws {
-    let temporary = destination.deletingLastPathComponent().appendingPathComponent(".stretch-\(UUID().uuidString).wav")
-    defer { try? FileManager.default.removeItem(at: temporary) }
-
-    let settings: [String: Any] = [
-        AVFormatIDKey: kAudioFormatLinearPCM,
-        AVSampleRateKey: buffer.format.sampleRate,
-        AVNumberOfChannelsKey: buffer.format.channelCount,
-        AVLinearPCMBitDepthKey: 32,
-        AVLinearPCMIsFloatKey: true,
-        AVLinearPCMIsBigEndianKey: false,
-        AVLinearPCMIsNonInterleaved: false,
-    ]
-    let file = try AVAudioFile(forWriting: temporary, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: true)
-    try file.write(from: buffer)
-    file.close()
-
-    guard rename(temporary.path, destination.path) == 0 else {
-        let error = String(cString: strerror(errno))
-        throw CLIError("Could not save the rendered WAV to \(destination.path). \(error)")
-    }
-}
-
-private func reportError(_ error: Error) {
-    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
-}
-
-let arguments = Array(CommandLine.arguments.dropFirst())
-if arguments == ["--help"] || arguments == ["-h"] {
-    print(usage)
-} else {
-    let command: Command
-    do {
-        command = try Command(arguments: arguments)
-    } catch {
-        reportError(error)
-        FileHandle.standardError.write(Data("Run studio-stretch-cli --help for usage.\n".utf8))
-        exit(2)
-    }
-    do {
-        try render(command)
-    } catch {
-        reportError(error)
-        exit(1)
-    }
-}
+runCLI(usage) { try render(Command($0)) }

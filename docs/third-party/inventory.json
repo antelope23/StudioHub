@@ -1,0 +1,724 @@
+{
+  "components": [
+    {
+      "group": "bundled",
+      "component": "Applio RefineGAN",
+      "artifact": "FP32 MLX generator adaptation",
+      "version": "Upstream source revision unpinned",
+      "holder": "AI Hispano",
+      "license": "MIT",
+      "source": "https://github.com/IAHispano/Applio/blob/main/rvc/lib/algorithm/generators/refinegan.py",
+      "license_source": "https://github.com/IAHispano/Applio/blob/main/LICENSE",
+      "attribution": "StudioHub implements the generator with FP32 MLX and local checkpoint validation.",
+      "notices": [
+        "Worker/studio_worker/voice_lab/README.md#RefineGAN attribution"
+      ]
+    },
+    {
+      "group": "models",
+      "component": "BigVGAN v2",
+      "artifact": "Offline vocoder code and checkpoint",
+      "version": "From installed SSD manifests",
+      "holder": "NVIDIA Corporation",
+      "license": "MIT",
+      "source": "https://github.com/NVIDIA/BigVGAN",
+      "license_source": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/blob/main/README.md",
+      "attribution": "Registered with the YingMusic-SVC or Seed-VC profile."
+    },
+    {
+      "group": "models",
+      "component": "CAMPPlus",
+      "artifact": "Speaker embedding checkpoint",
+      "version": "From installed SSD manifests",
+      "holder": "3D-Speaker contributors",
+      "license": "LicenseRef-Unpublished",
+      "source": "https://github.com/modelscope/3D-Speaker",
+      "attribution": "The model profile records the weights source and terms. The 3D-Speaker source repository is Apache-2.0."
+    },
+    {
+      "group": "runtime",
+      "component": "cJSON in audio.cpp",
+      "artifact": "Optional Metal CLI dependency",
+      "version": "1.7.19 (dbbf1c35e602426c2a6809e6c0d21ebfc1975410)",
+      "holder": "Dave Gamble and cJSON contributors",
+      "license": "MIT",
+      "source": "https://github.com/0xShug0/audio.cpp/tree/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/external/cJSON",
+      "license_source": "https://github.com/0xShug0/audio.cpp/blob/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/external/cJSON/LICENSE",
+      "notices": [
+        "docs/third-party/cJSON-LICENSE.txt"
+      ]
+    },
+    {
+      "group": "models",
+      "component": "ContentVec",
+      "artifact": "SSL code and local converted checkpoint",
+      "version": "From installed SSD manifests",
+      "holder": "ContentVec authors",
+      "license": "LicenseRef-Unpublished",
+      "source": "https://github.com/auspicious3000/contentvec",
+      "attribution": "The upstream source is MIT. Record terms for the specific checkpoint and conversion in the installed profile."
+    },
+    {
+      "group": "bundled",
+      "component": "Eigen",
+      "artifact": "Dense and FFT headers",
+      "version": "bc3b39870ecb690a623a3f49149a358b95c5781d",
+      "holder": "Eigen contributors",
+      "license": "MPL-2.0",
+      "source": "https://gitlab.com/libeigen/eigen/tree/bc3b39870ecb690a623a3f49149a358b95c5781d",
+      "license_source": "https://gitlab.com/libeigen/eigen/blob/bc3b39870ecb690a623a3f49149a358b95c5781d/COPYING.MPL2",
+      "attribution": "The AU build enables EIGEN_MPL2_ONLY. The source tree retains the original notices and license files for the vendored headers.",
+      "notices": [
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/NAMCore/Dependencies/eigen/COPYING.MPL2",
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/NAMCore/Dependencies/eigen/COPYING.APACHE",
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/NAMCore/Dependencies/eigen/COPYING.BSD",
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/NAMCore/Dependencies/eigen/COPYING.MINPACK"
+      ]
+    },
+    {
+      "group": "runtime",
+      "component": "ggml in audio.cpp",
+      "artifact": "Optional Metal CLI dependency",
+      "version": "0.12.0 (dbbf1c35e602426c2a6809e6c0d21ebfc1975410)",
+      "holder": "The ggml authors",
+      "license": "MIT",
+      "source": "https://github.com/0xShug0/audio.cpp/tree/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/external/ggml",
+      "license_source": "https://github.com/0xShug0/audio.cpp/blob/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/external/ggml/LICENSE",
+      "notices": [
+        "docs/third-party/ggml-LICENSE.txt"
+      ]
+    },
+    {
+      "group": "models",
+      "component": "HubertFA",
+      "artifact": "ONNX v5 local singing aligner package",
+      "version": "v0.0.7",
+      "holder": "wolfgitpr / HubertFA contributors",
+      "license": "LicenseRef-Unpublished",
+      "source": "https://github.com/wolfgitpr/HubertFA/releases/tag/v0.0.7",
+      "attribution": "The source code is Apache-2.0. Record the release checkpoint and dictionary terms in the installed profile."
+    },
+    {
+      "group": "runtime",
+      "component": "libyaml in audio.cpp",
+      "artifact": "Optional Metal CLI dependency",
+      "version": "0.2.5 (dbbf1c35e602426c2a6809e6c0d21ebfc1975410)",
+      "holder": "Ingy döt Net and Kirill Simonov",
+      "license": "MIT",
+      "source": "https://github.com/0xShug0/audio.cpp/tree/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/external/libyaml",
+      "license_source": "https://github.com/0xShug0/audio.cpp/blob/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/external/libyaml/License",
+      "notices": [
+        "docs/third-party/libyaml-LICENSE.txt"
+      ]
+    },
+    {
+      "group": "models",
+      "component": "MMS-300M",
+      "artifact": "onnx/model_uint8.onnx",
+      "version": "2100fb247d8e43962eef24491597fbeb8b469531",
+      "holder": "Meta Research, Mahmoud Ashraf and onnx-community",
+      "license": "CC-BY-NC-4.0",
+      "source": "https://huggingface.co/onnx-community/mms-300m-1130-forced-aligner-ONNX/blob/2100fb247d8e43962eef24491597fbeb8b469531/onnx/model_uint8.onnx",
+      "license_source": "https://creativecommons.org/licenses/by-nc/4.0/",
+      "attribution": "UINT8 ONNX export of the MMS multilingual forced alignment model.",
+      "sha256": "dc79e3bd48bffa9b4fb850d6195710d4eeb13e2fdf1f521eccbca512ab530254"
+    },
+    {
+      "group": "models",
+      "component": "MMS-300M",
+      "artifact": "vocab.json",
+      "version": "49402e9577b1158620820667c218cd494cc44486",
+      "holder": "Meta Research and Mahmoud Ashraf",
+      "license": "CC-BY-NC-4.0",
+      "source": "https://huggingface.co/MahmoudAshraf/mms-300m-1130-forced-aligner/blob/49402e9577b1158620820667c218cd494cc44486/vocab.json",
+      "license_source": "https://creativecommons.org/licenses/by-nc/4.0/",
+      "sha256": "6b6f1632d08b489faf2c954eb70e71f39d0861053feb9ae40da59cfa8d0ef5bb"
+    },
+    {
+      "group": "bundled",
+      "component": "NeuralAmpModelerCore",
+      "artifact": "Mono WaveNet inference",
+      "version": "0.6.0 (0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842)",
+      "holder": "Steven Atkinson",
+      "license": "MIT",
+      "source": "https://github.com/sdatkinson/NeuralAmpModelerCore/tree/0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+      "license_source": "https://github.com/sdatkinson/NeuralAmpModelerCore/blob/0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842/LICENSE",
+      "notices": [
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/NAMCore/LICENSE"
+      ]
+    },
+    {
+      "group": "bundled",
+      "component": "nlohmann/json",
+      "artifact": "Single header",
+      "version": "3.12.0 (v3.12.0)",
+      "holder": "Niels Lohmann",
+      "license": "MIT",
+      "source": "https://github.com/nlohmann/json/tree/v3.12.0",
+      "license_source": "https://github.com/nlohmann/json/blob/v3.12.0/LICENSE.MIT",
+      "notices": [
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/NAMCore/Dependencies/nlohmann/LICENSE.MIT"
+      ]
+    },
+    {
+      "group": "bundled",
+      "component": "PANNs",
+      "artifact": "Cnn14 inference adaptation",
+      "version": "2018–2020 upstream, adapted via ST-ITO",
+      "holder": "Qiuqiang Kong",
+      "license": "MIT",
+      "source": "https://github.com/qiuqiangkong/audioset_tagging_cnn",
+      "license_source": "https://github.com/qiuqiangkong/audioset_tagging_cnn/blob/master/LICENSE.MIT",
+      "attribution": "Original Cnn14 architecture used by the ST-ITO inference adapter.",
+      "notices": [
+        "Worker/studio_worker/mix_matcher/LICENSE-PANNs.txt"
+      ]
+    },
+    {
+      "group": "models",
+      "component": "RMVPE",
+      "artifact": "Pitch code and local checkpoint",
+      "version": "From installed SSD manifests",
+      "holder": "Dream-High / RMVPE authors",
+      "license": "LicenseRef-Unpublished",
+      "source": "https://github.com/Dream-High/RMVPE",
+      "attribution": "Upstream code is Apache-2.0. Default Voice Lab weight terms are unpublished."
+    },
+    {
+      "group": "bundled",
+      "component": "RTNeural",
+      "artifact": "STL LSTM headers",
+      "version": "95c3c0f987a6fe903e7eec71e797405dbed7caf7",
+      "holder": "Jatin Chowdhury and contributors",
+      "license": "BSD-3-Clause",
+      "source": "https://github.com/jatinchowdhury18/RTNeural/tree/95c3c0f987a6fe903e7eec71e797405dbed7caf7",
+      "license_source": "https://github.com/jatinchowdhury18/RTNeural/blob/95c3c0f987a6fe903e7eec71e797405dbed7caf7/LICENSE",
+      "notices": [
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/RTNeural/LICENSE"
+      ]
+    },
+    {
+      "group": "runtime",
+      "component": "SentencePiece in audio.cpp",
+      "artifact": "Optional Metal CLI dependency",
+      "version": "0.2.1 (dbbf1c35e602426c2a6809e6c0d21ebfc1975410)",
+      "holder": "Google LLC and contributors",
+      "license": "Apache-2.0",
+      "source": "https://github.com/0xShug0/audio.cpp/tree/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/external/sentencepiece",
+      "license_source": "https://github.com/0xShug0/audio.cpp/blob/dbbf1c35e602426c2a6809e6c0d21ebfc1975410/external/sentencepiece/LICENSE"
+    },
+    {
+      "group": "bundled",
+      "component": "Signalsmith Linear",
+      "artifact": "Accelerate FFT and DSP headers",
+      "version": "0.6.6 (7bb1c8f36794d6980080ce817c91f8da8fe56a66)",
+      "holder": "Signalsmith Audio",
+      "license": "MIT",
+      "source": "https://github.com/Signalsmith-Audio/linear/tree/7bb1c8f36794d6980080ce817c91f8da8fe56a66",
+      "license_source": "https://github.com/Signalsmith-Audio/linear/blob/7bb1c8f36794d6980080ce817c91f8da8fe56a66/LICENSE.txt",
+      "notices": [
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/SignalsmithLinear/LICENSE.txt"
+      ]
+    },
+    {
+      "group": "bundled",
+      "component": "Signalsmith Stretch",
+      "artifact": "Time and pitch DSP",
+      "version": "88061fd4eda56a2353c5d65c74aa3f4ccf76f9da",
+      "holder": "Geraint Luff / Signalsmith Audio Ltd.",
+      "license": "MIT",
+      "source": "https://github.com/Signalsmith-Audio/signalsmith-stretch/tree/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da",
+      "license_source": "https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/LICENSE.txt",
+      "notices": [
+        "Packages/StudioVocalDSP/Sources/CStudioVocalDSP/Vendor/SignalsmithStretch/LICENSE.txt"
+      ]
+    },
+    {
+      "group": "models",
+      "component": "SPIN",
+      "artifact": "WavLM-based content encoder checkpoint",
+      "version": "From installed SSD manifests",
+      "holder": "Heng-Jui Chang and contributors",
+      "license": "LicenseRef-Unpublished",
+      "source": "https://github.com/vectominist/spin",
+      "attribution": "The upstream source is MIT. Record terms for the specific checkpoint and base model in the installed profile."
+    },
+    {
+      "group": "bundled",
+      "component": "ST-ITO",
+      "artifact": "Cnn14 inference adaptation",
+      "version": "ec50e0cc647cc3637d0cbbfc01d059c682c9fb27",
+      "holder": "Christian J. Steinmetz and contributors",
+      "license": "Apache-2.0",
+      "source": "https://github.com/csteinmetz1/st-ito/blob/ec50e0cc647cc3637d0cbbfc01d059c682c9fb27/st_ito/models/panns.py",
+      "license_source": "https://github.com/csteinmetz1/st-ito/blob/ec50e0cc647cc3637d0cbbfc01d059c682c9fb27/LICENSE",
+      "attribution": "StudioHub uses serial Mid/Side inference and a float32 spectral front end.",
+      "notices": [
+        "Worker/studio_worker/mix_matcher/LICENSE-ST-ITO.txt"
+      ]
+    },
+    {
+      "group": "models",
+      "component": "SwiftF0",
+      "artifact": "Bundled model.onnx in the SwiftF0 wheel",
+      "version": "0.3.0",
+      "holder": "Lars Nieradzik",
+      "license": "MIT",
+      "source": "https://pypi.org/project/swift-f0/0.3.0/",
+      "license_source": "https://github.com/lars76/swift-f0/blob/main/LICENSE",
+      "attribution": "Register the exact hash of the installed model in its SSD profile."
+    },
+    {
+      "group": "models",
+      "component": "Vocos",
+      "artifact": "24 kHz vocoder used by SoulX-Singer",
+      "version": "From installed SSD manifests",
+      "holder": "Charactr Inc.",
+      "license": "MIT",
+      "source": "https://github.com/gemelo-ai/vocos",
+      "license_source": "https://github.com/gemelo-ai/vocos/blob/main/LICENSE"
+    },
+    {
+      "group": "models",
+      "component": "WavLM Base Plus",
+      "artifact": "onnx/model_quantized.onnx",
+      "version": "27b8ee283bf6c3a5ae77d7e90d8e40a6925288e2",
+      "holder": "Microsoft and Xenova",
+      "license": "MIT",
+      "source": "https://huggingface.co/Xenova/wavlm-base-plus/blob/27b8ee283bf6c3a5ae77d7e90d8e40a6925288e2/onnx/model_quantized.onnx",
+      "license_source": "https://github.com/microsoft/unilm/blob/master/LICENSE",
+      "attribution": "ONNX conversion of Microsoft WavLM Base Plus."
+    },
+    {
+      "group": "models",
+      "component": "Whisper",
+      "artifact": "Content encoder checkpoint and configuration",
+      "version": "From installed SSD manifests",
+      "holder": "OpenAI",
+      "license": "Apache-2.0",
+      "source": "https://huggingface.co/openai/whisper-small",
+      "license_source": "https://huggingface.co/openai/whisper-small/blob/main/README.md",
+      "attribution": "The HF model card covers this reference checkpoint. The chosen Whisper variant and hash are recorded in the profile."
+    }
+  ],
+  "swift_packages": {
+    "grdb.swift": {
+      "holder": "Gwendal Roué",
+      "component": "GRDB.swift",
+      "license": "MIT",
+      "revision": "92a554cd0d5e8d67cb18993c6054e73fe42c066c",
+      "license_source": "https://github.com/groue/GRDB.swift/blob/92a554cd0d5e8d67cb18993c6054e73fe42c066c/LICENSE",
+      "notices": [
+        "docs/third-party/GRDB-LICENSE.txt"
+      ]
+    }
+  },
+  "python_packages": {
+    "all-in-one-mlx": {
+      "holder": "Taejun Kim and ssmall256",
+      "license": "MIT",
+      "source": "https://github.com/ssmall256/all-in-one-mlx"
+    },
+    "av": {
+      "holder": "PyAV contributors",
+      "license": "BSD-3-Clause",
+      "source": "https://github.com/PyAV-Org/PyAV",
+      "attribution": "The wheel includes FFmpeg libraries. Preserve the notices supplied with the installed wheel."
+    },
+    "ctc-forced-aligner": {
+      "holder": "Mahmoud Ashraf",
+      "license": "BSD-2-Clause",
+      "source": "https://github.com/MahmoudAshraf97/ctc-forced-aligner",
+      "revision": "277720ff832f6ec92bc97e32c7a6eda5dc466277"
+    },
+    "dasp-pytorch": {
+      "holder": "Christian J. Steinmetz",
+      "license": "Apache-2.0",
+      "source": "https://github.com/csteinmetz1/dasp-pytorch"
+    },
+    "demucs-mlx": {
+      "holder": "Meta Platforms, Inc. and affiliates; ssmall256",
+      "license": "MIT",
+      "source": "https://github.com/ssmall256/demucs-mlx",
+      "attribution": "MLX conversion of official Demucs weights. The 1.4.14 wheel pins the offers and hashes for [Demucs-MLX weights](https://huggingface.co/ssmall256/demucs-mlx). Original work by Meta Platforms, Inc. and affiliates."
+    },
+    "essentia": {
+      "holder": "Music Technology Group, Universitat Pompeu Fabra",
+      "license": "AGPL-3.0-only",
+      "source": "https://github.com/MTG/essentia",
+      "attribution": "SSD Worker dependency."
+    },
+    "faiss-cpu": {
+      "holder": "Meta AI Research",
+      "license": "MIT",
+      "source": "https://github.com/facebookresearch/faiss"
+    },
+    "iso639-lang": {
+      "holder": "Laurent Beaudoux",
+      "license": "MIT",
+      "source": "https://github.com/LBeaudoux/iso639"
+    },
+    "librosa": {
+      "holder": "Brian McFee and librosa contributors",
+      "license": "ISC",
+      "source": "https://github.com/librosa/librosa"
+    },
+    "mido": {
+      "holder": "Ole Martin Bjørndalen and contributors",
+      "license": "MIT",
+      "source": "https://github.com/mido/mido"
+    },
+    "mlx": {
+      "holder": "Apple and MLX contributors",
+      "license": "MIT",
+      "source": "https://github.com/ml-explore/mlx"
+    },
+    "mlx-audio": {
+      "holder": "Prince Canuma and MLX Audio contributors",
+      "license": "MIT",
+      "source": "https://github.com/Blaizzy/mlx-audio",
+      "revision": "1e8264a487dd74d4ea327a8250c071558a7cd8f4"
+    },
+    "mlx-audio-io": {
+      "holder": "ssmall256",
+      "license": "MIT",
+      "source": "https://github.com/ssmall256/mlx-audio-io"
+    },
+    "mlx-audio-separator": {
+      "holder": "ssmall256 and contributors",
+      "license": "MIT",
+      "source": "https://github.com/ssmall256/mlx-audio-separator"
+    },
+    "mlx-lm": {
+      "holder": "Apple and MLX contributors",
+      "license": "MIT",
+      "source": "https://github.com/ml-explore/mlx-lm"
+    },
+    "mlx-spectro": {
+      "holder": "ssmall256",
+      "license": "MIT",
+      "source": "https://github.com/ssmall256/mlx-spectro"
+    },
+    "onnxruntime": {
+      "holder": "Microsoft Corporation",
+      "license": "MIT",
+      "source": "https://github.com/microsoft/onnxruntime"
+    },
+    "pymss": {
+      "holder": "pymss-project and contributors",
+      "license": "MIT",
+      "source": "https://github.com/pymss-project/pymss"
+    },
+    "pypinyin": {
+      "holder": "mozillazg",
+      "license": "MIT",
+      "source": "https://github.com/mozillazg/python-pinyin"
+    },
+    "pytest": {
+      "holder": "pytest authors and contributors",
+      "license": "MIT",
+      "source": "https://github.com/pytest-dev/pytest",
+      "attribution": "Worker test runner."
+    },
+    "pyyaml": {
+      "holder": "Kirill Simonov and PyYAML contributors",
+      "license": "MIT",
+      "source": "https://github.com/yaml/pyyaml"
+    },
+    "rmvpe-infer": {
+      "holder": "OpenMIRLab and yxlllc",
+      "license": "MIT AND LicenseRef-Unpublished",
+      "source": "https://github.com/openmirlab/rmvpe-infer",
+      "revision": "014572b7d4fdafb570396da4fb350eb627e6e279",
+      "notices": [
+        "docs/third-party/rmvpe-infer-LICENSE.txt"
+      ],
+      "attribution": "MIT packaging. The upstream notice identifies unresolved terms for adapted architecture code and the default checkpoint."
+    },
+    "scipy": {
+      "holder": "Enthought, Inc. and SciPy Developers",
+      "license": "BSD-3-Clause",
+      "source": "https://github.com/scipy/scipy"
+    },
+    "sentencepiece": {
+      "holder": "Google LLC and contributors",
+      "license": "Apache-2.0",
+      "source": "https://github.com/google/sentencepiece"
+    },
+    "soundfile": {
+      "holder": "Bastian Bechtold and contributors",
+      "license": "BSD-3-Clause",
+      "source": "https://github.com/bastibe/python-soundfile",
+      "attribution": "The macOS wheel includes libsndfile. Preserve the notices supplied with the installed wheel."
+    },
+    "soxr": {
+      "holder": "Myungchul Keum and contributors",
+      "license": "LGPL-2.1-or-later",
+      "source": "https://github.com/dofuuz/python-soxr"
+    },
+    "swift-f0": {
+      "holder": "Lars Nieradzik",
+      "license": "MIT",
+      "source": "https://github.com/lars76/swift-f0"
+    },
+    "timm": {
+      "holder": "Ross Wightman and contributors",
+      "license": "Apache-2.0",
+      "source": "https://github.com/huggingface/pytorch-image-models"
+    },
+    "tojyutping": {
+      "holder": "Cantonese Computational Linguistics Infrastructure Development Workgroup",
+      "license": "BSD-2-Clause",
+      "source": "https://github.com/CanCLID/ToJyutping",
+      "component": "ToJyutping"
+    },
+    "torch": {
+      "holder": "PyTorch contributors and bundled component licensors",
+      "license": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib",
+      "source": "https://github.com/pytorch/pytorch"
+    },
+    "torchaudio": {
+      "holder": "PyTorch Audio contributors",
+      "license": "BSD-2-Clause",
+      "source": "https://github.com/pytorch/audio"
+    },
+    "torchdiffeq": {
+      "holder": "Ricky Tian Qi Chen and contributors",
+      "license": "MIT",
+      "source": "https://github.com/rtqichen/torchdiffeq"
+    },
+    "torchvision": {
+      "holder": "PyTorch core team and contributors",
+      "license": "BSD-3-Clause",
+      "source": "https://github.com/pytorch/vision"
+    },
+    "transformers": {
+      "holder": "Hugging Face and Transformers contributors",
+      "license": "Apache-2.0",
+      "source": "https://github.com/huggingface/transformers"
+    },
+    "universr": {
+      "holder": "Woongjib Choi, DSPAI Lab, Yonsei University",
+      "license": "MIT",
+      "source": "https://github.com/woongzip1/UniverSR",
+      "revision": "d8636623fe0c0704296239c1d3d3c5b911ecb2e0"
+    },
+    "uroman": {
+      "holder": "Ulf Hermjakob, USC Information Sciences Institute",
+      "license": "LicenseRef-Uroman",
+      "source": "https://github.com/isi-nlp/uroman",
+      "component": "uroman",
+      "notices": [
+        "docs/third-party/uroman-LICENSE.txt"
+      ],
+      "attribution": "This project uses the universal romanizer software 'uroman' written by Ulf Hermjakob, USC Information Sciences Institute (2015-2020)."
+    }
+  },
+  "model_attribution": {
+    "apollo-lew-universal": {
+      "holder": "Lew and Apollo authors",
+      "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
+      "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
+    },
+    "apollo_vocal_lew": {
+      "holder": "Lew (checkpoint), deton24 (publisher), Apollo by Kai Li and Yi Luo",
+      "attribution": "Release 2.0 leaves the checkpoint terms unverified. The original Apollo project is CC-BY-SA-4.0."
+    },
+    "becruily-deux": {
+      "holder": "becruily",
+      "license": "CC-BY-NC-4.0",
+      "license_source": "https://huggingface.co/becruily/mel-band-roformer-deux/blob/aec2fffff2ee03d7c0cbde2593276b3172a64757/README.md"
+    },
+    "bs-roformer-sw-fp16": {
+      "holder": "enerjazzer (config) and lumabeat (FP16 conversion)",
+      "license_source": "https://huggingface.co/lumabeat/bs-roformer-sw/blob/24f22b26c5adbbef20883f38854e8cefeee0f790/README.md"
+    },
+    "bs-roformer-sw-fp32": {
+      "holder": "enerjazzer (publisher)",
+      "license_source": "https://huggingface.co/enerjazzer/BS-ROFO-SW-Fixed/blob/a443a2985534b3bc815ef54a5d446c6a0390f974/README.md"
+    },
+    "deeffect_vocals": {
+      "holder": "gilliaan",
+      "license_source": "https://huggingface.co/gilliaan/Stem-Separation-Models/blob/62fe7d8e363e7285d1d24aaaab87351ebc566bae/LICENSE"
+    },
+    "delimit-becruily": {
+      "holder": "becruily",
+      "license": "CC-BY-NC-4.0",
+      "license_source": "https://huggingface.co/becruily/bs-roformer-delimit/blob/bc2273655e895ed9f459057cbdeb2dc1cc33c412/README.md"
+    },
+    "denoise-gabox": {
+      "holder": "Gabox",
+      "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
+      "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
+    },
+    "dereverb-anvuew": {
+      "holder": "anvuew",
+      "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
+      "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
+    },
+    "hyperace-v2-inst": {
+      "holder": "pcunwa (publisher)",
+      "license_source": "https://huggingface.co/pcunwa/BS-Roformer-HyperACE/tree/5b1f8283125d5e4a3614d0e3635a636e09c84059"
+    },
+    "hyperace-v2-voc": {
+      "holder": "pcunwa (publisher)",
+      "license_source": "https://huggingface.co/pcunwa/BS-Roformer-HyperACE/tree/5b1f8283125d5e4a3614d0e3635a636e09c84059"
+    },
+    "instv7n": {
+      "holder": "Gabox",
+      "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
+      "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
+    },
+    "invert-clean": {
+      "holder": "becruily",
+      "license_source": "https://huggingface.co/becruily/mel-band-roformer-invert-clean/tree/d5c64d98138e8e2e2770869a4a4bb1365b9707c9"
+    },
+    "karaoke-anvuew": {
+      "holder": "anvuew",
+      "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
+      "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
+    },
+    "mdx23c-drumsep": {
+      "holder": "aufr33 and jarredou",
+      "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
+      "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
+    },
+    "mossformer2_se_48k_mlx": {
+      "holder": "Alibaba Speech Lab; MLX conversion by starkdmi",
+      "attribution": "MLX format conversion of the MossFormer2 SE 48K checkpoint.",
+      "license_source": "https://huggingface.co/starkdmi/MossFormer2-SE/blob/8744c59f925154f4ba2e9f15ae7eeaa870f80118/README.md"
+    },
+    "mvsep_dereverb_bs_roformer": {
+      "holder": "anvuew",
+      "license_source": "https://huggingface.co/anvuew/dereverb_bs_roformer/blob/bd5c6b55a429b4b74ce85fe5dcb690cfe36d91ec/README.md"
+    },
+    "mvsep_karaoke_bs_roformer": {
+      "holder": "anvuew",
+      "license_source": "https://huggingface.co/anvuew/karaoke_bs_roformer/blob/0d4423d42e12cf2ba39ae09171028507b8a2a7be/README.md"
+    },
+    "scnet-xl-ihf": {
+      "holder": "baicai1145 (publisher)",
+      "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
+      "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
+    },
+    "tempo": {
+      "holder": "Taejun Kim and Juhan Nam; MLX conversion by ssmall256",
+      "attribution": "All-In-One Metrical and Functional Structure Analysis with Neighborhood Attentions on Demixed Audio. [All-In-One paper](https://arxiv.org/abs/2307.16425).",
+      "license": "MIT",
+      "license_source": "https://github.com/ssmall256/all-in-one-mlx/blob/da5f3474503fde41860b454a48bc9e7899cd5dfa/LICENSE"
+    },
+    "universr_48k": {
+      "holder": "Woongjib Choi, DSPAI Lab, Yonsei University",
+      "attribution": "UniverSR Audio checkpoint. [UniverSR paper](https://arxiv.org/abs/2510.00771).",
+      "license_source": "https://huggingface.co/woongzip1/universr-audio/blob/1c3294844285af851b6ffa56cbde4e43cd41fc2b/README.md"
+    },
+    "viperx-1297": {
+      "holder": "Viperx",
+      "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
+      "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
+    }
+  },
+  "creative_attribution": {
+    "ace-qwen3-embedding-0.6b": {
+      "holder": "Alibaba Cloud / Qwen",
+      "attribution": "Qwen3 Embedding 0.6B.",
+      "component": "ACE-Step Qwen3 text encoder"
+    },
+    "ace-vae": {
+      "holder": "ACE-Step contributors and AI2Apps",
+      "attribution": "MLX conversion by AI2Apps.",
+      "component": "ACE-Step VAE",
+      "notices": [
+        "docs/third-party/ACE-Step-MLX-NOTICE.txt"
+      ]
+    },
+    "acestep-5Hz-lm-0.6B": {
+      "holder": "ACE-Step contributors and WaveCut",
+      "attribution": "MLX 4-bit conversion. Keep the original ACE-Step and Qwen attributions.",
+      "component": "ACE-Step 5 Hz planner"
+    },
+    "acestep-v15-turbo": {
+      "holder": "ACE-Step contributors and mlx-community",
+      "attribution": "Quantized MLX conversion. [ACE-Step license](https://github.com/ace-step/ACE-Step-1.5/blob/main/LICENSE).",
+      "component": "ACE-Step 1.5 Turbo"
+    },
+    "apollo": {
+      "holder": "Kai Li and Yi Luo / Look2Hear; audio.cpp conversion",
+      "attribution": "GGUF conversion of the original Apollo restoration checkpoint.",
+      "component": "Apollo GGUF"
+    },
+    "mossformer2": {
+      "holder": "Alibaba Speech Lab; audio.cpp conversion",
+      "attribution": "F32 GGUF conversion of MossFormer2 SE 48K.",
+      "component": "MossFormer2 SE GGUF"
+    },
+    "sam-audio-small-fp16": {
+      "holder": "Meta Platforms, Inc. and mlx-community",
+      "attribution": "MLX FP16 conversion under the applicable upstream SAM terms.",
+      "component": "SAM-Audio Small"
+    },
+    "sam-t5-base": {
+      "holder": "Google",
+      "attribution": "Original T5 Base model and tokenizer.",
+      "component": "SAM-Audio T5 encoder"
+    },
+    "seed-vc": {
+      "holder": "Plachta / Seed-VC authors; audio.cpp conversion",
+      "attribution": "Q8_0 GGUF conversion of Seed-VC MLX.",
+      "component": "Seed-VC GGUF"
+    },
+    "soulx-singer": {
+      "holder": "Soul-AILab; audio.cpp conversion",
+      "attribution": "The SVC package includes Whisper and RMVPE. Its original notice is reproduced below.",
+      "component": "SoulX-Singer-SVC GGUF",
+      "notices": [
+        "docs/third-party/SoulX-Singer-SVC-GGUF-NOTICE.txt"
+      ]
+    },
+    "universr": {
+      "holder": "Woongjib Choi, DSPAI Lab, Yonsei University; audio.cpp conversion",
+      "attribution": "F32 GGUF conversion of UniverSR Audio.",
+      "component": "UniverSR GGUF"
+    }
+  },
+  "voice_profiles": {
+    "rvc-mlx-48k": {
+      "holder": "Acelogic (upstream publisher); voice holders identified by local manifest",
+      "attribution": "Use the license and provenance for the exact local source bundle, encoder and voice.",
+      "component": "RVC-MLX 48 kHz",
+      "license_source": "https://github.com/Acelogic/Retrieval-based-Voice-Conversion-MLX"
+    },
+    "seed-vc": {
+      "holder": "Plachta and Seed-VC contributors",
+      "attribution": "Separate few-shot profiles record the training revision and artifact hashes. [Inference and training sources](https://github.com/Plachtaa/seed-vc).",
+      "component": "Seed-VC",
+      "license_source": "https://huggingface.co/Plachta/Seed-VC/blob/257283f9f41585055e8f858fba4fd044e5caed6e/README.md"
+    },
+    "soulx-singer-svc": {
+      "holder": "Soul-AILab and UniverSR contributors",
+      "attribution": "The Clean path also uses MIT Vocos and CC-BY-4.0 UniverSR weights. [SoulX-Singer sources](https://github.com/Soul-AILab/SoulX-Singer).",
+      "component": "SoulX-Singer-SVC",
+      "license_source": "https://github.com/Soul-AILab/SoulX-Singer/blob/main/LICENSE"
+    },
+    "yingmusic-svc": {
+      "holder": "GiantAILab and YingMusic-SVC authors",
+      "attribution": "MIT code and CC-BY-NC-4.0 weights. [Inference code](https://github.com/GiantAILab/YingMusic-SVC).",
+      "component": "YingMusic-SVC",
+      "license_source": "https://huggingface.co/GiantAILab/YingMusic-SVC/blob/da6b73938afeb7ede4c8d93ef007af2abb04ef49/README.md"
+    }
+  },
+  "afx_rep": {
+    "holder": "Christian J. Steinmetz and ST-ITO contributors",
+    "attribution": "AFx-Rep weights trained for audio effect representation.",
+    "component": "AFx-Rep"
+  },
+  "audio_cpp": {
+    "holder": "ShugoAI LLC",
+    "attribution": "Optional arm64 build for pinned GGUF profiles.",
+    "component": "audio.cpp",
+    "revision": "dbbf1c35e602426c2a6809e6c0d21ebfc1975410",
+    "notices": [
+      "docs/third-party/audio.cpp-LICENSE.txt"
+    ]
+  }
+}

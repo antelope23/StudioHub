@@ -1,4 +1,4 @@
-"""Read one separation request per stdin line and emit NDJSON events on stdout."""
+"""Serve legacy and Release 3 requests as NDJSON."""
 
 import json
 import os
@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import traceback
 from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
@@ -18,7 +19,7 @@ from .presets import (
     INSTRUMENTAL_PRESETS, INVERT_CLEAN_PRESETS, PHASE_FIX_PRESETS, PRESETS, average, publish_drum_kit, render_preset,
 )
 from .restoration import probe_source, restore_mix
-from .storage import SSD
+from .storage import SSD, inference_lock_fds
 
 
 WORKER_ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +33,7 @@ def run_child(command, directory, payload=None, on_chunk=None):
         command, cwd=directory, env=env, text=True, start_new_session=own_group,
         stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE if on_chunk is not None else sys.stderr, stderr=sys.stderr,
+        pass_fds=inference_lock_fds(),
     ) as process:
         try:
             if on_chunk is None:
@@ -192,7 +194,11 @@ def _destination(ssd, requested, track, preset):
     return ssd.path(path)
 
 
-def run_job(request, ssd, emit):
+def run_job(request, ssd, emit, *, check_cancelled=lambda: None, supervise_v3=False):
+    if isinstance(request, dict) and request.get("action") == "v3":
+        from .release3.router import run_job as run_v3_job
+
+        return run_v3_job(request, ssd, emit, check_cancelled, supervise_disk=supervise_v3)
     if not isinstance(request, dict) or not isinstance(request.get("input"), str) or not request["input"]:
         raise ValueError("Request must include an input audio path.")
     track = Path(request["input"]).expanduser()
@@ -332,44 +338,65 @@ def run_job(request, ssd, emit):
     }
 
 
-def serve(requests, protocol, ssd):
+def serve(requests, protocol, ssd, cancellation=None, *, supervise_v3=False):
+    from .release3.runtime import Cancellation
+
+    cancellation = cancellation if cancellation is not None else Cancellation()
     for line in requests:
         if not line.strip():
             continue
-        request_id = None
+        envelope = {"id": None}
 
         def emit(event):
-            print(json.dumps({"id": request_id, **event}, allow_nan=False), file=protocol, flush=True)
+            print(json.dumps({**event, **envelope}, allow_nan=False), file=protocol, flush=True)
 
         try:
             request = json.loads(line)
             if isinstance(request, dict):
                 request_id = request.get("id")
+                if request.get("action") == "v3":
+                    cancellation.active = True
+                    module = request.get("module")
+                    envelope.update(action="v3", module=module if isinstance(module, str) else None)
                 if request_id is not None and not isinstance(request_id, str):
-                    request_id = None
                     raise ValueError("id must be a string.")
-            result = run_job(request, ssd, emit)
+                envelope["id"] = request_id
+            result = run_job(request, ssd, emit, check_cancelled=cancellation.check, supervise_v3=supervise_v3)
             emit({"event": "result", "progress": 1.0, **result})
-        except (OSError, ValueError, RuntimeError, TypeError) as exc:
-            emit({"event": "error", "message": str(exc)})
+        except Exception as exc:
+            error = {"event": "error", "message": str(exc) or type(exc).__name__}
+            if cancellation.active:
+                error["code"] = getattr(exc, "code", None) or (
+                    "memory_budget_exceeded" if isinstance(exc, MemoryError) else
+                    "invalid_request" if isinstance(exc, (ValueError, TypeError)) else "stage_failed"
+                )
+                if error["code"] == "stage_failed" and not getattr(exc, "code", None):
+                    traceback.print_exc(file=sys.stderr)
+            elif not isinstance(exc, (OSError, ValueError, RuntimeError, TypeError)):
+                raise
+            emit(error)
+        finally:
+            cancellation.active = False
+        if cancellation.requested:
+            return
 
 
 def main():
+    from .release3.runtime import Cancellation
+
     with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1) as protocol:
         # Also redirect writes to FD 1 from native dependencies and child processes.
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 
-        def terminate(_signal, _frame):
-            raise SystemExit(143)
-
-        signal.signal(signal.SIGTERM, terminate)
+        cancellation = Cancellation()
+        signal.signal(signal.SIGTERM, cancellation.terminate)
         try:
             ssd = SSD.configure()
         except (OSError, ValueError) as exc:
             print(json.dumps({"id": None, "event": "error", "message": str(exc)}), file=protocol, flush=True)
             return 1
-        serve(sys.stdin, protocol, ssd)
-        return 0
+        serve(sys.stdin, protocol, ssd, cancellation, supervise_v3=True)
+        return 143 if cancellation.requested else 0
 
 
 if __name__ == "__main__":

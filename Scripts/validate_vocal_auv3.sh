@@ -44,4 +44,9 @@ if (( $# == 1 )); then
     fi
 fi
 
-exec /usr/bin/auval -strict -v aufx STVS STHB
+/usr/bin/auval -strict -v aufx STVS STHB
+
+pluginval="${PLUGINVAL:-$(command -v pluginval || true)}"
+if [[ -n "$pluginval" ]]; then
+    "$pluginval" --strictness-level 5 'AudioUnit:Effects/aufx,STVS,STHB'
+fi

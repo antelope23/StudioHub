@@ -1,20 +1,22 @@
 """SSD WAV entry point and adapter for the Release 3 Worker context."""
 
-from contextlib import nullcontext
+from contextlib import suppress
 from dataclasses import dataclass
-import fcntl
 import gc
 from importlib.util import find_spec
+import json
+import math
 import os
+import signal
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
-from time import sleep
 from uuid import uuid4
 
 import numpy as np
 import soundfile as sf
 
+from ..release3.contracts import V3Artifact
 from ..storage import SSD
 from .budget import MatcherError, check_budget, check_pressure, check_watermark
 from .dsp import integrated_lufs, render_preset, true_peak_dbtp
@@ -38,23 +40,6 @@ class FileMatch:
     rendered_lufs: float
     rendered_true_peak: float
     rendered_subbass_db: float | None
-
-
-@dataclass(frozen=True)
-class _Artifact:
-    role: str
-    path: Path
-    media_type: str
-
-
-def _artifact(role, path, media_type):
-    try:
-        from ..release3.contracts import V3Artifact
-    except ModuleNotFoundError as exc:
-        if exc.name not in ("studio_worker.release3", "studio_worker.release3.contracts"):
-            raise
-        V3Artifact = _Artifact
-    return V3Artifact(role=role, path=path, media_type=media_type)
 
 
 def _vocal_or_mix(scope, source, reference, ssd, checkpoint, device, stage_runner, **fit_options):
@@ -82,19 +67,8 @@ def _vocal_or_mix(scope, source, reference, ssd, checkpoint, device, stage_runne
     if stage_runner is not None:
         return stage_runner("mix_matcher.fit", MODEL_ID, f"mix-matcher-afx-rep-{device}-fp32-v1", fit)
 
-    # Coordinate with both the existing Worker and future V3 model-owning processes.
-    lock = ssd.path("tmp/studiohub-model.lock")
-    lock.parent.mkdir(exist_ok=True)
-    with lock.open("ab") as stream:
-        while True:
-            fit_options["check_cancelled"]()
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                sleep(0.1)
-        with ssd.inference_lock():
-            return fit()
+    with ssd.model_stage_lock(fit_options["check_cancelled"]):
+        return fit()
 
 
 def _native_render(cli, source_path, preset_path, rendered_path, check_cancelled):
@@ -111,7 +85,9 @@ def _native_render(cli, source_path, preset_path, rendered_path, check_cancelled
                         except subprocess.TimeoutExpired:
                             continue
                 except BaseException:
-                    process.terminate()
+                    with suppress(ProcessLookupError):
+                        process.terminate()
+                        process.send_signal(signal.SIGCONT)
                     try:
                         process.wait(timeout=1)
                     except subprocess.TimeoutExpired:
@@ -258,7 +234,25 @@ def run(request, ctx):
                         preset_id=f"reference-fit-{uuid4().hex}",
                         require_reference_renderer=True, check_cancelled=ctx.check_cancelled,
                         emit=ctx.emit, stage_runner=ctx.run_stage)
-    artifacts = [_artifact("preset", result.preset_path, "application/json")]
+    artifacts = [V3Artifact("preset", result.preset_path, "application/json")]
+    report = result.preset_path.with_name("fit-report.json")
+    measurements = {
+        "source_lufs": result.fit.source_lufs,
+        "reference_lufs": result.fit.reference_lufs,
+        "target_lufs": result.preset["target_lufs"],
+        "rendered_lufs": result.rendered_lufs,
+        "rendered_true_peak_dbtp": result.rendered_true_peak,
+        "rendered_subbass_db": result.rendered_subbass_db,
+    }
+    report.write_text(json.dumps({
+        "scope": result.preset["scope"],
+        "mastering_controls": result.fit.mastering_controls,
+        "measurements": {
+            key: float(value) if value is not None and math.isfinite(value) else None
+            for key, value in measurements.items()
+        },
+    }, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    artifacts.append(V3Artifact("fit_report", report, "application/json"))
     if result.preview_path is not None:
-        artifacts.append(_artifact("mix_preview", result.preview_path, "audio/wav"))
+        artifacts.append(V3Artifact("mix_preview", result.preview_path, "audio/wav"))
     return artifacts

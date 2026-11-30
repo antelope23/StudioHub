@@ -117,7 +117,8 @@
       "operations": ["super_resolution", "universr"],
       "input_rates_hz": [8000, 12000, 16000, 24000],
       "sample_rate_hz": 48000,
-      "request_options": ["audio_chunk_duration_sec=6"]
+      "output_hop_frames": 512,
+      "request_options": ["audio_chunk_duration_sec=5.98401"]
     },
     "mossformer2": {
       "backend": "metal",

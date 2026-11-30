@@ -99,6 +99,20 @@ def test_venv_python_link_survives_a_mount_path_change(provisioning):
     assert subprocess.run([str(python)], check=False).returncode == 0
 
 
+def test_v3_python_setup_uses_the_same_external_environment(provisioning):
+    root, env, _, log = provisioning
+    script = SETUP.with_name("setup_v3_deps.sh")
+    result = subprocess.run(["/bin/bash", str(script), "--python-only"], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    install, install_env = calls[-1]
+    assert Path(install[install.index("--python") + 1]) == root / ".venv/bin/python"
+    assert Path(install_env["UV_CACHE_DIR"]).is_relative_to(root)
+    requirements = Path(install[install.index("--requirement") + 1]).read_text()
+    for dependency in ("requirements.txt", "torch==2.15.0", "onnxruntime==1.27.0", "ctc-forced-aligner", "mlx-audio"):
+        assert dependency in requirements
+
+
 def test_rejects_internal_volume_before_creating_directories(provisioning):
     root, env, disk_info, log = provisioning
     disk_info.write_bytes(plistlib.dumps({"Internal": True, "MountPoint": str(root)}))

@@ -3,6 +3,7 @@
 #include "VocalPhaseMeter.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <memory>
@@ -128,9 +129,52 @@ struct Storage {
 };
 
 struct Renderer {
+    struct PreparedPreset {
+        std::unique_ptr<StudioVocalPresetProcessor, decltype(&studio_vocal_preset_processor_destroy)>
+            processor{nullptr, studio_vocal_preset_processor_destroy};
+    };
+
+    static_assert(std::atomic<PreparedPreset *>::is_always_lock_free &&
+                  std::atomic<double>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
     std::unique_ptr<StudioVocalStrip, decltype(&studio_vocal_destroy)> strip{studio_vocal_create(), studio_vocal_destroy};
     std::unique_ptr<Storage> storage;
     VocalPhaseMeter meter;
+    std::atomic<PreparedPreset *> pendingPreset{nullptr}, retiredPreset{nullptr};
+    PreparedPreset *activePreset = nullptr;
+    std::atomic<double> presetTail{-1};
+    std::atomic<bool> resetPreset{false};
+
+    ~Renderer() { releasePresets(); }
+
+    void publish(std::unique_ptr<PreparedPreset> preset) noexcept {
+        delete retiredPreset.exchange(nullptr, std::memory_order_acq_rel);
+        const auto *processor = preset->processor.get();
+        const double tail = processor ? studio_vocal_preset_tail(processor) : -1;
+        delete pendingPreset.exchange(preset.release(), std::memory_order_acq_rel);
+        presetTail.store(tail, std::memory_order_release);
+    }
+
+    void releasePresets() noexcept {
+        delete pendingPreset.exchange(nullptr);
+        delete retiredPreset.exchange(nullptr);
+        delete activePreset;
+        activePreset = nullptr;
+        presetTail.store(-1, std::memory_order_relaxed);
+        resetPreset.store(false, std::memory_order_relaxed);
+    }
+
+    void beginPresetBlock() noexcept {
+        if (!retiredPreset.load(std::memory_order_acquire)) {
+            if (auto *next = pendingPreset.exchange(nullptr, std::memory_order_acq_rel)) {
+                if (activePreset) retiredPreset.store(activePreset, std::memory_order_release);
+                activePreset = next;
+                if (!next->processor) studio_vocal_request_reset(strip.get());
+            }
+        }
+        if (resetPreset.exchange(false, std::memory_order_acq_rel) && activePreset) {
+            studio_vocal_preset_reset(activePreset->processor.get());
+        }
+    }
 
     static UInt32 offsetFor(const AudioTimeStamp *time, AUEventSampleTime requested,
                            UInt32 previous, UInt32 frames) noexcept {
@@ -159,7 +203,14 @@ struct Renderer {
 
         float *const left = storage->left();
         float *const right = storage->right();
+        const float inputPeak = VocalPhaseMeter::peak(left, right, frames);
+        beginPresetBlock();
+        auto *processor = activePreset ? activePreset->processor.get() : nullptr;
         auto renderSlice = [&](UInt32 start, UInt32 end) {
+            if (processor) {
+                const bool bypass = studio_vocal_get_parameter(strip.get(), STUDIO_VOCAL_BYPASS) > 0;
+                return studio_vocal_preset_process(processor, left + start, right ? right + start : nullptr, end - start, bypass);
+            }
             return studio_vocal_process(strip.get(), left + start, right ? right + start : nullptr, end - start);
         };
         UInt32 position = 0;
@@ -175,7 +226,7 @@ struct Renderer {
                                             event->parameter.value, ramp ? event->parameter.rampDurationSampleFrames : 0);
         }
         hasOutput |= renderSlice(position, frames);
-        if (right && frames != 0) meter.submit(left, right, frames);
+        meter.submit(inputPeak, left, right, frames);
         if (hasOutput) *flags &= ~kAudioUnitRenderAction_OutputIsSilence;
         else *flags |= kAudioUnitRenderAction_OutputIsSilence;
         return storage->write(output, frames);
@@ -189,6 +240,43 @@ struct VocalAURender {
 
 StudioVocalStrip *VocalAUStrip(VocalAURender *render) { return render->renderer->strip.get(); }
 float VocalAUCorrelation(VocalAURender *render) { return render->renderer->meter.correlation(); }
+void VocalAUPollIPC(VocalAURender *render, const char *socketPath) { render->renderer->meter.pollIPC(socketPath); }
+
+bool VocalAULoadPreset(VocalAURender *render, const StudioVocalPreset *preset, const char *modelRoot,
+                      double rate, char *error, size_t capacity) {
+    auto &renderer = *render->renderer;
+    if (!renderer.storage) return false;
+    try {
+        auto prepared = std::make_unique<Renderer::PreparedPreset>();
+        auto *processor = studio_vocal_preset_prepare(preset, modelRoot, rate, renderer.storage->channels,
+                                                      renderer.storage->maximumFrames, error, capacity);
+        if (!processor) return false;
+        prepared->processor.reset(processor);
+        renderer.publish(std::move(prepared));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool VocalAUUseManualPreset(VocalAURender *render) {
+    try {
+        render->renderer->publish(std::make_unique<Renderer::PreparedPreset>());
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void VocalAUReclaimPreset(VocalAURender *render) {
+    delete render->renderer->retiredPreset.exchange(nullptr, std::memory_order_acq_rel);
+}
+
+double VocalAUTailTime(VocalAURender *render) {
+    auto &renderer = *render->renderer;
+    const double tail = renderer.presetTail.load(std::memory_order_acquire);
+    return tail >= 0 ? tail : studio_vocal_tail_time(renderer.strip.get());
+}
 
 bool VocalAUPrepare(VocalAURender *render, double rate, UInt32 channels, UInt32 maxFrames,
                     bool interleavedInput, bool interleavedOutput) {
@@ -198,7 +286,6 @@ bool VocalAUPrepare(VocalAURender *render, double rate, UInt32 channels, UInt32 
     try {
         auto storage = std::make_unique<Storage>(channels, maxFrames, interleavedInput, interleavedOutput);
         if (!studio_vocal_prepare(renderer.strip.get(), rate, channels, maxFrames)) return false;
-        if (channels == 2) renderer.meter.start();
         renderer.storage = std::move(storage);
         return true;
     } catch (...) {
@@ -210,6 +297,7 @@ bool VocalAUPrepare(VocalAURender *render, double rate, UInt32 channels, UInt32 
 void VocalAURelease(VocalAURender *render) {
     auto &renderer = *render->renderer;
     renderer.meter.stop();
+    renderer.releasePresets();
     renderer.storage.reset();
     studio_vocal_release(renderer.strip.get());
 }
@@ -227,7 +315,6 @@ void VocalAUConnectParameters(VocalAURender *render, AUParameterTree *tree) {
 @implementation StudioHubVocalNativeUnit {
     VocalAURender *_vocalRender;
     AUInternalRenderBlock _nativeRender;
-    AURenderContextObserver _nativeContextObserver;
 }
 
 - (instancetype)initWithComponentDescription:(AudioComponentDescription)description
@@ -245,9 +332,6 @@ void VocalAUConnectParameters(VocalAURender *render, AUParameterTree *tree) {
                                           const AURenderEvent *event, AURenderPullInputBlock __unsafe_unretained pullInput) {
             return owner->render(flags, time, frames, bus, output, event, pullInput);
         };
-        _nativeContextObserver = ^(const AudioUnitRenderContext *context) {
-            owner->meter.observe(context ? (__bridge void *)context->workgroup : nullptr);
-        };
     } catch (...) {
         if (error) *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:kAudio_MemFullError userInfo:nil];
         return nil;
@@ -257,10 +341,10 @@ void VocalAUConnectParameters(VocalAURender *render, AUParameterTree *tree) {
 
 - (VocalAURender *)vocalRender { return _vocalRender; }
 - (AUInternalRenderBlock)internalRenderBlock { return _nativeRender; }
-- (AURenderContextObserver)renderContextObserver { return _nativeContextObserver; }
 - (void)reset {
     [super reset];
     studio_vocal_request_reset(VocalAUStrip(_vocalRender));
+    _vocalRender->renderer->resetPreset.store(true, std::memory_order_release);
 }
 - (void)dealloc { delete _vocalRender; }
 

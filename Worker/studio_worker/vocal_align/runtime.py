@@ -3,9 +3,11 @@
 import ctypes
 import os
 import resource
+import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 
 from .warp import AlignmentError
 
@@ -78,6 +80,7 @@ def run_child(command, check_cancelled, *, env=None, pass_fds=(), stdout=2, stde
                 finished, status, usage = os.wait4(child.pid, os.WNOHANG)
                 if finished:
                     child.returncode = os.waitstatus_to_exitcode(status)
+                    check_cancelled()
                     # Capture the child's lifetime peak even when it spikes between two polls.
                     check_memory(_rss_bytes(usage))
                     return child.returncode
@@ -86,7 +89,9 @@ def run_child(command, check_cancelled, *, env=None, pass_fds=(), stdout=2, stde
                 time.sleep(0.025)
         except BaseException:
             if child.returncode is None:
-                child.terminate()
+                with suppress(ProcessLookupError):
+                    child.terminate()
+                    child.send_signal(signal.SIGCONT)
                 try:
                     child.wait(timeout=2)
                 except subprocess.TimeoutExpired:

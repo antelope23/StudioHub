@@ -8,10 +8,12 @@ import signal
 import subprocess
 import sys
 from contextlib import suppress
-from dataclasses import dataclass
 from pathlib import Path
+from time import sleep
 
 from ..storage import SSD
+from ..release3.contracts import V3Artifact
+from ..release3.runtime import physical_bytes
 
 
 WORKER_ROOT = Path(__file__).resolve().parents[2]
@@ -27,19 +29,6 @@ class CreativeError(RuntimeError):
 def read_catalog():
     with CATALOG.open(encoding="utf-8") as file:
         return json.load(file)
-
-
-try:
-    from ..release3.contracts import V3Artifact
-except ModuleNotFoundError as exc:
-    if exc.name not in {"studio_worker.release3", "studio_worker.release3.contracts"}:
-        raise
-
-    @dataclass(frozen=True)
-    class V3Artifact:
-        role: str
-        path: Path
-        media_type: str
 
 
 def allow_model(model, commercial_safe_only):
@@ -137,7 +126,7 @@ def run_child(argv, *, cwd, env, ctx, on_line):
     guard.check()
     with subprocess.Popen(
         argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        pass_fds=_stage_lock_fds(ssd),
+        pass_fds=getattr(ctx, "stage_lock_fds", ()) or _stage_lock_fds(ssd),
     ) as process, selectors.DefaultSelector() as reader:
         # The app uses the inherited Worker process group for recording pause and cancellation.
         reader.register(process.stdout, selectors.EVENT_READ)
@@ -146,7 +135,7 @@ def run_child(argv, *, cwd, env, ctx, on_line):
             while True:
                 ctx.check_cancelled()
                 ssd_path(ssd, cwd)
-                guard.check(process.pid)
+                guard.check(process.pid, parent_bytes=physical_bytes())
                 for key, _ in reader.select(timeout=0.15):
                     block = os.read(key.fd, 65_536)
                     if not block:
@@ -157,11 +146,13 @@ def run_child(argv, *, cwd, env, ctx, on_line):
                     for line in lines:
                         on_line(line.decode("utf-8", errors="replace"))
                 if not reader.get_map():
-                    if process.poll() is not None:
+                    finished, status, usage = os.wait4(process.pid, os.WNOHANG)
+                    if finished:
+                        process.returncode = os.waitstatus_to_exitcode(status)
+                        guard.check(process.pid, parent_bytes=physical_bytes(), exit_rss=usage.ru_maxrss)
                         break
                     # stdout can close before the process exits.
-                    with suppress(subprocess.TimeoutExpired):
-                        process.wait(timeout=0.15)
+                    sleep(.05)
             if buffered:
                 on_line(buffered.decode("utf-8", errors="replace"))
             ctx.check_cancelled()
@@ -225,7 +216,7 @@ def run_mlx_stage(ctx, stage, model_id, payload, on_progress):
     return ctx.run_stage(f"creative_ai.{stage}", model_id, model["profile_id"], body)
 
 
-def valid_wav(path, *, sample_rate=None, frames=None, channels=None):
+def valid_wav(path, *, sample_rate=None, frames=None, channels=None, check_cancelled=lambda: None):
     import numpy as np
     import soundfile as sf
 
@@ -235,8 +226,12 @@ def valid_wav(path, *, sample_rate=None, frames=None, channels=None):
                     or file.channels not in (1, 2) or (channels and file.channels != channels)
                     or (sample_rate and file.samplerate != sample_rate) or (frames and file.frames != frames)):
                 raise ValueError("Unexpected format, sample rate, channels or length.")
-            count = sum(len(block) for block in file.blocks(blocksize=65_536, dtype="float32", always_2d=True)
-                        if np.isfinite(block).all())
+            count = 0
+            for block in file.blocks(blocksize=65_536, dtype="float32", always_2d=True):
+                check_cancelled()
+                if not np.isfinite(block).all():
+                    raise ValueError("Audio contains non-finite samples.")
+                count += len(block)
             if count != file.frames:
                 raise ValueError("Audio is truncated or contains non-finite samples.")
     except (OSError, ValueError, sf.LibsndfileError) as exc:

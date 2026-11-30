@@ -2,10 +2,19 @@ import fcntl
 import os
 import subprocess
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from time import sleep
 
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "Scripts"
+_MODEL_LOCK = "tmp/studiohub-model.lock"
+_LEGACY_LOCK = ".studiohub-inference.lock"
+_inherited_locks = ContextVar("studiohub_inference_locks", default=())
+
+
+def inference_lock_fds():
+    return _inherited_locks.get()
 
 
 class SSD:
@@ -47,9 +56,34 @@ class SSD:
 
     @contextmanager
     def inference_lock(self):
-        with self.path(".studiohub-inference.lock").open("ab") as lock:
+        with self.path(_LEGACY_LOCK).open("ab") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise RuntimeError("An inference or conversion job is already running on this SSD.") from exc
-            yield
+            token = _inherited_locks.set((lock.fileno(),))
+            try:
+                yield
+            finally:
+                _inherited_locks.reset(token)
+
+    @contextmanager
+    def model_stage_lock(self, checkpoint):
+        """Serialize V3 stages and interoperate with legacy Worker jobs."""
+        canonical = self.path(_MODEL_LOCK)
+        canonical.parent.mkdir(exist_ok=True)
+        with canonical.open("ab") as model, self.path(_LEGACY_LOCK).open("ab") as legacy:
+            for handle in (model, legacy):
+                while True:
+                    checkpoint()
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        sleep(.10)
+            fds = (model.fileno(), legacy.fileno())
+            token = _inherited_locks.set(fds)
+            try:
+                yield fds
+            finally:
+                _inherited_locks.reset(token)

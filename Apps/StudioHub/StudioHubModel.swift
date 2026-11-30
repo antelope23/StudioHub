@@ -3,6 +3,7 @@ import Observation
 import StudioAudioCapture
 import StudioLibrary
 import StudioMLBridge
+import StudioPitchEditor
 import Synchronization
 
 struct StudioNotice {
@@ -17,6 +18,8 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     let stem = StemStudio()
     let camp = CampTools()
     let auv3 = StudioAUv3()
+    let vocalMixLab = VocalMixLab()
+    let vocalStrip = VocalStripSettings()
 
     var tab: StudioTab = .beats
     private(set) var preferences = StudioPreferences.load()
@@ -33,6 +36,9 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     @ObservationIgnored private var bridge: StudioMLBridge?
     @ObservationIgnored private var ssdTask: Task<Void, Never>?
     @ObservationIgnored private var hudPanel: NSPanel?
+    @ObservationIgnored private var isQuitting = false
+
+    var commercialSafeOnly: Bool { preferences.commercialSafeOnly ?? false }
 
     var ssdRoot: URL? {
         if case .online(let root) = ssdStatus { return root }
@@ -56,6 +62,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         camp.configure(chatID: preferences.campChatID)
         camp.setProjectFolder(resolve(preferences.lyrics))
         configureBounce()
+        vocalStrip.startMeterBroker()
         capture.start()
         recordingTask = Task { [weak self] in
             await monitor.start()
@@ -70,6 +77,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func prepareToQuit() async {
+        isQuitting = true
         camp.prepareToQuit()
         stem.cancel()
         stem.connectInspector(nil)
@@ -77,17 +85,19 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         recordingTask?.cancel()
         recordingRoute.install(nil)
         beats.connect(root: nil, folder: nil, downloads: nil, recording: false)
+        await vocalMixLab.cancelAndWait()
         await beats.waitForConnection()
         await stem.waitForRender()
         await stem.waitForInspection()
         await auv3.cancelImportAndWait()
+        vocalStrip.stopMeterBroker()
         await monitor?.stop()
         await capture.stop()
     }
 
     func chooseSSD() {
         chooseFolder(title: "Choose the StudioHub SSD root", startingAt: ssdRoot) { [weak self] folder in
-            guard let self, !stem.isBusy else { return }
+            guard let self, !stem.isBusy, !vocalMixLab.isBusy else { return }
             do {
                 let location = try SSDBookmark(root: folder)
                 if preferences.ssd?.identity != location.identity { preferences.beatsRelativePath = "Beats" }
@@ -236,9 +246,57 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func renderStems() {
-        guard let bridge, ssdRoot != nil, let identity = preferences.ssd?.identity else { return }
+        guard !vocalMixLab.isBusy, let bridge, ssdRoot != nil,
+              let identity = preferences.ssd?.identity else { return }
         stem.render(using: bridge, catalog: beats, ssdIdentity: identity,
                     keepIntermediateStems: preferences.keepIntermediateStems ?? false)
+    }
+
+    func setCommercialSafeOnly(_ enabled: Bool) {
+        preferences.commercialSafeOnly = enabled
+        preferences.save()
+        bridge?.setCommercialSafeOnly(enabled)
+    }
+
+    func renderV3(_ request: WorkerV3Request, tool: VocalMixLab.Tool,
+                  cleanup: @escaping @MainActor () -> Void = {}) {
+        guard !isQuitting, let bridge, ssdRoot != nil else {
+            vocalMixLab.report(StudioMLBridgeError.ssdOffline.localizedDescription, for: tool)
+            cleanup()
+            return
+        }
+        guard !vocalMixLab.isBusy, !stem.isBusy else {
+            vocalMixLab.report(StudioMLBridgeError.busy.localizedDescription, for: tool)
+            cleanup()
+            return
+        }
+        stem.connectInspector(nil)
+        vocalMixLab.render(request, tool: tool, using: bridge, before: {
+            await self.stem.waitForInspection()
+            await self.beats.setSeparationActive(true)
+        }, after: {
+            await self.beats.setSeparationActive(false)
+            if !self.isQuitting, self.bridge === bridge, self.ssdRoot != nil {
+                self.stem.connectInspector(bridge)
+            }
+        }, cleanup: cleanup)
+    }
+
+    func renderPitchBounce(_ bounce: NeuralPitchBounceRequest) {
+        let staging = bounce.inputWAV.deletingLastPathComponent()
+        let volume = try? staging.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier as? NSObject
+        renderV3(.init(
+            input: bounce.inputWAV,
+            operation: .pitchEditor(.init(pitchCurve: bounce.pitchCurve, modifiedF0: bounce.modifiedF0,
+                                          warpMap: bounce.warpMap)),
+            commercialSafeOnly: commercialSafeOnly, id: bounce.id
+        ), tool: .pitch) {
+            guard let volume, staging.lastPathComponent == bounce.id,
+                  staging.deletingLastPathComponent().lastPathComponent == "pitch_editor",
+                  let current = try? staging.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier,
+                  volume.isEqual(current) else { return }
+            try? FileManager.default.removeItem(at: staging)
+        }
     }
 
     func openUserGuide() {
@@ -278,6 +336,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
                                                      environment: StudioWorkerEnvironment.values)
                 guard !Task.isCancelled else { return }
                 self?.bridge = bridge
+                bridge.setCommercialSafeOnly(self?.commercialSafeOnly ?? false)
                 self?.recordingRoute.install(bridge)
                 let updates = await bridge.ssdStatuses()
                 for await status in updates {
@@ -292,8 +351,9 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     private func updateSSD(_ status: SSDStatus) {
+        if status != ssdStatus { vocalMixLab.clearSSDResults() }
         ssdStatus = status
-        stem.connectInspector(ssdRoot == nil ? nil : bridge)
+        stem.connectInspector(ssdRoot == nil || vocalMixLab.isBusy ? nil : bridge)
         capture.ssdRoot = ssdRoot
         configureBeats()
         configureBounce()

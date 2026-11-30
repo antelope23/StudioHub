@@ -10,7 +10,8 @@ public:
     // Preparation reads the capture and warms an independent mono model for each channel.
     static std::unique_ptr<NAM> load(const char* path, double hostSampleRate, uint32_t channelCount,
                                      uint32_t maximumFrames, float referenceDBu, float inputTrimDB = 0,
-                                     float outputTrimDB = 0, bool useLiteModel = false);
+                                     float outputTrimDB = 0, bool useLiteModel = false,
+                                     bool requireNativeRateA2 = false);
     ~NAM();
 
     void process(float* const* channels, uint32_t frameCount) noexcept;

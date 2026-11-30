@@ -8,6 +8,7 @@ let package = Package(
     products: [
         .library(name: "StudioVocalDSP", targets: ["CStudioVocalDSP"]),
         .executable(name: "studio-stretch-cli", targets: ["StudioStretchCLI"]),
+        .executable(name: "studio-preset-render-cli", targets: ["StudioPresetRenderCLI"]),
     ],
     targets: [
         .target(
@@ -25,8 +26,10 @@ let package = Package(
             ],
             linkerSettings: [.linkedFramework("Accelerate")]
         ),
-        .executableTarget(name: "StudioStretchCLI", dependencies: ["CStudioVocalDSP"]),
-        .testTarget(name: "StudioVocalDSPTests", dependencies: ["CStudioVocalDSP"]),
+        .target(name: "StudioAudioCLI"),
+        .executableTarget(name: "StudioStretchCLI", dependencies: ["CStudioVocalDSP", "StudioAudioCLI"]),
+        .executableTarget(name: "StudioPresetRenderCLI", dependencies: ["CStudioVocalDSP", "StudioAudioCLI"]),
+        .testTarget(name: "StudioVocalDSPTests", dependencies: ["CStudioVocalDSP", "StudioAudioCLI"]),
     ],
     cxxLanguageStandard: .cxx20
 )

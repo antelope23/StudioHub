@@ -1,6 +1,5 @@
 """Discover local model profiles and run one isolated, SSD-backed model stage."""
 
-import fcntl
 import hashlib
 import importlib.util
 import json
@@ -171,14 +170,9 @@ def infer(profile, paths, results, transcript, language, work, ssd, ctx):
     if hasattr(ctx, "run_stage"):
         def gated_body():
             lock_fd = getattr(ctx, "model_lock_fd", None)
-            body((lock_fd,) if lock_fd is not None else ())
+            body(getattr(ctx, "stage_lock_fds", ()) or ((lock_fd,) if lock_fd is not None else ()))
 
         ctx.run_stage(stage, profile.model_id, "onnx-cpu-v1", gated_body)
     else:
-        lock_path = ssd.path("tmp/studiohub-model.lock")
-        with lock_path.open("ab") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise AlignmentError("stage_failed", "Another model stage is running on the StudioHub SSD.") from exc
-            body((lock.fileno(),))
+        with ssd.model_stage_lock(ctx.check_cancelled) as fds:
+            body(fds)

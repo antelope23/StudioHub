@@ -15,14 +15,7 @@ fi
 if (( $# == 1 )); then
     app="$(cd -- "$1" && pwd -P)"
     extension="$app/Contents/PlugIns/StudioHubMeterAU.appex"
-    /usr/bin/codesign --verify --strict "$extension"
-fi
-
-# These are the Audio Component Registrar's per-user cache files.
-cache="$HOME/Library/Caches/AudioUnitCache"
-rm -f -- "$cache/com.apple.audiounits.cache" "$cache/com.apple.audiounits.sandboxed.cache"
-
-if (( $# == 1 )); then
+    /usr/bin/codesign --verify --strict -R='anchor apple generic' "$extension"
     /usr/bin/pluginkit -a "$extension"
 fi
 

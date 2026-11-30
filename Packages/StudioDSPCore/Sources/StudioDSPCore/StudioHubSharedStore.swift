@@ -76,6 +76,10 @@ public struct StudioHubSharedStore: Sendable {
 
     /// Pass the AU bundle explicitly when the plug-in is loaded by another application.
     public init(bundle: Bundle = .main) throws {
+        try self.init(containerURL: Self.appGroupContainerURL(bundle: bundle))
+    }
+
+    public static func appGroupContainerURL(bundle: Bundle = .main) throws -> URL {
         guard let id = bundle.object(forInfoDictionaryKey: "StudioHubAppGroupID") as? String,
               id.hasSuffix(".com.studiohub.shared"), !id.hasPrefix("$("), id != ".com.studiohub.shared" else {
             throw StoreError.missingAppGroupIdentifier
@@ -83,7 +87,7 @@ public struct StudioHubSharedStore: Sendable {
         guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) else {
             throw StoreError.unavailableContainer
         }
-        try self.init(containerURL: container)
+        return container
     }
 
     // The App Group resolver creates the root. Keeping this entry point internal also

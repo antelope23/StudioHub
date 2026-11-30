@@ -9,6 +9,9 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
+import soundfile as sf
+
 from .assets import _verify
 from .audio import audio_info
 from .runtime import (CreativeError, Progress, child_environment, install_artifacts, open_job,
@@ -44,7 +47,21 @@ def _trace_fraction(line):
     return None
 
 
-def audio_cpp_bridge(ctx: V3JobContext, *, operation: str, model_id: str, input_path: Path, output_path: Path) -> Path:
+def _restore_frame_grid(path, source, sample_rate, hop):
+    expected = round(source.frames * sample_rate / source.samplerate)
+    with sf.SoundFile(path, mode="r+") as output:
+        missing = expected - output.frames
+        if output.channels != 1 or not 0 <= missing < hop:
+            raise CreativeError("stage_failed", f"Unexpected native output length: {output.frames}/{expected} frames.")
+        if missing:
+            # The native iSTFT drops its final partial hop. Internal chunk starts
+            # are hop-aligned so only the final edge needs padding.
+            output.seek(output.frames)
+            output.write(np.zeros(missing, dtype=np.float32))
+
+
+def audio_cpp_bridge(ctx: V3JobContext, *, operation: str, model_id: str, input_path: Path, output_path: Path,
+                     reference_path: Path | None = None, request_options=None, on_progress=None) -> Path:
     """Render inside the V3 work directory, raising unsupported_backend to allow fallback.
 
     For VC/SVC, stage the voice reference at ``ctx.work_dir / 'reference.wav'``.
@@ -81,16 +98,17 @@ def audio_cpp_bridge(ctx: V3JobContext, *, operation: str, model_id: str, input_
 
     stage = f"{model['module']}.audio_cpp"
     task = model.get("operation_tasks", {}).get(operation, model["task"])
-    extra = []
-    for option in model.get("request_options", ()):
-        extra.extend(("--request-option", option))
+    options = dict(option.split("=", 1) for option in model.get("request_options", ()))
+    options.update(request_options or {})
+    extra = [item for key, value in options.items() for item in ("--request-option", f"{key}={value}")]
     if model.get("requires_reference"):
-        reference = ssd_path(ssd, work / "reference.wav")
-        if not reference.is_file():
+        reference = ssd_path(ssd, reference_path if reference_path is not None else work / "reference.wav")
+        if not reference.is_relative_to(work) or not reference.is_file():
             _fallback(ctx, f"The {model_id} profile needs a staged reference.wav.")
         extra.extend(("--voice-ref", str(reference)))
 
     progress = Progress(ctx)
+    report = on_progress if on_progress is not None else lambda fraction: progress.emit(stage, fraction, model=model_id)
 
     with tempfile.TemporaryDirectory(dir=work, prefix="audio-cpp-") as scratch:
         cwd = Path(scratch)
@@ -98,7 +116,13 @@ def audio_cpp_bridge(ctx: V3JobContext, *, operation: str, model_id: str, input_
 
         def body():
             ctx.check_cancelled()
-            _verify(ssd_path(ssd, gguf), digest)
+            status = gguf.stat()
+            fingerprint = (gguf, digest, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+            verified = getattr(ctx, "verified_assets", None)
+            if verified is None or fingerprint not in verified:
+                _verify(ssd_path(ssd, gguf), digest)
+                if verified is not None:
+                    verified.add(fingerprint)
             source_info = audio_info(source)
             if source_info.format not in {"WAV", "WAVEX", "RF64"}:
                 _fallback(ctx, "The audio.cpp profile needs a WAV input.")
@@ -110,17 +134,20 @@ def audio_cpp_bridge(ctx: V3JobContext, *, operation: str, model_id: str, input_
             argv = [str(binary), "--task", task, "--family", model["family"], "--model", str(directory),
                     "--backend", "metal", "--audio", str(source), "--out", str(partial), "--out-format", "float32",
                     "--log", "--load-progress", "1", *extra]
-            progress.emit(stage, 0.0, model=model_id)
+            report(0.0)
 
             def on_line(line):
                 print(line, file=sys.stderr)
                 fraction = _trace_fraction(line)
                 if fraction is not None:
-                    progress.emit(stage, fraction, model=model_id)
+                    report(fraction)
 
             run_child(argv, cwd=cwd, env=child_environment(ssd.root), ctx=ctx, on_line=on_line)
-            valid_wav(ssd_path(ssd, partial), sample_rate=model.get("sample_rate_hz"))
-            progress.emit(stage, 0.98, model=model_id)
+            out_rate = model.get("sample_rate_hz")
+            valid_wav(ssd_path(ssd, partial), sample_rate=out_rate, check_cancelled=ctx.check_cancelled)
+            if hop := model.get("output_hop_frames"):
+                _restore_frame_grid(partial, source_info, out_rate, hop)
+            report(0.98)
 
         ctx.run_stage(stage, model_id, model["profile_id"], body)
         output, = install_artifacts(ctx, ssd, output.parent, (partial,))

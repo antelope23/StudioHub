@@ -48,7 +48,7 @@ public protocol PitchTimeStretchBackend: Sendable {
 public struct PitchRenderEngine: Sendable {
     let backend: any PitchTimeStretchBackend
 
-    public init(backend: any PitchTimeStretchBackend = LocalPitchPreviewBackend()) {
+    public init(backend: any PitchTimeStretchBackend = SignalsmithPitchTimeStretchBackend()) {
         self.backend = backend
     }
 

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <vector>
 
 namespace {
 
@@ -206,6 +207,183 @@ bool studio_vocal_stretch_render_offline(double sampleRate, size_t channels,
             written += count;
         }
         engine.flush(InterleavedOutput{output + bodyFrames * channels, channels}, static_cast<int>(tailFrames));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+namespace {
+
+struct SampleAnchor {
+    size_t source, destination;
+};
+
+bool sampleMap(double rate, size_t frames, const StudioVocalWarpAnchor *anchors, size_t count,
+               std::vector<SampleAnchor> *samples, size_t &length) {
+    if (!supportedFormat(rate, 1) || frames == 0 || frames > maxOfflineFrames) return false;
+    if (count == 0) {
+        if (samples) *samples = {{0, 0}, {frames, frames}};
+        length = frames;
+        return true;
+    }
+    if (!anchors || count < 2 || anchors[count - 1].kind != anchors[count - 2].kind) return false;
+    if (samples) samples->reserve(count);
+    const double duration = frames / rate;
+    double sourceSeconds = -1, destinationSeconds = -1;
+    SampleAnchor previous{};
+    for (size_t i = 0; i < count; ++i) {
+        const auto &anchor = anchors[i];
+        if (!(anchor.src_sec >= 0 && anchor.src_sec <= duration && anchor.src_sec > sourceSeconds
+              && anchor.dst_sec >= 0 && anchor.dst_sec > destinationSeconds
+              && anchor.kind >= STUDIO_VOCAL_BREATH && anchor.kind <= STUDIO_VOCAL_VOWEL)) return false;
+        const double destination = std::round(anchor.dst_sec * rate);
+        if (destination > maxOfflineFrames) return false;
+        const SampleAnchor next{static_cast<size_t>(std::round(anchor.src_sec * rate)),
+                                static_cast<size_t>(destination)};
+        if (next.source > frames || (i != 0 && (next.source <= previous.source ||
+                                                next.destination <= previous.destination))) return false;
+        if (samples) samples->push_back(next);
+        sourceSeconds = anchor.src_sec;
+        destinationSeconds = anchor.dst_sec;
+        previous = next;
+    }
+    length = previous.destination;
+    return true;
+}
+
+bool validPoints(const StudioVocalStretchPoint *points, size_t count, double duration) {
+    if (count == 0) return true;
+    if (!points || points[0].src_sec != 0) return false;
+    double preceding = -1;
+    for (size_t i = 0; i < count; ++i) {
+        const auto &point = points[i];
+        if (!(point.src_sec > preceding && point.src_sec <= duration
+              && std::isfinite(point.semitones) && std::isfinite(point.formant_semitones))) return false;
+        preceding = point.src_sec;
+    }
+    return true;
+}
+
+void applyCurve(StretchEngine &engine, StudioVocalWarpOptions options, const StudioVocalStretchPoint *points,
+                size_t count, size_t &current, double sourceSeconds, double rate) {
+    double pitch = 0, formants = 0;
+    if (count > 0) {
+        while (current + 1 < count && points[current + 1].src_sec <= sourceSeconds) ++current;
+        const auto &left = points[current];
+        pitch = left.semitones;
+        formants = left.formant_semitones;
+        if (current + 1 < count) {
+            const auto &right = points[current + 1];
+            const double fraction = (sourceSeconds - left.src_sec) / (right.src_sec - left.src_sec);
+            pitch = std::lerp(pitch, right.semitones, fraction);
+            formants = std::lerp(formants, right.formant_semitones, fraction);
+        }
+    }
+    // Outside the FFT's usable range a larger shift cannot resolve another
+    // frequency bin. Keep the library's internal bin-to-int casts representable.
+    const double semitones = std::clamp(options.pitch_semitones + pitch, -180.0, 180.0);
+    const double formantOctaves = std::clamp(std::log2(options.formant_factor) + formants / 12, -20.0, 20.0);
+    engine.setTransposeSemitones(static_cast<float>(semitones), static_cast<float>(options.tonality_limit_hz / rate));
+    engine.setFormantFactor(static_cast<float>(std::exp2(formantOctaves)), true);
+}
+
+}
+
+size_t studio_vocal_warp_frame_count(double rate, size_t frames, const StudioVocalWarpAnchor *anchors, size_t count) {
+    size_t length = 0;
+    return sampleMap(rate, frames, anchors, count, nullptr, length) ? length : 0;
+}
+
+bool studio_vocal_warp_render(double rate, size_t channels, StudioVocalWarpOptions options,
+                              const StudioVocalWarpAnchor *anchors, size_t anchorCount,
+                              const StudioVocalStretchPoint *points, size_t pointCount,
+                              const float *input, size_t inputFrames, float *output,
+                              size_t outputStart, size_t outputFrames, bool (*cancelled)(void)) {
+    if (!supportedFormat(rate, channels) || !std::isfinite(options.pitch_semitones)
+        || !(options.tonality_limit_hz >= 0 && options.tonality_limit_hz <= rate / 2)
+        || !(options.formant_factor > 0 && std::isfinite(options.formant_factor))
+        || outputFrames == 0 || outputFrames > maxOfflineFrames ||
+        !validBuffers(input, inputFrames, output, outputFrames, channels)
+        || !validPoints(points, pointCount, inputFrames / rate)) return false;
+
+    try {
+        size_t length = 0;
+        std::vector<SampleAnchor> samples;
+        if (!sampleMap(rate, inputFrames, anchors, anchorCount, &samples, length)
+            || outputStart > length || outputFrames > length - outputStart) return false;
+
+        const auto first = samples.front();
+        const auto last = samples.back();
+        const size_t end = outputStart + outputFrames;
+        const size_t start = std::max(first.destination, outputStart);
+        if (cancelled && cancelled()) return false;
+        std::fill_n(output, (std::min(start, end) - outputStart) * channels, 0.0f);
+        if (end <= start) return true;
+
+        const bool unitWarp = std::all_of(samples.begin(), samples.end(), [first](SampleAnchor anchor) {
+            return anchor.source - first.source == anchor.destination - first.destination;
+        });
+        const bool unshifted = options.pitch_semitones == 0 && options.formant_factor == 1
+            && (pointCount == 0 || std::all_of(points, points + pointCount, [](StudioVocalStretchPoint point) {
+                return point.semitones == 0 && point.formant_semitones == 0;
+            }));
+        if (unitWarp && unshifted) {
+            for (size_t dst = start; dst < end; ++dst) {
+                if (cancelled && dst % offlineChunkFrames == 0 && cancelled()) return false;
+                const size_t src = first.source + dst - first.destination;
+                for (size_t channel = 0; channel < channels; ++channel) {
+                    const float sample = input[src * channels + channel];
+                    output[(dst - outputStart) * channels + channel] = std::isfinite(sample) ? sample : 0;
+                }
+            }
+            return true;
+        }
+
+        StretchEngine engine{0x5368};
+        if (options.vocal_mode) configure(engine, rate, channels, false);
+        else engine.presetDefault(static_cast<int>(channels), static_cast<float>(rate));
+        const size_t hop = engine.intervalSamples();
+        const size_t delay = engine.outputLatency();
+        const size_t inputLookahead = engine.inputLatency();
+        const size_t sampleLimit = last.source - first.source + inputLookahead + engine.seekLength();
+        std::vector<float> scratch(hop * channels);
+        InterleavedInput source{input + first.source * channels, last.source - first.source, channels};
+
+        const auto playbackRate = [](SampleAnchor left, SampleAnchor right) {
+            return static_cast<double>(right.source - left.source) / (right.destination - left.destination);
+        };
+        // Seed the first analysis window with its input lookahead. After that,
+        // move its center along the piecewise-linear source map and discard the
+        // synthesis latency. The model sees one continuous signal at each anchor.
+        engine.seek(source, engine.inputLatency(), playbackRate(first, samples[1]));
+        source.offset = inputLookahead;
+        size_t segment = 0, control = 0;
+        for (size_t at = first.destination; at < end + delay;) {
+            if (cancelled && cancelled()) return false;
+            while (segment + 2 < samples.size() && at >= samples[segment + 1].destination) ++segment;
+            const auto left = samples[segment];
+            const auto right = samples[segment + 1];
+            const double speed = playbackRate(left, right);
+            const size_t next = std::min(at + hop, at < right.destination ? right.destination : last.destination + delay);
+            const size_t count = next - at;
+            const double sourceFrame = left.source + (at - left.destination) * speed;
+            applyCurve(engine, options, points, pointCount, control, std::min(sourceFrame, double(last.source)) / rate, rate);
+            const double nextSource = (left.source - first.source) + (next - left.destination) * speed;
+            const size_t consumed = static_cast<size_t>(std::min<double>(sampleLimit, inputLookahead + std::round(nextSource)));
+            engine.process(source, static_cast<int>(consumed - source.offset),
+                           InterleavedOutput{scratch.data(), channels}, static_cast<int>(count));
+            source.offset = consumed;
+            const size_t copyStart = std::max(at, start + delay);
+            const size_t copyEnd = std::min(next, end + delay);
+            if (copyStart < copyEnd) {
+                const size_t copied = (copyEnd - copyStart) * channels;
+                const float *from = scratch.data() + (copyStart - at) * channels;
+                if (!std::all_of(from, from + copied, [](float value) { return std::isfinite(value); })) return false;
+                std::copy_n(from, copied, output + (copyStart - delay - outputStart) * channels);
+            }
+            at = next;
+        }
         return true;
     } catch (...) {
         return false;

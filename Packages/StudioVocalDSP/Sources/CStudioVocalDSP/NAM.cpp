@@ -434,7 +434,7 @@ NAM::~NAM() = default;
 
 std::unique_ptr<NAM> NAM::load(const char* path, double hostSampleRate, uint32_t channelCount,
                                uint32_t maximumFrames, float referenceDBu, float inputTrimDB,
-                               float outputTrimDB, bool useLiteModel)
+                               float outputTrimDB, bool useLiteModel, bool requireNativeRateA2)
 {
     require(path && *path, "Choose a .nam capture file");
     require(channelCount == 1 || channelCount == 2, "NAM requires mono or stereo audio");
@@ -461,6 +461,14 @@ std::unique_ptr<NAM> NAM::load(const char* path, double hostSampleRate, uint32_t
     require(modelRate > 0, "NAM model rate must be an integer between 32 and 384 kHz");
 
     const auto& config = selected.at("config");
+    if (requireNativeRateA2) {
+        require(modelRate == hostRate, "NAM A2 capture rate does not match the preset sample rate");
+#if defined(NAM_ENABLE_A2_FAST)
+        require(nam::wavenet::a2_fast::is_a2_shape(config, nullptr), "Preset saturation requires a NAM A2 capture");
+#else
+        throw std::invalid_argument("This build does not include the NAM A2 fast path");
+#endif
+    }
     const auto shape = validateWaveNet(config);
     const auto& rawWeights = selected.at("weights");
     require(rawWeights.is_array() && rawWeights.size() == shape.weightCount, "NAM WaveNet weight count does not match its configuration");

@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import soundfile as sf
 
+from ..release3.audio_cpp_bridge import audio_cpp_bridge
+from ..release3.contracts import V3Artifact
 from .audio import (SAMPLE_RATE, ChunkPlan, has_reverb_tail, normalize, phase_correlation,
                     pre_filter, read_mono, resample, stereo_bus, studio_post_dsp, write_wav)
 from .choir import ChoirPart, articulation, choir_parts, layer_f0, parse_chords, parse_key
@@ -16,13 +18,6 @@ from .pitch import F0_RATE, SweetspotAnalyzer, VocalRange, mask_f0, merge_f0, sa
 from .post import render_preset
 from .stages import BACKENDS, Runtime
 from .warp import build_warp_map, render_warp, stretch_fallback
-
-
-@dataclass(frozen=True)
-class V3Artifact:
-    role: str
-    path: Path
-    media_type: str
 
 
 @dataclass(frozen=True)
@@ -42,6 +37,7 @@ class JobOptions:
     f0_backend: str
     chunk_seconds: int
     render_mix: bool
+    export_dry: bool
     studio_post: bool
     source_air: bool
     post_preset: Path | None
@@ -130,6 +126,9 @@ def _options(request, runtime):
     source_air = _flag(options, "blend_source_air")
     post_preset = _file(options["post_preset"]) if "post_preset" in options else None
     render_mix = _flag(options, "render_mix", choir is None or studio_post or post_preset is not None)
+    export_dry = _flag(options, "export_individual_dry", True)
+    if not render_mix and not export_dry:
+        raise ValueError("Enable either render_mix or export_individual_dry.")
     if (studio_post or post_preset) and not render_mix:
         raise ValueError("Studio post-processing requires a voice_mix export.")
     if source_air and not studio_post:
@@ -151,7 +150,7 @@ def _options(request, runtime):
     elif "few_shot_steps" in options:
         raise ValueError("few_shot_steps requires few_shot_inputs.")
 
-    return JobOptions(tuple(voices), parts, key, chords, choir is not None, f0_backend, chunk_seconds, render_mix,
+    return JobOptions(tuple(voices), parts, key, chords, choir is not None, f0_backend, chunk_seconds, render_mix, export_dry,
                       studio_post, source_air, post_preset, seed, training_inputs, training_steps)
 
 
@@ -203,9 +202,15 @@ class RenderStages:
         directory = self.directory / f"reference-{len(self.reference_cache)}"
         audio = pre_filter(read_mono(path))
         pitch = self.pitch(audio, directory)
+        result = self._prepare_reference(audio, pitch, rate, directory)
+        self.reference_cache[key] = result
+        return result
+
+    def _prepare_reference(self, audio, pitch, rate, directory):
         target = VocalRange.from_f0(pitch)
         if target is None:
-            raise VoiceLabError("invalid_request", f"No confident pitch in reference: {path.name}")
+            raise VoiceLabError("invalid_request", "No confident pitch in the reference audio.")
+        directory.mkdir(exist_ok=True)
         maximum = 10 * F0_RATE
         if len(pitch) > maximum:
             count = np.r_[0, np.cumsum(pitch > 0)]
@@ -216,7 +221,6 @@ class RenderStages:
         wav = write_wav(directory / "reference.wav", resample(normalize(audio), SAMPLE_RATE, rate), rate)
         f0 = directory / "reference-f0.npy"
         np.save(f0, pitch, allow_pickle=False)
-        self.reference_cache[key] = (wav, f0, target)
         return wav, f0, target
 
     def reference(self, voice):
@@ -251,6 +255,32 @@ class RenderStages:
         self.runtime.run(identifier, stage, tasks, params, directory, seconds=self.seconds,
                          sample_rate=rate, variant=variant, backends=backends)
         return [self.runtime.volume.path(task["output"]) for task in tasks]
+
+    def native_lead(self, voice, source, directory):
+        rate = voice.model.sample_rate_hz
+        reference = read_mono(voice.reference, rate)
+        path = write_wav(directory / "reference.wav", reference[:10 * rate], rate)
+        jobs = self._chunks(source, rate, directory)
+        enhanced = []
+        for i, job in enumerate(jobs):
+            converted = directory / f"soulx-{i:04}.wav"
+            seed = (self.options.seed + i) % 2**32
+            audio_cpp_bridge(self.runtime.ctx, operation="voice_conversion", model_id="soulx-singer",
+                             input_path=job["input"], output_path=converted, reference_path=path,
+                             request_options={"seed": seed}, on_progress=lambda fraction: _progress(
+                                 self.runtime.ctx, "soulx", .08 + .12 * (i + fraction) / len(jobs),
+                                 completed_chunks=i, total_chunks=len(jobs)))
+            info = sf.info(converted)
+            audio = read_mono(converted, rate)
+            # The SVC decoder quantizes its output to 50 Hz frames.
+            if info.samplerate != rate or info.channels != 1 or abs(len(audio) - job["frames"]) > rate // 50:
+                raise VoiceLabError("stage_failed", "SoulX returned the wrong rate or padded chunk size.")
+            padded = np.pad(audio, (0, max(0, job["frames"] - len(audio))))[:job["frames"]]
+            write_wav(converted, padded, rate)
+            enhanced.append({"input": converted, "seed": seed, "output_rate": SAMPLE_RATE,
+                             "frames": SAMPLE_RATE * self.seconds})
+        blocks = self._batch(voice.model, "universr", enhanced, {}, directory, ".wav")
+        return ChunkPlan(SAMPLE_RATE, len(source), self.seconds).join(read_mono(block) for block in blocks)
 
     def convert(self, voice, source, pitch, references, directory, random_seed, adapted):
         model = voice.model
@@ -354,10 +384,24 @@ def _render(request, runtime, options, directory, published):
     if has_reverb_tail(filtered):
         runtime.warning("reverb_detected", "The source has a detectable reverb tail. Dry vocals work best.")
     stages = RenderStages(runtime, options, directory)
-    _progress(ctx, "pitch", .08)
-    pitch = stages.pitch(filtered, directory / "lead-pitch")
     source = normalize(filtered)
-    kinds = articulation(filtered, pitch) if options.choir else None
+    native = None
+    first = options.voices[0]
+    if (hasattr(ctx, "request") and first.model.id == "soulx-singer-svc" and not options.choir
+            and "f0_backend" not in request.options and not options.source_air):
+        native_dir = directory / "native-lead"
+        native_dir.mkdir()
+        try:
+            _progress(ctx, "soulx", .08)
+            native = stages.native_lead(first, source, native_dir)
+        except Exception as error:
+            if getattr(error, "code", None) not in {"unsupported_backend", "license_tier_blocked"}:
+                raise
+            runtime.warning("native_fallback", str(error))
+    if native is None:
+        _progress(ctx, "pitch", .08)
+        pitch = stages.pitch(filtered, directory / "lead-pitch")
+        kinds = articulation(filtered, pitch) if options.choir else None
     trained = None
     if options.few_shot_inputs:
         _progress(ctx, "train", .15)
@@ -373,25 +417,29 @@ def _render(request, runtime, options, directory, published):
         _progress(ctx, "render_layer", .25 + .65 * index / len(options.parts),
                   completed_models=index, total_models=len(options.parts))
         voice = options.voices[index % len(options.voices)]
-        references, target_range = stages.reference(voice)
-        sweetspot = SweetspotAnalyzer().analyze(pitch, target_range)
-        pitch_seed, warp_seed = map(int, np.random.SeedSequence([options.seed, index]).generate_state(2))
-        conditioned = layer_f0(pitch, sweetspot.semitones, part, options.key, options.chords, seed=pitch_seed)
         layer_dir = directory / f"layer-{index+1:02}"
         layer_dir.mkdir()
-        dry = stages.convert(voice, source, conditioned, references, layer_dir, pitch_seed, trained)
+        if native is None:
+            references, target_range = stages.reference(voice)
+            sweetspot = SweetspotAnalyzer().analyze(pitch, target_range)
+            pitch_seed, warp_seed = map(int, np.random.SeedSequence([options.seed, index]).generate_state(2))
+            conditioned = layer_f0(pitch, sweetspot.semitones, part, options.key, options.chords, seed=pitch_seed)
+            dry = stages.convert(voice, source, conditioned, references, layer_dir, pitch_seed, trained)
+        else:
+            dry = native
         warp = None
         if options.choir:
             warp = build_warp_map(len(dry), kinds, vowel_ms=part.vowel_ms, consonant_ms=part.consonant_ms, seed=warp_seed)
             dry = render_warp(dry, warp, part.formant_st, layer_dir, runtime)
 
         name = f"voice_{index+1:02}.wav"
-        write_wav(export / name, dry)
-        files.append(("dry_voice", name, "audio/wav"))
+        dry_path = write_wav((export if options.export_dry else layer_dir) / name, dry)
+        if options.export_dry:
+            files.append(("dry_voice", name, "audio/wav"))
         layout.append({"path": name, "name": part.name, "pan": part.pan, "gain_db": part.gain_db,
                        "start_frame": 0, "model_id": voice.model.id})
         if options.render_mix:
-            mix_path = export / name
+            mix_path = dry_path
             if options.studio_post:
                 air = None
                 if options.source_air and _matches_register(pitch, conditioned):
@@ -412,8 +460,9 @@ def _render(request, runtime, options, directory, published):
             metadata["phase_correlation"] = phase_correlation(mix)
         write_wav(export / "voice_mix.wav", mix)
         files.append(("voice_mix", "voice_mix.wav", "audio/wav"))
-    (export / "voice_layers.json").write_text(json.dumps(metadata, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
-    files.append(("voice_layout", "voice_layers.json", "application/json"))
+    if options.export_dry:
+        (export / "voice_layers.json").write_text(json.dumps(metadata, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
+        files.append(("voice_layout", "voice_layers.json", "application/json"))
     runtime.checkpoint()
     _progress(ctx, "ready", .99)
     export.rename(published)

@@ -235,3 +235,45 @@ private func requestJSON(_ request: WorkerRequest) throws -> [String: Any] {
     let data = try JSONEncoder().encode(request)
     return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
 }
+
+@Test func v3PitchBounceEncodesAbsoluteF0AndWarpPaths() throws {
+    let root = URL(fileURLWithPath: "/Volumes/Z Slim/StudioHub/tmp/pitch_editor/take")
+    let request = WorkerV3Request(
+        input: root.appendingPathComponent("lead 50%.wav"),
+        operation: .pitchEditor(.init(
+            pitchCurve: root.appendingPathComponent("pitch-curve.json"),
+            modifiedF0: root.appendingPathComponent("modified-f0.json"),
+            warpMap: root.appendingPathComponent("warp-map.json")
+        ))
+    )
+    let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    let options = try #require(json["options"] as? [String: String])
+    #expect(json["action"] as? String == "v3")
+    #expect(json["module"] as? String == "pitch_editor")
+    #expect(json["input"] as? String == root.path + "/lead 50%.wav")
+    #expect(options["pitch_curve"] == root.path + "/pitch-curve.json")
+    #expect(options["modified_f0"] == root.path + "/modified-f0.json")
+    #expect(options["warp_map"] == root.path + "/warp-map.json")
+}
+
+@Test func v3NDJSONUsesTheActionBeforeDecodingWorkerPayload() throws {
+    var parser = WorkerNDJSONParser()
+    let events = try parser.append(Data(("""
+        {"id":"match","action":"v3","module":"mix_matcher","event":"progress","stage":"mix_matcher.fit","progress":0.42,"completed_chunks":3,"total_chunks":8}
+        {"id":"match","action":"v3","module":"mix_matcher","event":"result","output_dir":"/Volumes/Z Slim/StudioHub/outputs/v3/job","progress":1.0,"artifacts":[{"role":"preset","path":"/Volumes/Z Slim/StudioHub/outputs/v3/job/reference.json","media_type":"application/json"}]}
+        {"id":"other","action":"v3","module":"vocal_rescue","event":"error","code":"license_tier_blocked","message":"The model is restricted."}
+        """ + "\n").utf8))
+    #expect(events.count == 3)
+    guard case .v3Progress(let progress) = events[0].payload,
+          case .result(.v3(let result)) = events[1].payload else {
+        Issue.record("Expected V3 progress and artifacts")
+        return
+    }
+    #expect(events[0].v3Module == .mixMatcher)
+    #expect(progress.stage == "mix_matcher.fit")
+    #expect(progress.completedChunks == 3)
+    #expect(result.artifacts.first?.role == "preset")
+    #expect(result.artifacts.first?.mediaType == .json)
+    #expect(events[2].v3Module == .sunoRescue)
+    #expect(events[2].errorCode == "license_tier_blocked")
+}

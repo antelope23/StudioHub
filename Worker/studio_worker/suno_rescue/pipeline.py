@@ -3,12 +3,18 @@
 import tempfile
 from pathlib import Path
 
+import numpy as np
+import soundfile as sf
+
 from ..audio import SAMPLE_RATE as ROFORMER_RATE, combine
+from ..release3.audio_cpp_bridge import audio_cpp_bridge
+from ..release3.contracts import V3Artifact, V3Error
+from ..release3.profiles import admit_license
 from ..storage import SSD
-from .audio import STUDIO_RATE, reject_sustained_notes, transcode
+from .audio import STUDIO_RATE, limit_bandwidth, overlap_add, reject_sustained_notes, transcode
 from .catalog import APOLLO, DEEFFECT, DEREVERB, KARAOKE, MOSSFORMER, UNIVERSR, VOCAL_REFERENCE, Catalog
 from .macos import supervise
-from .runtime import BackendError, run_stage_process, validate_mps_watermark
+from .runtime import BackendError, MemoryBudgetError, run_stage_process, validate_mps_watermark
 
 
 SPECTRAL = "suno-spectral-rescue"
@@ -19,6 +25,9 @@ MODES = {
     DRY_LEAD: "Dry Lead Extract",
     SPEECH: "Dry Rap Speech Rescue",
 }
+V3_MODES = {"suno": SPECTRAL, "dirty_vocal": DRY_LEAD, "dry_rap": SPEECH}
+METAL = {APOLLO: ("restore", "apollo"), MOSSFORMER: ("enhance", "mossformer2"),
+         UNIVERSR: ("super_resolution", "universr")}
 
 
 def _boolean(request, name, default=False):
@@ -46,13 +55,14 @@ def _destination(ssd, requested, source, mode):
 
 
 class Render:
-    def __init__(self, catalog, scratch, supervisor, emit, stages, input_sr):
+    def __init__(self, catalog, scratch, supervisor, emit, stages, input_sr, ctx=None):
         self.catalog = catalog
         self.scratch = scratch
         self.supervisor = supervisor
         self.emit = emit
         self.stages = stages
         self.input_sr = input_sr
+        self.ctx = ctx
         self.position = 0
         self.peak = 0
 
@@ -67,13 +77,12 @@ class Render:
             return 0.05 + 0.90 * (self.position + fraction) / self.stages
 
         self.emit({**progress, "progress": overall(0)})
-        weights, config = self.catalog.materialize(model_id, self.emit)
         output = self.scratch / f"{model_id}.wav"
         spec = {
             "id": model_id, "backend": entry["backend"], "architecture": entry.get("architecture"),
             "native_stem": entry.get("native_stem"), "sample_rate": entry["sample_rate"],
             "chunk_seconds": entry.get("chunk_seconds", 10), "overlap_seconds": entry.get("overlap_seconds", 2),
-            "weights": str(weights), "config": str(config), "input": str(source), "output": str(output),
+            "input": str(source), "output": str(output),
         }
         if model_id == UNIVERSR:
             spec["input_sr"] = self.input_sr
@@ -88,21 +97,87 @@ class Render:
             self.emit({**progress, "progress": overall(fraction), "backend": spec["backend"],
                        "completed_chunks": completed, "total_chunks": total, "eta_sec": eta})
 
-        try:
-            peak = run_stage_process(spec, self.scratch, self.supervisor, on_chunk)
-        except BackendError as exc:
-            if spec["backend"] != "mlx-roformer":
-                raise
-            self.emit({"event": "warning", "code": "roformer_fallback", "model": model_id, "message": str(exc)})
-            output.unlink(missing_ok=True)
-            spec["backend"] = "pymss-cpu"
-            peak = run_stage_process(spec, self.scratch, self.supervisor, on_chunk)
+        if self.ctx is not None and model_id in METAL:
+            spec["backend"] = "audio_cpp"
+            try:
+                self._native(spec, output, source, on_chunk)
+                self.position += 1
+                return output
+            except Exception as exc:
+                if getattr(exc, "code", None) not in {"unsupported_backend", "license_tier_blocked"}:
+                    raise
+                output.unlink(missing_ok=True)
+                spec["backend"] = entry["backend"]
+                self.emit({"event": "warning", "code": "native_fallback", "model": model_id, "message": str(exc)})
+
+        def python_stage():
+            if self.ctx is None:
+                weights, config = self.catalog.materialize(model_id, self.emit)
+            else:
+                weights, config = self.catalog.materialize(model_id, self.emit,
+                                                           local_only=entry["license"] == "LicenseRef-Unpublished")
+                spec["v3"] = True
+            spec.update(weights=str(weights), config=str(config))
+            try:
+                return run_stage_process(spec, self.scratch, self.supervisor, on_chunk)
+            except BackendError as exc:
+                if spec["backend"] != "mlx-roformer":
+                    raise
+                self.emit({"event": "warning", "code": "roformer_fallback", "model": model_id, "message": str(exc)})
+                output.unlink(missing_ok=True)
+                spec["backend"] = "pymss-cpu"
+                return run_stage_process(spec, self.scratch, self.supervisor, on_chunk)
+
+        peak = python_stage() if self.ctx is None else self.ctx.run_stage(
+            f"vocal_rescue.{model_id}", model_id, f"suno-{model_id}-fp32-v1", python_stage)
         self.peak = max(peak, self.peak)
         self.position += 1
         return output
 
+    def _native(self, spec, output, source, on_chunk):
+        operation, model = METAL[spec["id"]]
+        rate = spec["sample_rate"]
+        options = ({"input_sample_rate": self.input_sr} if model == "universr"
+                   else {"audio_chunk_duration_sec": 0})
 
-def _render(ssd, supervisor, catalog, request, mode, source, destination, emit):
+        with tempfile.TemporaryDirectory(prefix=f"metal-{model}-", dir=self.scratch) as folder:
+            inputs = Path(folder) / "input.wav"
+            rendered = Path(folder) / "rendered.wav"
+
+            def native_block(samples, input_rate):
+                sf.write(inputs, samples, input_rate, subtype="FLOAT")
+                rendered.unlink(missing_ok=True)
+                audio_cpp_bridge(self.ctx, operation=operation, model_id=model, input_path=inputs,
+                                 output_path=rendered, request_options=options, on_progress=lambda _: None)
+                audio, sample_rate = sf.read(rendered, dtype="float32", always_2d=True)
+                if sample_rate != rate or audio.shape[1] != samples.shape[1]:
+                    raise V3Error("stage_failed", f"{model} returned an unexpected audio rate or channel count.")
+                return audio
+
+            def predict(block):
+                self.ctx.check_cancelled()
+                if not block.any():
+                    return block
+                if model == "universr":
+                    low = limit_bandwidth(block, self.input_sr).astype(np.float32, copy=False)
+                    left = native_block(low[:, :1], self.input_sr)
+                    if block.shape[1] == 1:
+                        audio = left
+                    else:
+                        right = left if np.array_equal(low[:, 0], low[:, 1]) else native_block(low[:, 1:], self.input_sr)
+                        audio = np.concatenate((left, right), axis=1)
+                else:
+                    audio = native_block(block, rate)
+                if abs(len(audio) - len(block)) > rate // 100:
+                    raise V3Error("stage_failed", f"{model} returned the wrong duration for a padded chunk.")
+                if len(audio) < len(block):
+                    audio = np.pad(audio, ((0, len(block) - len(audio)), (0, 0)))
+                return audio[:len(block)]
+
+            overlap_add(source, output, spec["chunk_seconds"], 2, predict, on_chunk)
+
+
+def _render(ssd, supervisor, catalog, request, mode, source, destination, emit, ctx=None):
     source_is_vocals = _boolean(request, "source_is_vocals")
     deeffect = _boolean(request, "deeffect")
     use_universr = _boolean(request, "universr", mode == SPECTRAL)
@@ -117,7 +192,20 @@ def _render(ssd, supervisor, catalog, request, mode, source, destination, emit):
     if type(wav_bits) is not int or wav_bits not in (24, 32):
         raise ValueError("wav_bits must be 32 (float) or 24 (PCM).")
 
-    with tempfile.TemporaryDirectory(prefix="suno-rescue-", dir=ssd.path("tmp")) as folder:
+    if ctx is not None and ctx.request.commercial_safe_only:
+        models = [MOSSFORMER] if mode == SPEECH else [KARAOKE, DEREVERB]
+        if mode != SPEECH and not source_is_vocals:
+            models.append(VOCAL_REFERENCE)
+        if deeffect:
+            models.append(DEEFFECT)
+        if mode == SPECTRAL:
+            models.append(APOLLO)
+        if use_universr:
+            models.append(UNIVERSR)
+        for model in models:
+            admit_license(catalog.models[model], True)
+
+    with tempfile.TemporaryDirectory(prefix="suno-rescue-", dir=ssd.path("tmp") if ctx is None else ctx.work_dir) as folder:
         scratch = Path(folder)
         emit({"event": "progress", "stage": "decode", "progress": 0.0})
         mono = mode == SPEECH
@@ -125,7 +213,7 @@ def _render(ssd, supervisor, catalog, request, mode, source, destination, emit):
                         check=supervisor.check)
         stage_count = (1 + use_universr if mono else
                        2 + (not source_is_vocals) + deeffect + (2 if mode == SPECTRAL else 0))
-        render = Render(catalog, scratch, supervisor, emit, stage_count, input_sr)
+        render = Render(catalog, scratch, supervisor, emit, stage_count, input_sr, ctx)
         if mono:
             reject_sustained_notes(mix, supervisor.check)
             clean = render.predict(MOSSFORMER, mix)
@@ -162,6 +250,41 @@ def _render(ssd, supervisor, catalog, request, mode, source, destination, emit):
         "mode": mode, "output_dir": str(destination), "sample_rate_hz": STUDIO_RATE, "wav_bits": wav_bits,
         "peak_memory_bytes": render.peak, "stems": {name: str(destination / f"{name}.wav") for name in stems},
     }
+
+
+class _StageSupervisor:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.ssd = ctx.ssd
+
+    def check(self):
+        self.ctx.check_cancelled()
+
+    def input_active(self):
+        disk = self.ctx.supervisor
+        return disk is not None and disk.input_active()
+
+
+def run(request, ctx):
+    options = request.options.copy()
+    mode = options.get("mode", "dirty_vocal")
+    if not isinstance(mode, str) or (mode not in V3_MODES and mode not in MODES):
+        raise V3Error("invalid_request", f"Unknown Suno Rescue mode: {mode!r}.")
+    mode = V3_MODES.get(mode, mode)
+    if mode == SPEECH:
+        options.setdefault("content", "dry_rap")
+    if type(options.get("wav_bits", 32)) is not int or options.get("wav_bits", 32) != 32:
+        raise V3Error("invalid_request", "V3 Suno Rescue delivers 32-bit float WAVs.")
+    supervisor = _StageSupervisor(ctx)
+    try:
+        result = _render(ctx.ssd, supervisor, Catalog(ctx.ssd), options, mode, request.input,
+                         ctx.work_dir / "rescued", ctx.emit, ctx)
+    except MemoryBudgetError as exc:
+        raise V3Error("memory_budget_exceeded", str(exc)) from exc
+    except BackendError as exc:
+        raise V3Error("unsupported_backend", str(exc)) from exc
+    return [V3Artifact("rescued_vocal" if stem in {"vocals", "vocals_lead"} else stem, Path(path), "audio/wav")
+            for stem, path in result["stems"].items()]
 
 
 def run_suno_rescue(request, progress_cb):

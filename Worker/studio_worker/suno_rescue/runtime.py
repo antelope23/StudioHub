@@ -12,6 +12,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..storage import inference_lock_fds
 from .macos import footprint
 
 
@@ -163,11 +164,11 @@ def run_stage_process(spec, directory, supervisor, on_chunk):
     if limit < MODEL_PROCESS_FLOOR:
         raise MemoryBudgetError("Suno Rescue has insufficient headroom in the worker's memory budget.")
     payload = json.dumps({**spec, "worker_limit": limit}, allow_nan=False).encode() + b"\n"
-    own_group = os.environ.get("STUDIOHUB_SUPERVISED_WORKER") != "1"
+    own_group = os.environ.get("STUDIOHUB_SUPERVISED_WORKER") != "1" and "v3" not in spec
     with subprocess.Popen(
         [str(executable), "-B", "-m", "studio_worker.suno_rescue", "--model-stage"],
         cwd=directory, env=_environment(), start_new_session=own_group,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=inference_lock_fds(),
     ) as child:
         def send(sig):
             with suppress(ProcessLookupError):
@@ -191,6 +192,7 @@ def run_stage_process(spec, directory, supervisor, on_chunk):
 
     if audit.failure is not None:
         raise audit.failure
+    supervisor.check()
     if response is not None and "error" in response:
         error = {"memory": MemoryBudgetError, "backend": BackendError}.get(response["kind"], RuntimeError)
         raise error(f"{spec['id']}: {response['error']}")

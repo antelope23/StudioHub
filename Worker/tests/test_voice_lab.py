@@ -318,13 +318,13 @@ def test_commercial_filter_rejects_nested_voice_before_any_stage(tmp_path):
     assert list(context.work_dir.iterdir()) == []
 
 
-def test_budget_rejects_profile_above_five_decimal_gb_and_unlimited_mps(monkeypatch):
+def test_budget_rejects_profile_above_five_and_a_half_decimal_gb_and_unlimited_mps(monkeypatch):
     from studio_worker.voice_lab.models import VoiceLabError
     from studio_worker.voice_lab.stages import _budget, check_positive_mps_limit
 
     assert _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0}) == (4_500_000_000, 0)
     with pytest.raises(VoiceLabError) as error:
-        _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0, "memory_budget_bytes": 5_000_000_001})
+        _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0, "memory_budget_bytes": 5_500_000_001})
     assert error.value.code == "memory_budget_exceeded"
     monkeypatch.setenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
     with pytest.raises(VoiceLabError, match="positive"):
@@ -380,7 +380,7 @@ for path in sys.argv[2:]:
         fcntl.flock(slot, fcntl.LOCK_EX)
         context.stage_lock_fd = slot.fileno()
         assert runtime.command([sys.executable, "-c", probe, str(slot.fileno()), lock_path, v3_lock], context.work_dir,
-                               budget=100_000_000, model_stage=True) == 0
+                               model_stage=True) == 0
     with lock_path.open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 

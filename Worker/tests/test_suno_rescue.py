@@ -552,12 +552,12 @@ def test_stage_environment_ignores_ambient_unbounded_mlx_settings(monkeypatch):
 def test_catalog_keeps_public_and_unverified_checkpoint_terms_distinct():
     catalog = json.loads(CATALOG_PATH.read_text())["models"]
     assert set(catalog) == {KARAOKE, DEREVERB, DEEFFECT, APOLLO, UNIVERSR, MOSSFORMER}
-    assert catalog[DEEFFECT]["license"]["spdx"] == "CC-BY-NC-SA-4.0"
-    assert catalog[APOLLO]["license"]["spdx"] is None
-    assert catalog[UNIVERSR]["license"]["spdx"] == "CC-BY-4.0"
-    assert catalog[MOSSFORMER]["license"]["spdx"] == "Apache-2.0"
+    assert catalog[DEEFFECT]["license"] == "CC-BY-NC-SA-4.0"
+    assert catalog[APOLLO]["license"] == "LicenseRef-Unpublished"
+    assert catalog[UNIVERSR]["license"] == "CC-BY-4.0"
+    assert catalog[MOSSFORMER]["license"] == "Apache-2.0"
     for model in catalog.values():
-        assert model["license"]["source"].startswith("https://")
+        assert model["license_source"].startswith("https://")
         for name in ("weights", "config"):
             assert len(bytes.fromhex(model[name]["sha256"])) == 32
 

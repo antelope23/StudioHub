@@ -60,6 +60,45 @@ bool studio_vocal_stretch_render_offline(double sample_rate, size_t channels,
                                         size_t input_frames, double duration_factor,
                                         float *output, size_t output_capacity_frames);
 
+typedef enum {
+    STUDIO_VOCAL_BREATH, STUDIO_VOCAL_CONSONANT, STUDIO_VOCAL_VOWEL
+} StudioVocalWarpKind;
+
+typedef struct {
+    double src_sec, dst_sec;
+    StudioVocalWarpKind kind;
+} StudioVocalWarpAnchor;
+
+typedef struct {
+    double src_sec, semitones, formant_semitones;
+} StudioVocalStretchPoint;
+
+typedef struct {
+    double pitch_semitones, tonality_limit_hz, formant_factor;
+    bool vocal_mode;
+} StudioVocalWarpOptions;
+
+// Strictly parse the canonical JSON array. The returned anchors live until
+// the map is destroyed. Call the frame-count helper to validate the sample grid.
+typedef struct StudioVocalWarpMap StudioVocalWarpMap;
+StudioVocalWarpMap *studio_vocal_warp_open(const char *path, char *error, size_t capacity);
+const StudioVocalWarpAnchor *studio_vocal_warp_anchors(const StudioVocalWarpMap *map, size_t *count);
+void studio_vocal_warp_destroy(StudioVocalWarpMap *map);
+
+// Pass null anchors and a zero count for an identity map.
+// Return zero when the map or sample rate is invalid.
+size_t studio_vocal_warp_frame_count(double sample_rate, size_t input_frames,
+                                    const StudioVocalWarpAnchor *anchors, size_t anchor_count);
+
+// Offline render of an absolute destination range. A supplied trajectory is
+// linear on the source axis. Its pitch and formant shifts are added to the
+// scalar controls. A null callback disables cancellation.
+bool studio_vocal_warp_render(double sample_rate, size_t channels, StudioVocalWarpOptions options,
+                              const StudioVocalWarpAnchor *anchors, size_t anchor_count,
+                              const StudioVocalStretchPoint *points, size_t point_count,
+                              const float *input, size_t input_frames, float *output,
+                              size_t output_start, size_t output_frames, bool (*cancelled)(void));
+
 #ifdef __cplusplus
 }
 #endif

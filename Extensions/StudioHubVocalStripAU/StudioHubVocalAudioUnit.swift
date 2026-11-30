@@ -91,6 +91,12 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
         var message: String?
     }
 
+    private struct PresetStatus: Sendable {
+        var requestedSlot = 0
+        var lastValidSlot = 0
+        var message: String?
+    }
+
     let assets: VocalAssets
     private let inputBus: AUAudioUnitBus
     private let outputBus: AUAudioUnitBus
@@ -102,8 +108,11 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
     // when the SwiftUI editor is closed. Render reads neither the queue nor the lock.
     private let controlQueue = DispatchQueue(label: "com.studiohub.vocal.models", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
-    private var lastRequested = -1
+    private var lastRequestedCapture = -1
+    private var lastRequestedPreset = -1
+    private var usesV1Preset = false
     private let captureStatus = OSAllocatedUnfairLock(initialState: CaptureStatus())
+    private let presetStatus = OSAllocatedUnfairLock(initialState: PresetStatus())
 
     override init(componentDescription: AudioComponentDescription,
                   options: AudioComponentInstantiationOptions = []) throws {
@@ -116,7 +125,9 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
         inputs = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inputBus])
         outputs = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outputBus])
         for (index, preset) in assets.presets.enumerated() {
-            _ = studio_vocal_register_preset(strip, UInt32(index + 1), preset.mask, preset.values)
+            if case let .legacy(mask, values) = preset.settings {
+                _ = studio_vocal_register_preset(strip, UInt32(index + 1), mask, values)
+            }
         }
         let tree = AUParameterTree.createTree(withChildren: Control.allCases.map { $0.parameter(assets: assets) })
         VocalAUConnectParameters(vocalRender, tree)
@@ -135,7 +146,7 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
         return rate > 0 ? Double(studio_vocal_latency_for_rate(rate)) / rate : 0
     }
 
-    override var tailTime: TimeInterval { studio_vocal_tail_time(strip) }
+    override var tailTime: TimeInterval { VocalAUTailTime(vocalRender) }
 
     override var shouldBypassEffect: Bool {
         get { value(.bypass) > 0 }
@@ -157,13 +168,15 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
         let prepared = controlQueue.sync {
             guard VocalAUPrepare(vocalRender, output.sampleRate, output.channelCount, maximumFramesToRender,
                                  input.isInterleaved, output.isInterleaved) else { return false }
-            if !assets.captures.isEmpty {
-                // A host can begin an offline bounce as soon as allocation returns.
-                // Prime the saved capture here so rendering never depends on the timer's first tick.
-                lastRequested = -1
+            if assets.sharedFolderAvailable {
+                // Hosts can start a bounce immediately after this method returns.
+                lastRequestedCapture = -1
+                lastRequestedPreset = -1
+                pollPreset(rate: output.sampleRate)
                 pollCapture()
                 let monitor = DispatchSource.makeTimerSource(queue: controlQueue)
-                monitor.setEventHandler { [weak self] in self?.pollCapture() }
+                let rate = output.sampleRate
+                monitor.setEventHandler { [weak self] in self?.pollControl(rate: rate) }
                 monitor.schedule(deadline: .now(), repeating: .milliseconds(25), leeway: .milliseconds(5))
                 timer = monitor
                 monitor.activate()
@@ -182,6 +195,8 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
             timer = nil
             VocalAURelease(vocalRender)
             captureStatus.withLock { $0 = CaptureStatus() }
+            presetStatus.withLock { $0 = PresetStatus() }
+            usesV1Preset = false
         }
         super.deallocateRenderResources()
     }
@@ -189,7 +204,10 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
     override var fullState: [String: Any]? {
         get {
             let captureSlot = Int(value(.nam)) - 1
-            let presetSlot = Int(value(.preset)) - 1
+            let requested = Int(value(.preset))
+            let presetSlot = presetStatus.withLock { status in
+                status.requestedSlot == requested && status.message != nil ? status.lastValidSlot : requested
+            } - 1
             let saved = SavedState(
                 version: 1,
                 capture: assets.captures.indices.contains(captureSlot) ? assets.captures[captureSlot].id : nil,
@@ -215,7 +233,11 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
             }
             // Some hosts restore session state after allocation, immediately before rendering.
             controlQueue.sync {
-                if timer != nil { pollCapture() }
+                if timer != nil {
+                    lastRequestedPreset = -1
+                    pollPreset(rate: outputBus.format.sampleRate)
+                    pollCapture()
+                }
             }
         }
     }
@@ -237,11 +259,67 @@ final class StudioHubVocalAudioUnit: StudioHubVocalNativeUnit, @unchecked Sendab
         }
     }
 
+    func presetMessage() -> String? {
+        let requested = Int(value(.preset))
+        return presetStatus.withLock { $0.requestedSlot == requested ? $0.message : nil }
+    }
+
+    private func pollControl(rate: Double) {
+        pollPreset(rate: rate)
+        pollCapture()
+        if let socket = assets.ipcSocket { VocalAUPollIPC(vocalRender, socket.path) }
+    }
+
+    private func pollPreset(rate: Double) {
+        VocalAUReclaimPreset(vocalRender)
+        let requested = Int(value(.preset))
+        guard requested != lastRequestedPreset else { return }
+        lastRequestedPreset = requested
+        if assets.presets.indices.contains(requested - 1),
+           case let .v1(file, scope) = assets.presets[requested - 1].settings {
+            var error = [CChar](repeating: 0, count: 512)
+            guard let preset = studio_vocal_preset_open(file.path, rate, &error, error.count) else {
+                updatePresetStatus(requested, error: Self.diagnostic(error))
+                return
+            }
+            defer { studio_vocal_preset_destroy(preset) }
+            guard VocalAssets.matches(preset, file: file, scope: scope), let models = assets.modelDirectory else {
+                updatePresetStatus(requested, error: "Preset ID or scope does not match its filename and folder.")
+                return
+            }
+            guard VocalAULoadPreset(vocalRender, preset, models.path, rate, &error, error.count) else {
+                updatePresetStatus(requested, error: Self.diagnostic(error))
+                return
+            }
+            usesV1Preset = true
+        } else if usesV1Preset {
+            guard VocalAUUseManualPreset(vocalRender) else {
+                updatePresetStatus(requested, error: "Could not switch to manual controls.")
+                return
+            }
+            usesV1Preset = false
+        }
+        updatePresetStatus(requested, error: nil)
+    }
+
+    private func updatePresetStatus(_ slot: Int, error: String?) {
+        presetStatus.withLock {
+            $0.requestedSlot = slot
+            if error == nil { $0.lastValidSlot = slot }
+            $0.message = error
+        }
+    }
+
+    private static func diagnostic(_ error: [CChar]) -> String {
+        let message = String(decoding: error.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return message.isEmpty ? "Could not prepare this preset." : message
+    }
+
     private func pollCapture() {
         studio_vocal_reclaim_nam(strip)
         let requested = Int(value(.nam))
-        guard requested != lastRequested else { return }
-        lastRequested = requested
+        guard requested != lastRequestedCapture else { return }
+        lastRequestedCapture = requested
         guard assets.captures.indices.contains(requested - 1) else {
             captureStatus.withLock { $0 = CaptureStatus() }
             return

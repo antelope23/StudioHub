@@ -46,7 +46,7 @@ final class StudioHubDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum StudioTab: Hashable {
-    case beats, stems, camp, settings
+    case beats, stems, vocalMix, camp, settings
 }
 
 private struct StudioWindow: View {
@@ -59,6 +59,9 @@ private struct StudioWindow: View {
             }
             Tab("Stem Studio", systemImage: "slider.horizontal.3", value: .stems) {
                 StemStudioView(model: model)
+            }
+            Tab("Vocal & Mix Lab", systemImage: "waveform.and.mic", value: .vocalMix) {
+                VocalMixLabView(model: model)
             }
             Tab("Camp Tools", systemImage: "music.mic", value: .camp) {
                 CampToolsView(model: model)

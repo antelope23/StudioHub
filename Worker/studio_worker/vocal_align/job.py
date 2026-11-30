@@ -4,12 +4,12 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
+from ..release3.contracts import V3Artifact, V3Error
 from ..storage import SSD
 from .alignment import Settings, identity, lyrics_map, textless_map
 from .audio import ANALYSIS_RATE, DELIVERY_RATE, resample_wav, wav_info
@@ -19,13 +19,6 @@ from .phonemes import Phone
 from .render import render
 from .runtime import check_memory
 from .warp import AlignmentError
-
-
-@dataclass(frozen=True, slots=True)
-class V3Artifact:
-    role: str
-    path: Path
-    media_type: str
 
 
 def _root(root):
@@ -90,7 +83,7 @@ def _maps(reference, backings, infos, settings, transcript, language, commercial
         try:
             infer(profile, model_inputs, model_outputs, transcript, language, work, ssd, ctx)
             break
-        except AlignmentError as exc:
+        except (AlignmentError, V3Error) as exc:
             automatic = settings.feature_backend == "auto" if textless else settings.mode == "auto"
             if not automatic or exc.code != "unsupported_backend":
                 raise

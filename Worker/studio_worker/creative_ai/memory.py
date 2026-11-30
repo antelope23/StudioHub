@@ -76,18 +76,18 @@ class MemoryGuard:
         mx.reset_peak_memory()
         return guard
 
-    def check(self, pid=None):
+    def check(self, pid=None, *, parent_bytes=0, exit_rss=0):
         level = memory_pressure()
         # The scheduler and MLX chunk boundaries require normal pressure. The
         # watchdog aborts an active process immediately on critical pressure.
         if level not in (1, 2) or (pid is None and level != 1):
             raise CreativeError("memory_budget_exceeded", "macOS memory pressure is elevated.")
         if pid is not None:
-            self.physical_peak = max(self.physical_peak, process_footprint(pid))
+            self.physical_peak = max(self.physical_peak, exit_rss or process_footprint(pid))
         elif self.mx is not None:
             self.physical_peak = max(self.physical_peak, process_footprint(os.getpid()))
             self.mlx_peak = max(self.mlx_peak, self.mx.get_peak_memory())
         # physical_footprint already accounts for the process's unified memory mappings.
-        peak = max(self.physical_peak, self.mlx_peak)
+        peak = max(self.physical_peak + parent_bytes, self.mlx_peak)
         if peak > self.limit:
             raise CreativeError("memory_budget_exceeded", f"Model peak of {peak} bytes exceeded the {self.limit}-byte budget.")

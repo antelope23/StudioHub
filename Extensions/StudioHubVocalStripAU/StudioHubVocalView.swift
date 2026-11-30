@@ -74,7 +74,7 @@ private struct VocalStripView: View {
                 picker(.nam, labels: ["Off"] + unit.assets.captures.map(\.title))
                 picker(.preset, labels: ["Manual"] + unit.assets.presets.map(\.title))
             }
-            if let message = unit.captureMessage() {
+            if let message = unit.presetMessage() ?? unit.captureMessage() {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(quiet)
@@ -84,7 +84,7 @@ private struct VocalStripView: View {
                     .font(.caption)
                     .foregroundStyle(quiet)
             } else if unit.assets.captures.isEmpty && unit.assets.presets.isEmpty {
-                Text("Add .nam files to nam_profiles or JSON presets to vocal_presets in the StudioHub App Group, then reinsert Vocal Strip.")
+                Text("Add JSON presets to vocal_presets or presets in the StudioHub App Group, then reinsert Vocal Strip.")
                     .font(.caption)
                     .foregroundStyle(quiet)
             }

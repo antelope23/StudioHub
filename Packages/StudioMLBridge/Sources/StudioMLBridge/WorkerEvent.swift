@@ -100,12 +100,14 @@ public struct WorkerSeparation: Decodable, Equatable, Sendable {
 public enum WorkerResult: Equatable, Sendable {
     case inspection(WorkerSource)
     case separation(WorkerSeparation)
+    case v3(WorkerV3Result)
 }
 
 public struct WorkerEvent: Decodable, Equatable, Sendable {
     public enum Payload: Equatable, Sendable {
         case source(WorkerSource)
         case progress(WorkerProgress)
+        case v3Progress(WorkerV3Progress)
         case downloadProgress(WorkerDownloadProgress)
         case warning(WorkerWarning)
         case result(WorkerResult)
@@ -113,6 +115,8 @@ public struct WorkerEvent: Decodable, Equatable, Sendable {
     }
 
     public let id: String?
+    public let v3Module: WorkerV3Module?
+    public let errorCode: String?
     public let payload: Payload
 
     private enum Kind: String, Decodable {
@@ -121,24 +125,37 @@ public struct WorkerEvent: Decodable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, event, source, message
+        case id, event, source, message, action, module, code
         case outputDirectory = "output_dir"
     }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         id = try fields.decodeIfPresent(String.self, forKey: .id)
-        switch try fields.decode(Kind.self, forKey: .event) {
+        let kind = try fields.decode(Kind.self, forKey: .event)
+        if try fields.decodeIfPresent(String.self, forKey: .action) == "v3" {
+            v3Module = try fields.decode(WorkerV3Module.self, forKey: .module)
+        } else {
+            v3Module = nil
+        }
+        errorCode = kind == .error ? try fields.decodeIfPresent(String.self, forKey: .code) : nil
+        switch kind {
         case .source:
             payload = .source(try WorkerSource(from: decoder))
         case .progress:
-            payload = .progress(try WorkerProgress(from: decoder))
+            if v3Module != nil {
+                payload = .v3Progress(try WorkerV3Progress(from: decoder))
+            } else {
+                payload = .progress(try WorkerProgress(from: decoder))
+            }
         case .downloadProgress:
             payload = .downloadProgress(try WorkerDownloadProgress(from: decoder))
         case .warning:
             payload = .warning(try WorkerWarning(from: decoder))
         case .result:
-            if fields.contains(.outputDirectory) {
+            if v3Module != nil {
+                payload = .result(.v3(try WorkerV3Result(from: decoder)))
+            } else if fields.contains(.outputDirectory) {
                 payload = .result(.separation(try WorkerSeparation(from: decoder)))
             } else {
                 payload = .result(.inspection(try fields.decode(WorkerSource.self, forKey: .source)))

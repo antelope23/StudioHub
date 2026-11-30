@@ -44,7 +44,8 @@ struct PitchRenderEngineTests {
             #expect(record["input"] as? String == request.inputWAV.path)
             #expect(record["commercial_safe_only"] as? Bool == true)
             let options = try #require(record["options"] as? [String: String])
-            #expect(Set(options.keys) == ["pitch_curve", "warp_map"])
+            #expect(Set(options.keys) == ["pitch_curve", "warp_map", "modified_f0"])
+            #expect(options["modified_f0"] == request.modifiedF0.path)
             let pitchCurve = try JSONDecoder().decode(PitchCurve.self, from: Data(contentsOf: request.pitchCurve))
             #expect(abs(pitchCurve.semitones(atSourceSeconds: 0.05) - 3) < 1e-9)
             #expect(pitchCurve.semitones(atSourceSeconds: 0.12) == 0)
@@ -79,6 +80,24 @@ struct PitchRenderEngineTests {
         let engine = PitchRenderEngine(backend: ContractTestBackend())
         let edited = try engine.renderPreview(session.snapshot(), warpMap: map, outputFrames: 960..<1_440)
         #expect(edited.samples.count == 480)
+    }
+
+    @Test func signalsmithExcerptMatchesFullWarpedPreviewIncludingTrimAndLeadingSilence() throws {
+        let session = try makeSession()
+        session.setPitch(of: session.notes[0].id, to: 59)
+        let map = try WarpMap([
+            .init(sourceSeconds: 0.01, destinationSeconds: 0.015, kind: .consonant),
+            .init(sourceSeconds: 0.1, destinationSeconds: 0.08, kind: .vowel),
+            .init(sourceSeconds: 0.2, destinationSeconds: 0.22, kind: .vowel),
+        ])
+        let engine = PitchRenderEngine(backend: SignalsmithPitchTimeStretchBackend())
+        let snapshot = session.snapshot()
+        let full = try engine.renderPreview(snapshot, warpMap: map).samples
+        let range = 704..<4_096
+        let excerpt = try engine.renderPreview(snapshot, warpMap: map, outputFrames: range).samples
+        #expect(full.count == 10_560)
+        #expect(full.prefix(720).allSatisfy { $0 == 0 })
+        #expect(excerpt == Array(full[range]))
     }
 }
 

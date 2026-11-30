@@ -6,22 +6,25 @@ import json
 import os
 import resource
 import select
+import signal
 import subprocess
 import sys
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 import soundfile as sf
 
+from ..release3.audio_cpp_bridge import audio_cpp_bridge
+from ..release3.runtime import physical_bytes
 from ..storage import SSD
 from .models import RVC, VoiceLabError, check_license, read_json, verify_provenance, verify_sha256
 
 
 DEFAULT_BUDGET = 4_500_000_000
-MAX_BUDGET = 5_000_000_000
+MAX_BUDGET = 5_500_000_000
 BACKENDS = ("mlx", "audio_cpp", "coreml", "pytorch_mps", "pytorch_cpu", "onnx_cpu")
 TARGET = {"device": "Apple M1 Pro", "unified_memory_bytes": 16 * 1024**3, "macos_version": "26.7.3"}
 
@@ -200,6 +203,22 @@ class Runtime:
 
     def run(self, model_id, stage, tasks, params, directory, *, seconds, sample_rate, variant="", backends=BACKENDS):
         unavailable = None
+        if model_id == "universr" and stage == "universr" and "audio_cpp" in backends and hasattr(self.ctx, "request"):
+            try:
+                for task in tasks:
+                    audio_cpp_bridge(self.ctx, operation="super_resolution", model_id=model_id,
+                                     input_path=task["input"], output_path=task["output"],
+                                     request_options={"input_sample_rate": 24_000, "seed": task["seed"]},
+                                     on_progress=lambda _: None)
+                    self.check_wav(task["output"], task["output_rate"], task["frames"], channels=1)
+                return
+            except Exception as error:
+                if getattr(error, "code", None) not in {"unsupported_backend", "license_tier_blocked"}:
+                    raise
+                unavailable = error
+                self.warning("native_fallback", str(error))
+                for task in tasks:
+                    self.volume.path(task["output"]).unlink(missing_ok=True)
         for profile in self.profiles(model_id, stage, seconds=seconds, sample_rate=sample_rate,
                                      variant=variant, backends=backends):
             if model_id == RVC and stage in ("acoustic", "vocoder"):
@@ -322,6 +341,9 @@ class Runtime:
 
     def command(self, args, directory, *, env=None, budget=None, model_stage=False, quiet_stdout=False):
         self.checkpoint()
+        shared_fds = getattr(self.ctx, "stage_lock_fds", ())
+        if model_stage and shared_fds:
+            return self._command(args, directory, env, budget, quiet_stdout, shared_fds)
         inherited_lock = self._stage_lock_fd() if model_stage else None
         slot = self._legacy_slot() if model_stage else nullcontext()
         with slot as legacy_lock:
@@ -352,7 +374,7 @@ class Runtime:
                 exited = bool(select.select([reader], [], [], .1)[0])
                 if budget:
                     peak = max(peak, footprint_peak(process.pid))
-                    if peak > budget:
+                    if peak + physical_bytes() > budget:
                         raise VoiceLabError("memory_budget_exceeded", f"{name} exceeded {budget} bytes.")
                 self.ctx.check_cancelled()
                 self.volume.path(self.work_dir)
@@ -362,7 +384,9 @@ class Runtime:
                         raise VoiceLabError("unsupported_backend", f"Could not measure {name} physical footprint.")
                     return status
         except BaseException:
-            process.terminate()
+            with suppress(ProcessLookupError):
+                process.terminate()
+                process.send_signal(signal.SIGCONT)
             try:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:

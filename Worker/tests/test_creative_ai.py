@@ -347,6 +347,30 @@ def test_symlink_work_path_is_rejected(job, tmp_path):
     assert raised.value.code == "ssd_unavailable"
 
 
+def test_universr_native_bridge_preserves_frame_grid_after_istft(job, monkeypatch):
+    source = job.work_dir / "source.wav"
+    sf.write(source, np.zeros(240_000, np.float32), 24_000, subtype="FLOAT")
+    binary = job.ssd_root / "bin" / "audio-cli"
+    binary.parent.mkdir()
+    binary.touch(mode=0o755)
+    directory = job.ssd_root / "models" / "gguf" / "universr"
+    directory.mkdir(parents=True)
+    gguf = b"GGUF" + b"\x03\x00\x00\x00"
+    (directory / "model.gguf").write_bytes(gguf)
+    catalog = bridge.read_catalog()
+    catalog["models"]["universr"]["weights"] = {"universr.gguf": hashlib.sha256(gguf).hexdigest()}
+    monkeypatch.setattr(bridge, "read_catalog", lambda: catalog)
+
+    def native(argv, **_):
+        cli_output = argv[argv.index("--out") + 1]
+        sf.write(cli_output, np.zeros(479_744, np.float32), 48_000, subtype="FLOAT")
+
+    monkeypatch.setattr(bridge, "run_child", native)
+    rendered = bridge.audio_cpp_bridge(job, operation="super_resolution", model_id="universr",
+                                       input_path=source, output_path=job.work_dir / "enhanced.wav")
+    assert sf.info(rendered).frames == 480_000
+
+
 def test_catalog_records_revisions_and_weight_licenses():
     path = Path(__file__).resolve().parents[1] / "presets" / "models_creative.json"
     catalog = json.loads(path.read_text())

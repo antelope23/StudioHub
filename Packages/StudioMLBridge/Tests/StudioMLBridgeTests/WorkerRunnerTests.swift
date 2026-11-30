@@ -213,6 +213,38 @@ import Testing
     await #expect(throws: StudioMLBridgeError.workerError("SSD setup failed")) { try await updates.next() }
 }
 
+@Test(.timeLimit(.minutes(1))) func v3RequestDeferredByRecordingUsesCurrentLicenseMode() async throws {
+    let fixture = try WorkerFixture()
+    defer { fixture.remove() }
+    let bridge = fixture.bridge(script: #"""
+        IFS= read -r request
+        printf '%s' "$request" > "$1/request"
+        printf '%s\n' '{"id":"job","action":"v3","module":"creative_ai","event":"error","code":"license_tier_blocked","message":"SAM-Audio is restricted."}'
+        exit 1
+        """#)
+    bridge.setDAWRecordingActive(true)
+    let job = try await bridge.start(WorkerV3Request(
+        input: fixture.request.input, operation: .creativeAI(.init(operation: .samAudio, prompt: "snare")),
+        id: "job"
+    ))
+    var updates = job.updates.makeAsyncIterator()
+    #expect(try await updates.next() == .pausedForRecording)
+    bridge.setCommercialSafeOnly(true)
+    bridge.setDAWRecordingActive(false)
+    #expect(try await updates.next() == .running)
+    guard case .event(let event)? = try await updates.next() else {
+        Issue.record("Expected the terminal V3 license error")
+        return
+    }
+    #expect(event.errorCode == "license_tier_blocked")
+    await #expect(throws: StudioMLBridgeError.v3WorkerError(code: "license_tier_blocked", message: "SAM-Audio is restricted.")) {
+        try await updates.next()
+    }
+    let requestData = try Data(contentsOf: fixture.directory.appendingPathComponent("request"))
+    let request = try #require(JSONSerialization.jsonObject(with: requestData) as? [String: Any])
+    #expect(request["commercial_safe_only"] as? Bool == true)
+}
+
 @discardableResult
 private func expectProgress(
     _ updates: inout AsyncThrowingStream<WorkerJobUpdate, Error>.Iterator

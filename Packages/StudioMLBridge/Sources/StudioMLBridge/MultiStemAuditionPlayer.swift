@@ -47,7 +47,12 @@ public final class MultiStemAuditionPlayer {
 
     /// Loads every regular WAV recursively, including the worker's `drumsep` folder.
     public func load(directory: URL) throws {
-        let nextTracks = try Self.wavFiles(in: directory).map { url in
+        try load(files: Self.wavFiles(in: directory))
+    }
+
+    /// Loads specific layers from an artifact list, without also playing a combined mix.
+    public func load(files: [URL]) throws {
+        let nextTracks = try files.map { url in
             let file = try AVAudioFile(forReading: url)
             guard file.length > 0 else {
                 throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: url])

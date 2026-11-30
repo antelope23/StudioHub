@@ -49,7 +49,8 @@ public final class StudioMLBridge: @unchecked Sendable {
     private final class Job {
         let token = UUID()
         let id: String
-        let request: Data
+        let encodeRequest: @Sendable (Bool?) throws -> Data
+        let module: WorkerV3Module?
         let isInspection: Bool
         let updates: AsyncThrowingStream<WorkerJobUpdate, Error>.Continuation
         var ssdLease: FileHandle?
@@ -57,11 +58,14 @@ public final class StudioMLBridge: @unchecked Sendable {
         var parser = WorkerNDJSONParser()
         var failure: (any Error)?
         var terminal: WorkerEvent?
+        var progress: Double = 0
 
-        init(id: String, request: Data, isInspection: Bool,
+        init(id: String, module: WorkerV3Module?, isInspection: Bool,
+             encodeRequest: @escaping @Sendable (Bool?) throws -> Data,
              updates: AsyncThrowingStream<WorkerJobUpdate, Error>.Continuation) {
             self.id = id
-            self.request = request
+            self.module = module
+            self.encodeRequest = encodeRequest
             self.isInspection = isInspection
             self.updates = updates
         }
@@ -75,6 +79,7 @@ public final class StudioMLBridge: @unchecked Sendable {
     private var diskObservers: [UUID: AsyncStream<SSDStatus>.Continuation] = [:]
     private var job: Job?
     private var recording = false
+    private var commercialSafeOnly: Bool?
 
     /// Pass the repository's Worker directory, with Scripts alongside it.
     public convenience init(
@@ -145,20 +150,43 @@ public final class StudioMLBridge: @unchecked Sendable {
     public func start(_ request: WorkerRequest) async throws -> WorkerJob {
         guard request.input.isFileURL else { throw StudioMLBridgeError.invalidInputURL }
         let data = try JSONEncoder().encode(request) + Data([0x0A])
+        return try await submit(id: request.id, isInspection: request.isInspection) { _ in data }
+    }
+
+    public func start(_ request: WorkerV3Request) async throws -> WorkerJob {
+        try await submit(id: request.id, module: request.operation.module, isInspection: false) { mode in
+            var request = request
+            if let mode { request.commercialSafeOnly = mode }
+            return try JSONEncoder().encode(request) + Data([0x0A])
+        }
+    }
+
+    /// Applies to V3 requests that have yet to reach the worker, including a job deferred for recording.
+    public func setCommercialSafeOnly(_ enabled: Bool) {
+        queue.async { self.commercialSafeOnly = enabled }
+    }
+
+    private func submit(
+        id: String, module: WorkerV3Module? = nil, isInspection: Bool,
+        encode: @escaping @Sendable (Bool?) throws -> Data
+    ) async throws -> WorkerJob {
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 continuation.resume(with: Result {
-                    try self.start(id: request.id, data: data, isInspection: request.isInspection)
+                    try self.start(id: id, module: module, isInspection: isInspection, encode: encode)
                 })
             }
         }
     }
 
-    private func start(id: String, data: Data, isInspection: Bool) throws -> WorkerJob {
+    private func start(
+        id: String, module: WorkerV3Module?, isInspection: Bool,
+        encode: @escaping @Sendable (Bool?) throws -> Data
+    ) throws -> WorkerJob {
         guard job == nil else { throw StudioMLBridgeError.busy }
         guard isSSDOnline else { throw StudioMLBridgeError.ssdOffline }
         let (stream, updates) = AsyncThrowingStream<WorkerJobUpdate, Error>.makeStream()
-        let job = Job(id: id, request: data, isInspection: isInspection, updates: updates)
+        let job = Job(id: id, module: module, isInspection: isInspection, encodeRequest: encode, updates: updates)
         let token = job.token
         let cancel: @Sendable () -> Void = { [weak self] in
             self?.queue.async { [weak self] in
@@ -225,6 +253,7 @@ public final class StudioMLBridge: @unchecked Sendable {
     private func launch(_ job: Job) {
         StudioDiagnostics.worker.notice("Starting job \(job.id, privacy: .public)")
         do {
+            let request = try job.encodeRequest(commercialSafeOnly)
             let root = try disk.beginRender()
             if let arbitration, let volume = disk.volume {
                 job.ssdLease = try arbitration.retainMount(volume, root: root)
@@ -237,7 +266,7 @@ public final class StudioMLBridge: @unchecked Sendable {
                 onExit: { status, stderr in self.processExited(status: status, stderr: stderr) }
             )
             job.process = process
-            try process.start(request: job.request)
+            try process.start(request: request)
             if job.failure == nil { job.updates.yield(.running) }
         } catch {
             StudioDiagnostics.worker.error("Job \(job.id, privacy: .public) could not start: \(error.localizedDescription, privacy: .public)")
@@ -260,6 +289,15 @@ public final class StudioMLBridge: @unchecked Sendable {
                 }
                 guard event.id == job.id else {
                     throw StudioMLBridgeError.invalidProtocol("Unexpected request ID.")
+                }
+                guard event.v3Module == job.module else {
+                    throw StudioMLBridgeError.invalidProtocol("Unexpected V3 module.")
+                }
+                if case .v3Progress(let progress) = event.payload {
+                    guard progress.fraction >= job.progress, progress.fraction < 1 else {
+                        throw StudioMLBridgeError.invalidProtocol("Invalid V3 progress.")
+                    }
+                    job.progress = progress.fraction
                 }
                 log(event, jobID: job.id)
                 switch event.payload {
@@ -304,12 +342,24 @@ public final class StudioMLBridge: @unchecked Sendable {
             finish(job, throwing: failure)
         } else if let terminal = job.terminal, case .error(let message) = terminal.payload {
             job.updates.yield(.event(terminal))
-            finish(job, throwing: StudioMLBridgeError.workerError(message))
+            if terminal.v3Module != nil, let code = terminal.errorCode {
+                finish(job, throwing: StudioMLBridgeError.v3WorkerError(code: code, message: message))
+            } else {
+                finish(job, throwing: StudioMLBridgeError.workerError(message))
+            }
         } else if status != 0 {
             finish(job, throwing: StudioMLBridgeError.workerExited(status: status, stderr: stderr))
         } else if let terminal = job.terminal {
-            job.updates.yield(.event(terminal))
-            finish(job)
+            do {
+                if case .result(.v3(let result)) = terminal.payload {
+                    guard case .online(let root) = disk.status else { throw StudioMLBridgeError.ssdOffline }
+                    try result.verifyPublished(on: root)
+                }
+                job.updates.yield(.event(terminal))
+                finish(job)
+            } catch {
+                finish(job, throwing: error)
+            }
         } else {
             finish(job, throwing: StudioMLBridgeError.missingResult(stderr: stderr))
         }
@@ -330,6 +380,8 @@ public final class StudioMLBridge: @unchecked Sendable {
         case .progress(let value):
             let stage = value.stage.rawValue
             logger.notice("Job \(jobID, privacy: .public) \(stage, privacy: .public) \(value.model ?? "", privacy: .public) model \(value.completedModels ?? 0)/\(value.totalModels ?? 0) complete, chunks \(value.completedChunks ?? 0)/\(value.totalChunks ?? 0), fraction \(value.fraction), ETA \(value.etaSeconds ?? -1) s")
+        case .v3Progress(let value):
+            logger.notice("Job \(jobID, privacy: .public) \(value.stage, privacy: .public), fraction \(value.fraction), ETA \(value.etaSeconds ?? -1) s")
         case .downloadProgress(let value):
             logger.notice("Job \(jobID, privacy: .public) download \(value.modelID, privacy: .public) \(value.downloadedBytes)/\(value.totalBytes ?? -1) bytes, \(value.speedBPS) B/s, ETA \(value.etaSeconds ?? -1) s")
         case .warning(let warning):
@@ -337,6 +389,8 @@ public final class StudioMLBridge: @unchecked Sendable {
         case .result(.separation(let result)):
             let wavCount = result.stems.count + result.drumStems.count + (result.restoredMix == nil ? 0 : 1)
             logger.notice("Job \(jobID, privacy: .public) published \(wavCount) WAV files, MIDI \(result.drumsMIDI != nil)")
+        case .result(.v3(let result)):
+            logger.notice("Job \(jobID, privacy: .public) published \(result.artifacts.count) artifacts")
         case .error(let message):
             logger.error("Job \(jobID, privacy: .public) failed: \(message, privacy: .public)")
         }
