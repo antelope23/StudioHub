@@ -11,6 +11,7 @@
 		A50000000000000000000002 /* StudioHubMeterAUFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* StudioHubMeterAUFactory.swift */; };
 		A50000000000000000000003 /* StudioHubMeterAU.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* StudioHubMeterAU.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A50000000000000000000004 /* StudioDSPCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000001 /* StudioDSPCore */; };
+		A50000000000000000000020 /* StudioDSPCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000001 /* StudioDSPCore */; };
 		A50000000000000000000005 /* StudioAudioCapture in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000002 /* StudioAudioCapture */; };
 		A50000000000000000000006 /* StudioLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000003 /* StudioLibrary */; };
 		A50000000000000000000007 /* StudioMLBridge in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000004 /* StudioMLBridge */; };
@@ -112,6 +113,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A50000000000000000000020 /* StudioDSPCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -220,6 +222,9 @@
 			dependencies = (
 			);
 			name = StudioHubMeterAU;
+			packageProductDependencies = (
+				AA0000000000000000000001 /* StudioDSPCore */,
+			);
 			productName = StudioHubMeterAU;
 			productReference = A20000000000000000000008 /* StudioHubMeterAU.appex */;
 			productType = "com.apple.product-type.app-extension";
