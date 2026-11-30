@@ -118,6 +118,13 @@ void studio_dsp_effect_destroy(StudioDSPEffect *effect);
 bool studio_dsp_effect_prepare(StudioDSPEffect *effect, uint32_t sample_rate, size_t channels);
 void studio_dsp_effect_release(StudioDSPEffect *effect);
 
+// Replace one device response (profile indices 1–5). Pass NULL for right to use
+// the left impulse on both channels. Supports up to 250 ms. Call after prepare,
+// before rendering. Invalid responses leave the profile unchanged.
+bool studio_dsp_effect_set_ir(StudioDSPEffect *effect, uint32_t profile, uint32_t response_rate,
+                              const float *left, const float *right, size_t taps);
+double studio_dsp_effect_tail_time(const StudioDSPEffect *effect);
+
 // Lock-free controls and meter reads. Reset requests take effect in the next render.
 void studio_dsp_effect_set_parameter(StudioDSPEffect *effect, uint64_t address, float value);
 float studio_dsp_effect_get_parameter(const StudioDSPEffect *effect, uint64_t address);

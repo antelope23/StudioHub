@@ -58,9 +58,21 @@ final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
             case .monoCube: "Mono Cube"
             }
         }
+
+        var storeID: String? {
+            switch self {
+            case .off: nil
+            case .carCabin: "car-cabin"
+            case .iPhone: "iphone-speaker"
+            case .airPods: "airpods"
+            case .clubSub: "club-sub"
+            case .monoCube: "mono-cube"
+            }
+        }
     }
 
     private let render: OpaquePointer
+    private var effect: OpaquePointer { StudioHubAUEffect(render) }
     private let nativeRenderBlock: AUInternalRenderBlock
     private let inputBus: AUAudioUnitBus
     private let outputBus: AUAudioUnitBus
@@ -103,7 +115,7 @@ final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
     override var channelCapabilities: [NSNumber]? { [1, 1, 2, 2] }
     override var canProcessInPlace: Bool { true }
     override var latency: TimeInterval { 0 }
-    override var tailTime: TimeInterval { 0 }
+    override var tailTime: TimeInterval { studio_dsp_effect_tail_time(effect) }
     override var internalRenderBlock: AUInternalRenderBlock { nativeRenderBlock }
 
     override var shouldBypassEffect: Bool {
@@ -129,6 +141,7 @@ final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
             super.deallocateRenderResources()
             throw Self.error(kAudio_MemFullError)
         }
+        loadImpulseResponses()
     }
 
     override func deallocateRenderResources() {
@@ -138,7 +151,7 @@ final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
 
     override func reset() {
         super.reset()
-        studio_dsp_effect_request_reset(StudioHubAUEffect(render))
+        studio_dsp_effect_request_reset(effect)
     }
 
     override var fullState: [String: Any]? {
@@ -157,20 +170,31 @@ final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
     }
 
     func value(_ parameter: Parameter) -> AUValue {
-        studio_dsp_effect_get_parameter(StudioHubAUEffect(render), parameter.address)
+        studio_dsp_effect_get_parameter(effect, parameter.address)
     }
 
     func set(_ parameter: Parameter, _ value: AUValue) {
         parameterTree?.parameter(withAddress: parameter.address)?.value = value
     }
 
-    func levels() -> StudioDSPEffectLevels { studio_dsp_effect_read_levels(StudioHubAUEffect(render)) }
-    func resetMeters() { studio_dsp_effect_request_meter_reset(StudioHubAUEffect(render)) }
+    func levels() -> StudioDSPEffectLevels { studio_dsp_effect_read_levels(effect) }
+    func resetMeters() { studio_dsp_effect_request_meter_reset(effect) }
 
     func saveDefaults() throws { try Self.openSharedStore().writeState(snapshot()) }
 
     static func openSharedStore() throws -> StudioHubSharedStore {
         try StudioHubSharedStore(bundle: Bundle(for: StudioHubMeterAudioUnit.self))
+    }
+
+    private func loadImpulseResponses() {
+        guard let store = try? Self.openSharedStore() else { return }
+        for profile in Profile.allCases {
+            guard let id = profile.storeID, let response = try? store.readImpulseResponse(id: id),
+                  (8_000...384_000).contains(response.sampleRate),
+                  response.sampleRate.rounded() == response.sampleRate else { continue }
+            _ = studio_dsp_effect_set_ir(effect, UInt32(profile.rawValue), UInt32(response.sampleRate),
+                                         response.left, response.right ?? response.left, response.left.count)
+        }
     }
 
     private static func supports(_ format: AVAudioFormat) -> Bool {
