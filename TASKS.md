@@ -54,3 +54,21 @@
 
 ### Milestone 2.3: Session Passport (Recall for Punch-Ins)
 - [x] **T2.3.1** Build **Session Passport** module: one-click snapshot saving JSON + visual card into project folder and GRDB — captures UAD Console / Logic plugin chain screenshot (ScreenCaptureKit), mic model, preamp gain, Key, BPM, linked lyrics, and delivery notes for exact recall weeks later.
+
+---
+
+## Release 3 (AI Vocal & Mix Lab — Milestones 3.1–3.7)
+
+[SPEC_V3.md](SPEC_V3.md) defines the shared contracts and acceptance checks. Each worktree reads the current spec from `main` before implementing its milestone.
+
+- [ ] **T3.1 — StudioHubVocalStripAU (Chat 1)**. Build the sandboxed AUv3 with NAM A2, RTNeural S4D, Signalsmith Stretch and the vDSP vocal strip. Deliver `studio-stretch-cli` for Chats 3, 4 and 7, plus the `StudioHubPresetJSON` reader and DSP reference renderer for the shared preset workflow. Verify App Group IPC with the signed host and AU.
+- [ ] **T3.2 — Suno & Dirty Vocal Rescue (Chat 2)**. Build the MVSep Karaoke/DeReverb/DeEffect, Apollo Vocal and UniverSR 48k chain, with MossFormer2 and LavaSR v2 for dry rap. Publish cleaned 48 kHz WAVs through `vocal_rescue`.
+- [ ] **T3.3 — Studio Voice Lab & Mono-Safe Choir (Chat 3)**. Integrate YingMusic-SVC, SoulX-Singer + UniverSR, RVC-MLX 48k RefineGAN/TITAN + ContentVec/SPIN, Seed-VC few-shot, and SwiftF0/RMVPE + Sweetspot. Add optional offline post-DSP and four mono-safe choir presets, including **Folk / Cossack Choir (Казачий хор)**. Export the individual dry voices as 48 kHz WAVs.
+- [ ] **T3.4 — Local Auto-Aligner (Chat 4)**. Use SSL-Pyramid DTW, HubertFA ONNX for breaths and English, and `ctc-forced-aligner` MMS-300M for Russian and English. Publish the shared WarpMap and render it with `studio-stretch-cli`.
+- [ ] **T3.5 — White-Box Mix & Vocal Matcher (Chat 5)**. Fit reference processing with DiffVox, `dasp-pytorch` and ST-ITO. Protect sub-bass and emit `StudioHubPresetJSON` for `StudioHubVocalStripAU` with a render checked against the shared DSP.
+- [ ] **T3.6 — Creative AI & Metal Turbo (Chat 6)**. Integrate ACE-Step 1.5 Vocal-to-BGM and SAM-Audio MLX. Provision the pinned Metal `audio.cpp` CLI via `Scripts/setup_audio_cpp.sh` and verify the shared `audio_cpp_bridge`.
+- [ ] **T3.7 — Piano-Roll Neural Pitch Editor (Chat 7)**. Build `Packages/StudioPitchEditor/` with SwiftF0, Signalsmith and HQ Neural Bounce. Use the shared stretch contract for the timing of offline renders.
+
+### Final integration
+
+- [ ] **T3.8 — Final integration**. Wire `worker.py` and `StudioMLBridge`, add `Scripts/setup_v3_deps.sh` and the **Vocal & Mix Lab** tab, update `docs/StudioHub-Guide-RU.html` and generate `THIRD_PARTY_NOTICES.md`. Verify the shared contracts, M1 Pro memory guard, licensing modes and signed AUv3 in Logic Pro 13.
