@@ -76,16 +76,37 @@ std::vector<float> speakerResponse(IRProfile profile, uint32_t rate, size_t chan
     return response;
 }
 
-std::vector<float> changeRate(std::span<const float> input, double step, size_t length) {
-    std::vector<float> result(length);
-    for (size_t frame = 0; frame < length; ++frame) {
-        const double position = frame * step;
-        const size_t first = std::min(static_cast<size_t>(position), input.size() - 1);
-        const size_t second = std::min(first + 1, input.size() - 1);
-        result[frame] = std::lerp(input[first], input[second], static_cast<float>(position - first))
-            * static_cast<float>(step);
+std::vector<float> changeRate(std::span<const float> input, double ratio, size_t length) {
+    // Distribute each source tap over a Hann-windowed sinc at its fractional
+    // output position. Cap bandwidth at the lower Nyquist limit, and preserve
+    // each tap's area even at the endpoints of the causal response.
+    constexpr double lobes = 12;
+    const double cutoff = std::min(1.0, 1 / ratio);
+    const double halfWidth = lobes / cutoff;
+    std::vector<double> result(length);
+    std::vector<double> weights(std::min(length, 2 * static_cast<size_t>(std::ceil(halfWidth)) + 1));
+    for (size_t tap = 0; tap < input.size(); ++tap) {
+        if (input[tap] == 0) {
+            continue;
+        }
+        const double position = tap * ratio;
+        const size_t start = static_cast<size_t>(std::max(0.0, std::ceil(position - halfWidth)));
+        const size_t end = std::min(length - 1, static_cast<size_t>(std::floor(position + halfWidth)));
+        double total = 0;
+        for (size_t frame = start; frame <= end; ++frame) {
+            const double phase = (frame - position) * cutoff;
+            const double angle = std::numbers::pi * phase;
+            const double sinc = phase == 0 ? 1 : (phase == std::round(phase) ? 0 : std::sin(angle) / angle);
+            const double weight = sinc * (0.5 + 0.5 * std::cos(angle / lobes));
+            weights[frame - start] = weight;
+            total += weight;
+        }
+        const double gain = input[tap] / total;
+        for (size_t frame = start; frame <= end; ++frame) {
+            result[frame] += weights[frame - start] * gain;
+        }
     }
-    return result;
+    return {result.begin(), result.end()};
 }
 }  // namespace
 
@@ -151,8 +172,8 @@ bool Convolution::setResponse(IRProfile profile, uint32_t responseRate, const fl
         || !left || taps == 0 || taps > responseRate / 4 + 1) {
         return false;
     }
-    const size_t length = size_t{rate_} * (taps - 1) / responseRate + 1;
-    const double step = static_cast<double>(responseRate) / rate_;
+    const size_t length = (size_t{rate_} * (taps - 1) + responseRate - 1) / responseRate + 1;
+    const double ratio = static_cast<double>(rate_) / responseRate;
     std::array<Kernel, 2> updated;
     for (size_t channel = 0; channel < channelCount_; ++channel) {
         const std::span<const float> input(channel == 0 || !right ? left : right, taps);
@@ -162,7 +183,7 @@ bool Convolution::setResponse(IRProfile profile, uint32_t responseRate, const fl
         if (rate_ == responseRate || taps == 1) {
             updated[channel] = buildKernel(input);
         } else {
-            updated[channel] = buildKernel(changeRate(input, step, std::min(length, maxTaps_)));
+            updated[channel] = buildKernel(changeRate(input, ratio, std::min(length, maxTaps_)));
         }
     }
     kernels_[profile] = std::move(updated);

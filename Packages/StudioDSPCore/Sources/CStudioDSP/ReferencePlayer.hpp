@@ -29,6 +29,7 @@ public:
     void startBlock(bool audition, bool match, bool forceMix);
     void setMixLoudness(float lufs);
     StereoFrame process(StereoFrame mix);
+    uint32_t fadeTailFrames() const { return wetFrames_ == 0 ? 0 : static_cast<uint32_t>(wetFrames_ - 1); }
 
 private:
     enum class State : uint8_t { Available, Writing, Ready, Reading };

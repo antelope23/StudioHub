@@ -7,7 +7,7 @@ import StudioDSPCore
 // The host owns bus/resource lifecycle. Parameter access and meter snapshots go through
 // the native atomics, so the view may use this instance while the host is rendering.
 @objc(StudioHubMeterAudioUnit)
-final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
+final class StudioHubMeterAudioUnit: StudioHubNativeAudioUnit, @unchecked Sendable {
     enum Parameter: CaseIterable {
         case bypass, ab, loudnessMatch, irProfile, mono, sideSolo
 
@@ -72,9 +72,8 @@ final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
         }
     }
 
-    private let render: OpaquePointer
+    private var render: OpaquePointer { studioRender }
     private var effect: OpaquePointer { StudioHubAUEffect(render) }
-    private let nativeRenderBlock: AUInternalRenderBlock
     private let inputBus: AUAudioUnitBus
     private let outputBus: AUAudioUnitBus
     private var inputs: AUAudioUnitBusArray!
@@ -117,17 +116,7 @@ final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         inputBus = try AUAudioUnitBus(format: format)
         outputBus = try AUAudioUnitBus(format: format)
-        guard let native = StudioHubAUCreateRender() else {
-            throw Self.error(kAudio_MemFullError)
-        }
-        render = native
-        nativeRenderBlock = StudioHubAUMakeRenderBlock(native)
-        do {
-            try super.init(componentDescription: componentDescription, options: options)
-        } catch {
-            StudioHubAUDestroyRender(native)
-            throw error
-        }
+        try super.init(componentDescription: componentDescription, options: options)
 
         inputs = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inputBus])
         outputs = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outputBus])
@@ -140,15 +129,12 @@ final class StudioHubMeterAudioUnit: AUAudioUnit, @unchecked Sendable {
         }
     }
 
-    deinit { StudioHubAUDestroyRender(render) }
-
     override var inputBusses: AUAudioUnitBusArray { inputs }
     override var outputBusses: AUAudioUnitBusArray { outputs }
     override var channelCapabilities: [NSNumber]? { [1, 1, 2, 2] }
     override var canProcessInPlace: Bool { true }
     override var latency: TimeInterval { 0 }
     override var tailTime: TimeInterval { studio_dsp_effect_tail_time(effect) }
-    override var internalRenderBlock: AUInternalRenderBlock { nativeRenderBlock }
 
     override var shouldBypassEffect: Bool {
         get { value(.bypass) != 0 }

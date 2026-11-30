@@ -44,6 +44,7 @@ import Testing
 
     try enqueueReference(effect, [0.25], levels: [.nan])
     try enqueueReference(effect, [0.5], levels: [.nan])
+    #expect(studio_dsp_effect_tail_time(effect) == .infinity)
     var block = [Float](repeating: 0.125, count: 512)
     _ = studio_dsp_effect_process(effect, &block, block.count)
     #expect(block[0] > 0.125 && block[0] < 0.5)
@@ -57,6 +58,7 @@ import Testing
     #expect(block[479...].allSatisfy { $0 == 0.75 })
 
     studio_dsp_effect_set_offline(effect, true)
+    #expect(studio_dsp_effect_tail_time(effect) == 0)
     block = [Float](repeating: 0.125, count: 512)
     _ = studio_dsp_effect_process(effect, &block, block.count)
     #expect(block.allSatisfy { $0 == 0.125 })

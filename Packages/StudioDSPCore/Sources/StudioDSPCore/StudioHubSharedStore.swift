@@ -90,6 +90,7 @@ public struct StudioHubSharedStore: Sendable {
 
     /// Publishes the manifest after copying the audio to a new, immutable filename so a
     /// concurrent reader always opens the audio that matches its analysis.
+    /// Previous audio generations stay available to readers holding an older manifest.
     public func writeReference(id: String, name: String, audioAt source: URL,
                                shortTermHopSeconds: Double, shortTermLUFS: [Double?]) throws {
         let manifest = try Self.jsonFile(id: id, in: referencesDirectory)

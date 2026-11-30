@@ -181,7 +181,7 @@ struct StudioHubAURender {
     std::shared_ptr<Renderer> renderer;
 };
 
-StudioHubAURender *StudioHubAUCreateRender() {
+static StudioHubAURender *createRender() {
     try {
         auto renderer = std::make_shared<Renderer>();
         return renderer->effect ? new StudioHubAURender{std::move(renderer)} : nullptr;
@@ -190,7 +190,6 @@ StudioHubAURender *StudioHubAUCreateRender() {
     }
 }
 
-void StudioHubAUDestroyRender(StudioHubAURender *render) { delete render; }
 StudioDSPEffect *StudioHubAUEffect(StudioHubAURender *render) { return render->renderer->effect.get(); }
 
 bool StudioHubAUPrepare(StudioHubAURender *render, uint32_t rate, uint32_t channels, uint32_t maxFrames,
@@ -215,7 +214,7 @@ void StudioHubAURelease(StudioHubAURender *render) {
     studio_dsp_effect_release(StudioHubAUEffect(render));
 }
 
-AUInternalRenderBlock StudioHubAUMakeRenderBlock(StudioHubAURender *render) {
+static AUInternalRenderBlock makeRenderBlock(StudioHubAURender *render) {
     const auto renderer = render->renderer;
     return ^AUAudioUnitStatus(AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, AUAudioFrameCount frames,
                               NSInteger outputBus, AudioBufferList *output, const AURenderEvent *event,
@@ -224,6 +223,37 @@ AUInternalRenderBlock StudioHubAUMakeRenderBlock(StudioHubAURender *render) {
         return renderer->render(flags, time, frames, outputBus, output, event, pullInput);
     };
 }
+
+@implementation StudioHubNativeAudioUnit {
+    StudioHubAURender *_studioRender;
+    AUInternalRenderBlock _nativeBlock;
+}
+
+- (instancetype)initWithComponentDescription:(AudioComponentDescription)description
+                                     options:(AudioComponentInstantiationOptions)options
+                                       error:(NSError **)error {
+    self = [super initWithComponentDescription:description options:options error:error];
+    if (!self) {
+        return nil;
+    }
+    _studioRender = createRender();
+    if (!_studioRender) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:kAudio_MemFullError userInfo:nil];
+        }
+        return nil;
+    }
+    _nativeBlock = makeRenderBlock(_studioRender);
+    return self;
+}
+
+- (StudioHubAURender *)studioRender { return _studioRender; }
+
+- (AUInternalRenderBlock)internalRenderBlock { return _nativeBlock; }
+
+- (void)dealloc { delete _studioRender; }
+
+@end
 
 void StudioHubAUConnectParameters(StudioHubAURender *render, AUParameterTree *tree) {
     const auto renderer = render->renderer;

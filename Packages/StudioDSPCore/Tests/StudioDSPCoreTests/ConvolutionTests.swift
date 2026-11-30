@@ -84,3 +84,19 @@ func convolutionSwitchesProfilesInExactlyTwentyMilliseconds(_ sampleRate: UInt32
     #expect(abs(phoneLoud[0]) < 1)
     #expect(abs(phoneLoud[0]) < 400 * abs(phoneQuiet[0]))
 }
+
+@Test(arguments: [[Float(0), 1, 0], [1, 0, 0]])
+func convolutionResamplesIRWithoutDroppingOrChangingImpulseGain(_ taps: [Float]) throws {
+    let effect = try #require(studio_dsp_effect_create())
+    defer { studio_dsp_effect_destroy(effect) }
+    #expect(studio_dsp_effect_prepare(effect, 48_000, 1))
+    let installed = studio_dsp_effect_set_ir(effect, 1, 96_000, taps, nil, taps.count)
+    #expect(installed)
+    studio_dsp_effect_set_parameter(effect, 3, 1)
+
+    var pulse: [Float] = [1, 0, 0]
+    _ = studio_dsp_effect_process(effect, &pulse, pulse.count)
+    #expect(abs(pulse.reduce(0, +) - 1) < 1e-6)
+    #expect(pulse[0] > 0)
+    #expect(pulse[2] == 0)
+}

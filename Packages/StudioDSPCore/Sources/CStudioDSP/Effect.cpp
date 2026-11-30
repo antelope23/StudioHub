@@ -26,6 +26,8 @@ struct StudioDSPEffect {
     std::atomic<bool> reset{false};
     std::atomic<bool> resetHold{false};
     std::atomic<bool> offline{false};
+    std::atomic<bool> referenceAvailable{false};
+    std::atomic<uint32_t> referenceFadeTail{0};
     std::atomic<float> shortTerm{silence};
     std::atomic<float> truePeak{silence};
     std::atomic<uint32_t> rate{0};
@@ -69,6 +71,8 @@ bool studio_dsp_effect_prepare(StudioDSPEffect *effect, uint32_t rate, size_t ch
                                           std::memory_order_relaxed);
     }
     effect->transition.store({}, std::memory_order_relaxed);
+    effect->referenceAvailable.store(false, std::memory_order_relaxed);
+    effect->referenceFadeTail.store(0, std::memory_order_relaxed);
     effect->rate.store(rate, std::memory_order_release);
     effect->convolution = std::move(convolution);
     effect->player = std::move(player);
@@ -93,7 +97,11 @@ void studio_dsp_effect_release(StudioDSPEffect *effect) {
 }
 
 bool studio_dsp_effect_publish_reference(StudioDSPEffect *effect, StudioDSPReference *reference, size_t frames) {
-    return effect->player && effect->player->publish(reference, frames);
+    if (!effect->player || !effect->player->publish(reference, frames)) {
+        return false;
+    }
+    effect->referenceAvailable.store(reference != nullptr, std::memory_order_relaxed);
+    return true;
 }
 
 bool studio_dsp_effect_set_ir(StudioDSPEffect *effect, uint32_t profile, uint32_t responseRate,
@@ -118,6 +126,12 @@ double studio_dsp_effect_tail_time(const StudioDSPEffect *effect) {
     if (rate == 0 || studio_dsp_effect_get_parameter(effect, STUDIO_DSP_EFFECT_BYPASS) != 0) {
         return 0;
     }
+    const bool offline = effect->offline.load(std::memory_order_relaxed);
+    if (!offline && studio_dsp_effect_get_parameter(effect, STUDIO_DSP_EFFECT_AB) != 0
+        && effect->referenceAvailable.load(std::memory_order_relaxed)) {
+        // The reference loops independently of silence from the effect input.
+        return std::numeric_limits<double>::infinity();
+    }
     const auto profile = static_cast<IRProfile>(studio_dsp_effect_get_parameter(effect, STUDIO_DSP_EFFECT_IR_PROFILE));
     const auto tail = [effect](uint32_t index) { return effect->tailFrames[index].load(std::memory_order_relaxed); };
     const auto transition = effect->transition.load(std::memory_order_relaxed);
@@ -133,6 +147,9 @@ double studio_dsp_effect_tail_time(const StudioDSPEffect *effect) {
         } else if (transition.active != profile) {
             frames = std::max(frames, std::min(tail(transition.active), fadeTail));
         }
+    }
+    if (!offline && !effect->reset.load(std::memory_order_relaxed)) {
+        frames += effect->referenceFadeTail.load(std::memory_order_relaxed);
     }
     return static_cast<double>(frames) / rate;
 }
@@ -239,6 +256,7 @@ bool studio_dsp_effect_process(StudioDSPEffect *effect, float *audio, size_t fra
     }
 
     effect->transition.store(effect->convolution->transition(), std::memory_order_relaxed);
+    effect->referenceFadeTail.store(effect->player->fadeTailFrames(), std::memory_order_relaxed);
     studio_dsp_meter_process(effect->meter.get(), audio, frames);
     effect->shortTerm.store(static_cast<float>(studio_dsp_meter_read_short_term_loudness(effect->meter.get())),
                             std::memory_order_relaxed);

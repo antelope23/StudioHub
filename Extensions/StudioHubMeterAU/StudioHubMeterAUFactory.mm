@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <CoreAudioKit/CoreAudioKit.h>
+#import "StudioHubAURender.h"
 #import "StudioHubMeterAU-Swift.h"
 
 // ExtensionFoundation can instantiate the principal class off the main queue.
