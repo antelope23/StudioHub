@@ -127,3 +127,51 @@ import Testing
         #expect(try await library.segments(for: id) == [segment])
     }
 }
+
+@Test func catalogCoalescesLegacySectionBoundariesAndNumbersSeparateOccurrences() async throws {
+    try await withTestDirectory { root in
+        let library = try BeatLibrary(ssdRoot: root)
+        let track = try await library.upsert(BeatTrack(path: "/beats/sections.wav", title: "Sections"))
+        let id = try #require(track.id)
+        try await library.pool.write { db in
+            // Rows already in the catalog precede section postprocessing.
+            for (start, end, label) in [
+                (0.0, 2.0, "Intro"), (2, 8, "verse"), (8, 12, " Verse "),
+                (12, 16, "chorus"), (16, 20, "verse"), (21, 24, "verse"),
+                (24, 28, "chorus"), (28, 29, "End"), (29, 30, "end"),
+                (30, 31, "End"), (31, 32, "End"), (32, 33, "End"),
+            ] {
+                try db.execute(sql: "INSERT INTO segments (trackID, startSeconds, endSeconds, label) VALUES (?, ?, ?, ?)",
+                               arguments: [id, start, end, label])
+            }
+        }
+
+        let segments = try await library.segments(for: id)
+        #expect(segments.map(\.startSeconds) == [0, 2, 12, 16, 21, 24, 28])
+        #expect(segments.map(\.endSeconds) == [2, 12, 16, 20, 24, 28, 33])
+        #expect(BeatSection.numbered(segments).map(\.title) == [
+            "Intro", "Verse 1", "Chorus 1", "Verse 2", "Verse 3", "Chorus 2", "End",
+        ])
+    }
+}
+
+@Test func manualTimeSwitchWorksWithoutHeuristicAndPersistsBothDirections() async throws {
+    try await withTestDirectory { root in
+        let library = try BeatLibrary(ssdRoot: root)
+        let low = try await library.upsert(BeatTrack(path: "/beats/slow.mp3", title: "Slow", bpm: 74))
+        let high = try await library.upsert(BeatTrack(path: "/beats/fast.flac", title: "Fast", bpm: 156))
+        let lowID = try #require(low.id)
+        let highID = try #require(high.id)
+
+        #expect(low.usesHalfSpeed)
+        #expect(!high.usesHalfSpeed)
+        #expect(try await library.setHalfSpeed(false, for: lowID)?.bpm == 148)
+        #expect(try await library.setHalfSpeed(true, for: highID)?.bpm == 78)
+
+        let reopened = try BeatLibrary(ssdRoot: root)
+        #expect(try await reopened.browse(bpm: 148...148).map(\.id) == [lowID])
+        #expect(try await reopened.browse(bpm: 78...78).map(\.id) == [highID])
+        #expect(try await reopened.setHalfSpeed(true, for: lowID)?.bpm == 74)
+        #expect(try await reopened.setHalfSpeed(false, for: highID)?.bpm == 156)
+    }
+}

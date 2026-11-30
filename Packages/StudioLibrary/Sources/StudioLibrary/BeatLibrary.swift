@@ -92,10 +92,11 @@ public struct BeatLibrary: Sendable {
 
     public func segments(for trackID: Int64) async throws -> [BeatSegment] {
         try await pool.read { db in
-            try BeatSegment.fetchAll(db, sql: """
+            let segments = try BeatSegment.fetchAll(db, sql: """
                 SELECT startSeconds, endSeconds, label FROM segments
                 WHERE trackID = ? ORDER BY startSeconds, id
                 """, arguments: [trackID])
+            return BeatSegment.coalesced(segments)
         }
     }
 
@@ -113,12 +114,13 @@ public struct BeatLibrary: Sendable {
         }
     }
 
-    /// Applies the Beat Finder's ½× control to a half-time candidate.
+    /// Stores the selected tempo octave without changing the detected tempo.
     @discardableResult
     public func setHalfSpeed(_ enabled: Bool, for trackID: Int64) async throws -> BeatTrack? {
         try await pool.write { db in
             guard var track = try BeatTrack.fetchOne(db, key: trackID) else { return nil }
-            guard let tempo = track.tempo, tempo.isHalfTimeCandidate else { return track }
+            guard let tempo = track.tempo else { return track }
+            track.detectedBPM = tempo.detectedBPM
             track.halfSpeedOverride = enabled
             track.bpm = tempo.bpm(useHalfSpeed: enabled)
             try track.update(db)
@@ -150,12 +152,45 @@ public struct BeatLibrary: Sendable {
     // The file is playable while its analysis waits in the background queue.
     func registerFiles(_ files: [URL]) async throws {
         guard !files.isEmpty else { return }
-        try await pool.write { db in
+        let knownVersions = try await pool.read { db in
+            let statement = try db.cachedStatement(sql: """
+                SELECT registeredFileSize, registeredModificationTime FROM tracks WHERE path = ?
+                """)
+            var versions: [String: BeatFileVersion] = [:]
             for url in files {
+                if let row = try Row.fetchOne(statement, arguments: [url.path]),
+                   let size: Int64 = row["registeredFileSize"], let modifiedAt: Double = row["registeredModificationTime"] {
+                    versions[url.path] = BeatFileVersion(size: size, modifiedAt: modifiedAt)
+                }
+            }
+            return versions
+        }
+        let registrations = try files.compactMap { url -> (URL, BeatFileVersion, BeatFileMetadata?)? in
+            try Task.checkCancellation()
+            guard let version = try? BeatFileVersion(at: url) else { return nil }
+            let metadata = knownVersions[url.path] == version ? nil : BeatFileMetadata.read(url)
+            return (url, version, metadata)
+        }
+        try await pool.write { db in
+            for (url, version, metadata) in registrations {
+                if knownVersions[url.path] == version {
+                    try db.execute(sql: "UPDATE tracks SET fileMissing = NULL WHERE path = ? AND fileMissing = 1",
+                                   arguments: [url.path])
+                    continue
+                }
+                guard (try? BeatFileVersion(at: url)) == version else { continue }
                 try db.execute(sql: """
-                    INSERT INTO tracks (path, title) VALUES (?, ?)
-                    ON CONFLICT(path) DO UPDATE SET fileMissing = NULL WHERE fileMissing = 1
-                    """, arguments: [url.path, url.deletingPathExtension().lastPathComponent])
+                    INSERT INTO tracks (path, title, registeredFileSize, registeredModificationTime,
+                                        fileFormat, fileIsLossless, bitrateKbps) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(path) DO UPDATE SET fileMissing = NULL, registeredFileSize = excluded.registeredFileSize,
+                        registeredModificationTime = excluded.registeredModificationTime,
+                        fileFormat = excluded.fileFormat, fileIsLossless = excluded.fileIsLossless,
+                        bitrateKbps = COALESCE(excluded.bitrateKbps,
+                            CASE WHEN tracks.indexedFileSize = excluded.registeredFileSize
+                                AND tracks.indexedModificationTime = excluded.registeredModificationTime
+                            THEN tracks.bitrateKbps END)
+                    """, arguments: [url.path, url.deletingPathExtension().lastPathComponent, version.size,
+                                     version.modifiedAt, metadata?.format?.rawValue, metadata?.isLossless, metadata?.bitrateKbps])
             }
         }
     }
@@ -229,7 +264,7 @@ public struct BeatLibrary: Sendable {
 
     static func replaceSegments(_ segments: [BeatSegment], trackID: Int64, in db: Database) throws {
         try db.execute(sql: "DELETE FROM segments WHERE trackID = ?", arguments: [trackID])
-        for segment in segments {
+        for segment in BeatSegment.coalesced(segments) {
             try db.execute(sql: """
                 INSERT INTO segments (trackID, startSeconds, endSeconds, label) VALUES (?, ?, ?, ?)
                 """, arguments: [trackID, segment.startSeconds, segment.endSeconds, segment.label])

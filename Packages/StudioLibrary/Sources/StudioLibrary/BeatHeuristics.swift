@@ -4,8 +4,14 @@ public struct BeatTempo: Equatable, Sendable {
     public let detectedBPM: Double
     public let isHalfTimeCandidate: Bool
 
-    public func bpm(useHalfSpeed: Bool = false) -> Double {
-        isHalfTimeCandidate && !useHalfSpeed ? detectedBPM * 2 : detectedBPM
+    private var detectedInHalfTime: Bool { isHalfTimeCandidate || detectedBPM < 100 }
+
+    var defaultsToHalfSpeed: Bool { detectedInHalfTime && !isHalfTimeCandidate }
+
+    public func bpm(useHalfSpeed: Bool? = nil) -> Double {
+        guard let useHalfSpeed else { return isHalfTimeCandidate ? detectedBPM * 2 : detectedBPM }
+        if useHalfSpeed == detectedInHalfTime { return detectedBPM }
+        return useHalfSpeed ? detectedBPM / 2 : detectedBPM * 2
     }
 
     public static func detect(
