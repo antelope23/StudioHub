@@ -61,8 +61,12 @@ struct NoteOrigin: Sendable {
     let residualRange: ClosedRange<Double>
 
     func centerShift(for edited: VocalNoteBlock) -> Double {
-        Double(edited.midiNote - note.midiNote) +
+        let shift = Double(edited.midiNote - note.midiNote) +
             ((edited.centsOffset - note.centsOffset) - note.centsOffset * edited.pitchCorrection) / 100
+        // Splitting a MIDI pitch into note and cents can round differently across an octave.
+        let integer = shift.rounded()
+        let precision = max(center(for: note).ulp, center(for: edited).ulp)
+        return abs(shift - integer) <= precision ? integer : shift
     }
 
     func center(for edited: VocalNoteBlock) -> Double {

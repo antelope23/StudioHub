@@ -67,6 +67,21 @@ struct PitchEditorSessionTests {
         #expect(session.notes[0] == start)
         #expect(!session.canUndo)
     }
+
+    @Test func exactSemitoneTranspositionsRespectTheNeuralThresholdAcrossOctaves() throws {
+        for pitch in [30.37, 31.11, 32.27, 62.37, 63.31, 64.77] {
+            let session = try makeSession(frames: (0..<24).map { frame($0, pitch) })
+            let note = session.notes[0]
+            let center = session.centerPitch(of: note)
+            for shift in [-2.0, 2.0] {
+                session.setPitch(of: note.id, to: center + shift)
+                let requiresBounce = session.requiresNeuralBounce
+                #expect(!requiresBounce, "Pitch \(pitch), shift \(shift)")
+            }
+            session.setPitch(of: note.id, to: center - 2.001)
+            #expect(session.requiresNeuralBounce)
+        }
+    }
 }
 
 @MainActor
