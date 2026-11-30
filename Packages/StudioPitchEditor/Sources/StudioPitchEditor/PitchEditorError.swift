@@ -8,6 +8,7 @@ public enum PitchEditorError: LocalizedError, Equatable, Sendable {
     case invalidPitchCurve
     case invalidRenderRange
     case invalidBackendOutput
+    case previewPlaybackFailed
     case neuralBounceNotNeeded
     case missingSourceWAV
     case sourceWAVChanged
@@ -29,6 +30,8 @@ public enum PitchEditorError: LocalizedError, Equatable, Sendable {
             "The preview range or render settings are invalid for this clip."
         case .invalidBackendOutput:
             "The preview backend returned invalid audio or an unexpected number of frames."
+        case .previewPlaybackFailed:
+            "The audio output could not start preview playback."
         case .neuralBounceNotNeeded:
             "HQ Neural Bounce is available for shifts greater than two semitones."
         case .missingSourceWAV:
