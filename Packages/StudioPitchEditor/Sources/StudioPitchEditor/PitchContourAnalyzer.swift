@@ -119,7 +119,7 @@ public struct PitchContourAnalyzer: Sendable {
         for index in range where abs(frames[index].midiPitch - median) < 0.75 {
             let frame = frames[index]
             let x = (frame.time - start) / duration - 0.5
-            let y = frame.midiPitch
+            let y = frame.midiPitch - median
             let w = frame.confidence
             weight += w
             timeSum += w * x
@@ -129,7 +129,7 @@ public struct PitchContourAnalyzer: Sendable {
         }
         let variance = timeSquared - timeSum * timeSum / weight
         let drift = variance > 1e-12 ? (timePitch - timeSum * pitchSum / weight) / variance : 0
-        let center = (pitchSum - drift * timeSum) / weight
+        let center = median + (pitchSum - drift * timeSum) / weight
         let midi = Int(min(127, max(0, center.rounded())))
         var residualEnergy = 0.0
         var totalConfidence = 0.0
