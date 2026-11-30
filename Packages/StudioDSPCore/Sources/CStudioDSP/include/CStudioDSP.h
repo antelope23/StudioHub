@@ -56,7 +56,7 @@ typedef struct {
     bool history_truncated;
 } StudioDSPIntegratedLoudness;
 
-// Supports 44100, 48000, 88200 and 96000 Hz. Preallocates space for the specified
+// Supports integer rates from 8000 through 384000 Hz. Preallocates space for the specified
 // positive number of 400 ms blocks, with one new block every 100 ms. Create,
 // reset and destroy on the control thread with all processing and reads stopped.
 StudioDSPMeter *studio_dsp_meter_create(uint32_t sample_rate, StudioDSPMeterLayout layout,
@@ -95,6 +95,38 @@ bool studio_dsp_spectrum_analyze(StudioDSPSpectrum *spectrum, const float *input
 // Normalized zero-lag correlation of interleaved stereo PCM in [-1, 1].
 // Empty blocks, silent channels and nonfinite input yield zero.
 double studio_dsp_stereo_correlation(const float *interleaved, size_t frame_count);
+
+typedef struct StudioDSPEffect StudioDSPEffect;
+
+typedef enum {
+    STUDIO_DSP_EFFECT_BYPASS,
+    STUDIO_DSP_EFFECT_AB,
+    STUDIO_DSP_EFFECT_LOUDNESS_MATCH,
+    STUDIO_DSP_EFFECT_IR_PROFILE,
+    STUDIO_DSP_EFFECT_MONO,
+    STUDIO_DSP_EFFECT_SIDE_SOLO,
+} StudioDSPEffectParameter;
+
+typedef struct {
+    float short_term_lufs;
+    float true_peak_dbtp;
+} StudioDSPEffectLevels;
+
+// Create, configure and release resources off the render thread, with no rendering in flight.
+StudioDSPEffect *studio_dsp_effect_create(void);
+void studio_dsp_effect_destroy(StudioDSPEffect *effect);
+bool studio_dsp_effect_prepare(StudioDSPEffect *effect, uint32_t sample_rate, size_t channels);
+void studio_dsp_effect_release(StudioDSPEffect *effect);
+
+// Lock-free controls and meter reads. Reset requests take effect in the next render.
+void studio_dsp_effect_set_parameter(StudioDSPEffect *effect, uint64_t address, float value);
+float studio_dsp_effect_get_parameter(const StudioDSPEffect *effect, uint64_t address);
+void studio_dsp_effect_request_reset(StudioDSPEffect *effect);
+void studio_dsp_effect_request_meter_reset(StudioDSPEffect *effect);
+StudioDSPEffectLevels studio_dsp_effect_read_levels(const StudioDSPEffect *effect);
+
+// Processes interleaved mono or stereo audio in place. Returns whether any output is nonzero.
+bool studio_dsp_effect_process(StudioDSPEffect *effect, float *interleaved, size_t frames);
 
 #ifdef __cplusplus
 }

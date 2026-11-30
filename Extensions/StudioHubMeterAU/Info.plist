@@ -33,7 +33,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.AudioUnit</string>
 		<key>NSExtensionPrincipalClass</key>
-		<string>$(PRODUCT_MODULE_NAME).StudioHubMeterAUFactory</string>
+		<string>StudioHubMeterAUFactory</string>
 	</dict>
 	<key>StudioHubAppGroupID</key>
 	<string>$(TeamIdentifierPrefix)com.studiohub.shared</string>

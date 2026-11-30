@@ -8,10 +8,14 @@
 
 /* Begin PBXBuildFile section */
 		A50000000000000000000001 /* StudioHubApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* StudioHubApp.swift */; };
-		A50000000000000000000002 /* StudioHubMeterAUFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* StudioHubMeterAUFactory.swift */; };
+		A50000000000000000000002 /* StudioHubMeterAUFactory.mm in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* StudioHubMeterAUFactory.mm */; };
 		A50000000000000000000003 /* StudioHubMeterAU.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* StudioHubMeterAU.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A50000000000000000000004 /* StudioDSPCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000001 /* StudioDSPCore */; };
 		A50000000000000000000020 /* StudioDSPCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000001 /* StudioDSPCore */; };
+		A50000000000000000000021 /* StudioHubMeterAudioUnit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* StudioHubMeterAudioUnit.swift */; };
+		A50000000000000000000022 /* StudioHubAURender.mm in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* StudioHubAURender.mm */; };
+		A50000000000000000000023 /* StudioHubMeterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016 /* StudioHubMeterView.swift */; };
+		A50000000000000000000024 /* CoreAudioKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000017 /* CoreAudioKit.framework */; };
 		A50000000000000000000005 /* StudioAudioCapture in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000002 /* StudioAudioCapture */; };
 		A50000000000000000000006 /* StudioLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000003 /* StudioLibrary */; };
 		A50000000000000000000007 /* StudioMLBridge in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000004 /* StudioMLBridge */; };
@@ -79,7 +83,12 @@
 		A20000000000000000000001 /* StudioHubApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubApp.swift; sourceTree = "<group>"; };
 		A20000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A20000000000000000000003 /* StudioHub.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = StudioHub.entitlements; sourceTree = "<group>"; };
-		A20000000000000000000004 /* StudioHubMeterAUFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubMeterAUFactory.swift; sourceTree = "<group>"; };
+		A20000000000000000000004 /* StudioHubMeterAUFactory.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = StudioHubMeterAUFactory.mm; sourceTree = "<group>"; };
+		A20000000000000000000013 /* StudioHubMeterAudioUnit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubMeterAudioUnit.swift; sourceTree = "<group>"; };
+		A20000000000000000000014 /* StudioHubAURender.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = StudioHubAURender.mm; sourceTree = "<group>"; };
+		A20000000000000000000015 /* StudioHubAURender.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = StudioHubAURender.h; sourceTree = "<group>"; };
+		A20000000000000000000016 /* StudioHubMeterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubMeterView.swift; sourceTree = "<group>"; };
+		A20000000000000000000017 /* CoreAudioKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreAudioKit.framework; path = System/Library/Frameworks/CoreAudioKit.framework; sourceTree = SDKROOT; };
 		A20000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A20000000000000000000006 /* StudioHubMeterAU.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = StudioHubMeterAU.entitlements; sourceTree = "<group>"; };
 		A20000000000000000000007 /* StudioHub.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = StudioHub.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -114,6 +123,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A50000000000000000000020 /* StudioDSPCore in Frameworks */,
+				A50000000000000000000024 /* CoreAudioKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -160,7 +170,12 @@
 		A10000000000000000000005 /* StudioHubMeterAU */ = {
 			isa = PBXGroup;
 			children = (
-				A20000000000000000000004 /* StudioHubMeterAUFactory.swift */,
+				A20000000000000000000004 /* StudioHubMeterAUFactory.mm */,
+				A20000000000000000000013 /* StudioHubMeterAudioUnit.swift */,
+				A20000000000000000000014 /* StudioHubAURender.mm */,
+				A20000000000000000000015 /* StudioHubAURender.h */,
+				A20000000000000000000016 /* StudioHubMeterView.swift */,
+				A20000000000000000000017 /* CoreAudioKit.framework */,
 				A20000000000000000000005 /* Info.plist */,
 				A20000000000000000000006 /* StudioHubMeterAU.entitlements */,
 			);
@@ -308,7 +323,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A50000000000000000000002 /* StudioHubMeterAUFactory.swift in Sources */,
+				A50000000000000000000002 /* StudioHubMeterAUFactory.mm in Sources */,
+				A50000000000000000000021 /* StudioHubMeterAudioUnit.swift in Sources */,
+				A50000000000000000000022 /* StudioHubAURender.mm in Sources */,
+				A50000000000000000000023 /* StudioHubMeterView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -394,6 +412,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = Extensions/StudioHubMeterAU/StudioHubMeterAU.entitlements;
 				DEVELOPMENT_TEAM = YB5DH4BPN5;
 				ENABLE_APP_SANDBOX = YES;
@@ -401,6 +421,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app.meterau;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = Extensions/StudioHubMeterAU/StudioHubAURender.h;
 			};
 			name = Debug;
 		};
@@ -408,6 +429,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = Extensions/StudioHubMeterAU/StudioHubMeterAU.entitlements;
 				DEVELOPMENT_TEAM = YB5DH4BPN5;
 				ENABLE_APP_SANDBOX = YES;
@@ -415,6 +438,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app.meterau;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = Extensions/StudioHubMeterAU/StudioHubAURender.h;
 			};
 			name = Release;
 		};
