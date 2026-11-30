@@ -1,0 +1,11 @@
+{
+  "id": "st-ito-afx-rep",
+  "artifact": "afx-rep.ckpt",
+  "revision": "1d9a03c88d45a078566cec2b93cdc50259c1afab",
+  "source": "https://huggingface.co/csteinmetz1/afx-rep/blob/1d9a03c88d45a078566cec2b93cdc50259c1afab/afx-rep.ckpt",
+  "bytes": 1156477784,
+  "sha256": "3587c4f3a1a8ecbc53b8023c480a0e6ff80719bcc26ce6ee6d08b8daf41d75d4",
+  "license": "Apache-2.0",
+  "license_tier": "commercial_safe",
+  "license_source": "https://huggingface.co/csteinmetz1/afx-rep/blob/1d9a03c88d45a078566cec2b93cdc50259c1afab/README.md"
+}
