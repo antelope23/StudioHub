@@ -21,6 +21,7 @@ public enum WorkerStage: String, Decodable, Sendable {
 
 public enum WorkerEffect: String, Decodable, Sendable {
     case phaseFix = "phase_fix"
+    case dereverb, denoise, karaoke
 }
 
 public struct WorkerProgress: Decodable, Equatable, Sendable {

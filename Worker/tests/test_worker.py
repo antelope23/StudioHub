@@ -26,7 +26,9 @@ def separation(tmp_path, monkeypatch):
         observed.append((model, source.name, stems, quality, data))
         scales = {"vocals": 0.25 if model == "viperx-1297" else 0.5, "drums": 0.25,
                   "bass": 0.25, "guitar": 0.125, "piano": 0.125, "other": 0.125,
-                  "instrument": 0.25, "instrumental": 0.75}
+                  "instrument": 0.25, "instrumental": 0.75, "noreverb": 0.8}
+        if model == "karaoke-anvuew":
+            scales.update(vocals=0.6, instrumental=0.4)
         result = {}
         for stem in stems or ("kick", "snare", "toms", "hh", "ride", "crash"):
             result[stem] = directory / f"{stem}.wav"
@@ -202,3 +204,85 @@ def test_invalid_phase_fix_requests_fail_before_running_a_model(separation, pres
     with pytest.raises(ValueError, match=message):
         worker.run_job({"input": str(source), "preset": preset, "phase_fix": flag}, ssd, lambda event: None)
     assert not runs
+
+
+@pytest.mark.parametrize("stages", [
+    ("dereverb",), ("denoise",), ("karaoke",), ("dereverb", "denoise", "karaoke"),
+])
+def test_vocal_post_fx_are_optional_and_run_in_order_on_the_separated_vocals(separation, stages):
+    worker, ssd, source, mix, runs = separation
+    events = []
+    result = worker.run_job({"input": str(source), "preset": "clean-acapella", "include_instrumental": True,
+                             "phase_fix": True, **dict.fromkeys(reversed(stages), True)}, ssd, events.append)
+
+    assert [run[0] for run in runs[:2]] == ["hyperace-v2-voc", "viperx-1297"]
+    stage_models = {
+        "dereverb": ("dereverb-anvuew", ("noreverb",)),
+        "denoise": ("denoise-gabox", ("instrumental",)),
+        "karaoke": ("karaoke-anvuew", ("vocals", "instrumental")),
+    }
+    assert [(model, stems) for model, _, stems, _, _ in runs[2:]] == [stage_models[stage] for stage in stages]
+    expected = 0.5 * mix
+    for stage, (_, _, _, _, samples) in zip(stages, runs[2:], strict=True):
+        np.testing.assert_allclose(samples, expected, atol=2e-6)
+        expected *= {"dereverb": 0.8, "denoise": 0.75, "karaoke": 1.0}[stage]
+
+    stems = result["stems"]
+    np.testing.assert_allclose(sf.read(stems["instrumental"])[0], 0.5 * mix, atol=2e-6)
+    if "karaoke" in stages:
+        assert set(stems) == {"instrumental", "vocals_lead", "vocals_backing"}
+        np.testing.assert_allclose(sf.read(stems["vocals_lead"])[0], 0.6 * expected, atol=2e-6)
+        np.testing.assert_allclose(sf.read(stems["vocals_backing"])[0], 0.4 * expected, atol=2e-6)
+    else:
+        assert set(stems) == {"instrumental", "vocals"}
+        np.testing.assert_allclose(sf.read(stems["vocals"])[0], expected, atol=2e-6)
+    assert {Path(path).name for path in stems.values()} == {p.name for p in Path(result["output_dir"]).glob("*.wav")}
+    progress = [event for event in events if event["event"] == "progress"]
+    effect_progress = [event for event in progress if event.get("effect") in stages]
+    assert tuple(dict.fromkeys(event["effect"] for event in effect_progress)) == stages
+    assert all(event["stage"] == "vocals" for event in effect_progress)
+    assert [event["progress"] for event in progress] == sorted(event["progress"] for event in progress)
+
+
+@pytest.mark.parametrize(("preset", "options", "message"), [
+    ("studio-instrumental", {"dereverb": True}, "Post-FX"),
+    ("drum-to-midi-only", {"denoise": True}, "Post-FX"),
+    ("clean-acapella", {"karaoke": 1}, "karaoke must be a boolean"),
+])
+def test_rejects_post_fx_requests_without_a_compatible_stem_or_with_invalid_flags(separation, preset, options, message):
+    worker, ssd, source, _, runs = separation
+    with pytest.raises(ValueError, match=message):
+        worker.run_job({"input": str(source), "preset": preset, **options}, ssd, lambda event: None)
+    assert not runs
+
+
+def test_gabox_can_clean_the_only_stem_in_an_instrumental_preset(separation):
+    worker, ssd, source, mix, runs = separation
+    events = []
+    result = worker.run_job({"input": str(source), "preset": "studio-instrumental", "phase_fix": True,
+                             "denoise": True}, ssd, events.append)
+
+    model, _, stems, _, samples = runs[-1]
+    assert model == "denoise-gabox"
+    assert stems == ("instrumental",)
+    np.testing.assert_allclose(samples, 0.25 * mix, atol=2e-6)
+    assert set(result["stems"]) == {"instrumental"}
+    np.testing.assert_allclose(sf.read(result["stems"]["instrumental"])[0], 0.75 * samples, atol=2e-6)
+    assert {event["stage"] for event in events if event.get("effect") == "denoise"} == {"instrumental"}
+
+
+def test_failed_post_fx_does_not_publish_separation_or_partial_effect_output(separation, monkeypatch):
+    worker, ssd, source, _, _ = separation
+    predict = worker.run_model
+
+    def fail_karaoke(catalog, model, *args, **kwargs):
+        if model == "karaoke-anvuew":
+            raise RuntimeError("Karaoke failed")
+        return predict(catalog, model, *args, **kwargs)
+
+    monkeypatch.setattr(worker, "run_model", fail_karaoke)
+    with pytest.raises(RuntimeError, match="Karaoke failed"):
+        worker.run_job({"input": str(source), "preset": "full-beat-6-stem", "output_dir": "export",
+                        "dereverb": True, "karaoke": True}, ssd, lambda event: None)
+    assert not (ssd.root / "export").exists()
+    assert not list((ssd.root / "tmp").iterdir())

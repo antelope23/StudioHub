@@ -70,6 +70,24 @@ When a reference bin is silent, it keeps the original phase. The two models
 run sequentially, and the FP32 resynthesis streams aligned WAVs in blocks.
 The spectral autotune cache lives on the external SSD.
 
+## Post-FX
+
+Fast Preview, Clean Acapella, Full Beat, Pro Beat and the legacy workflow
+accept three independent booleans. Enabled stages run in this order after
+separation, using the result of the previous stage.
+Clean Instrumental and Studio Instrumental also accept `denoise` for their
+instrumental stem.
+
+| Flag | Output |
+| --- | --- |
+| `dereverb` | Dry vocals from DeReverb anvuew |
+| `denoise` | Clean vocals or instrumental from DeNoise/DeBleed Gabox |
+| `karaoke` | `vocals_lead.wav` and `vocals_backing.wav` from Karaoke anvuew in place of `vocals.wav` |
+
+```json
+{"input":"/Volumes/Z Slim/StudioHub/Beats/demo.wav","preset":"clean-acapella","phase_fix":true,"dereverb":true,"denoise":true,"karaoke":true}
+```
+
 ## MP3 restoration
 
 With `ffprobe` on PATH, send `{"action":"inspect","input":"…"}` to read the

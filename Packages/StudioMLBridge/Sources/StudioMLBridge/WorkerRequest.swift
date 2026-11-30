@@ -29,6 +29,15 @@ public enum StemStudioPreset: String, CaseIterable, Codable, Sendable {
         case .fastPreview, .fullBeat, .drumToMIDIOnly: false
         }
     }
+
+    public var supportsVocalPostFX: Bool {
+        switch self {
+        case .fastPreview, .cleanAcapella, .fullBeat, .proBeat: true
+        case .cleanInstrumental, .studioInstrumental, .drumToMIDIOnly: false
+        }
+    }
+
+    public var supportsDenoise: Bool { self != .drumToMIDIOnly }
 }
 
 public enum StemQuality: Equatable, Sendable {
@@ -66,6 +75,18 @@ public struct MP3Restoration: Equatable, Sendable {
     }
 }
 
+public struct StemPostFX: Equatable, Sendable {
+    public var dereverb: Bool
+    public var denoise: Bool
+    public var karaoke: Bool
+
+    public init(dereverb: Bool = false, denoise: Bool = false, karaoke: Bool = false) {
+        self.dereverb = dereverb
+        self.denoise = denoise
+        self.karaoke = karaoke
+    }
+}
+
 public enum DrumOutput: Equatable, Sendable {
     public enum Tempo: Equatable, Sendable {
         case detected
@@ -87,6 +108,7 @@ public struct StemStudioOptions: Equatable, Sendable {
     public var sourceIsDrums: Bool
     public var keepIntermediateStems: Bool
     public var phaseFix: Bool
+    public var postFX: StemPostFX
 
     public init(
         preset: StemStudioPreset = .fastPreview,
@@ -96,7 +118,8 @@ public struct StemStudioOptions: Equatable, Sendable {
         includeInstrumental: Bool = false,
         sourceIsDrums: Bool = false,
         keepIntermediateStems: Bool = false,
-        phaseFix: Bool = false
+        phaseFix: Bool = false,
+        postFX: StemPostFX = .init()
     ) {
         self.preset = preset
         self.quality = quality
@@ -106,6 +129,7 @@ public struct StemStudioOptions: Equatable, Sendable {
         self.sourceIsDrums = sourceIsDrums
         self.keepIntermediateStems = keepIntermediateStems
         self.phaseFix = phaseFix
+        self.postFX = postFX
     }
 }
 
@@ -132,7 +156,7 @@ public struct WorkerRequest: Encodable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case action, id, input, preset, quality, tta, restore, delimit, bpm
+        case action, id, input, preset, quality, tta, restore, delimit, bpm, dereverb, denoise, karaoke
         case outputDirectory = "output_dir"
         case invertClean = "invert_clean"
         case drumToMIDI = "drum_to_midi"
@@ -167,6 +191,9 @@ public struct WorkerRequest: Encodable, Sendable {
         try body.encode(preset == .drumToMIDIOnly && options.sourceIsDrums, forKey: .sourceIsDrums)
         try body.encode(options.keepIntermediateStems, forKey: .keepIntermediateStems)
         try body.encode(options.phaseFix, forKey: .phaseFix)
+        try body.encode(options.postFX.dereverb, forKey: .dereverb)
+        try body.encode(options.postFX.denoise, forKey: .denoise)
+        try body.encode(options.postFX.karaoke, forKey: .karaoke)
         let canWriteMIDI = preset == .proBeat || preset == .drumToMIDIOnly
         if canWriteMIDI, case .midi(let tempo) = options.drumOutput {
             try body.encode(true, forKey: .drumToMIDI)

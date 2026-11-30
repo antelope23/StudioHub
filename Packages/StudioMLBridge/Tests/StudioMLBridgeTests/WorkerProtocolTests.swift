@@ -108,6 +108,9 @@ func presetSelectsTheWorkerPipeline(preset: StemStudioPreset, pipeline: String) 
     #expect(body["restore"] as? Bool == false)
     #expect(body["invert_clean"] as? Bool == true)
     #expect(body["phase_fix"] as? Bool == false)
+    #expect(body["dereverb"] as? Bool == false)
+    #expect(body["denoise"] as? Bool == false)
+    #expect(body["karaoke"] as? Bool == false)
 }
 
 @Test func phaseFixCanBeRequestedAndItsProgressDecodes() throws {
@@ -129,6 +132,31 @@ func presetSelectsTheWorkerPipeline(preset: StemStudioPreset, pipeline: String) 
     #expect(progress.stage == .instrumental)
     #expect(progress.effect == .phaseFix)
     #expect(progress.fraction == 0.9)
+}
+
+@Test func vocalPostFXFlagsAreIndependentAndProgressIsTyped() throws {
+    let options = StemStudioOptions(preset: .cleanAcapella, phaseFix: true,
+                                    postFX: .init(dereverb: true, karaoke: true))
+    let body = try requestJSON(.separate(input: URL(fileURLWithPath: "/Volumes/SSD/Track.wav"), options: options))
+    #expect(body["phase_fix"] as? Bool == true)
+    #expect(body["dereverb"] as? Bool == true)
+    #expect(body["denoise"] as? Bool == false)
+    #expect(body["karaoke"] as? Bool == true)
+    #expect(StemStudioPreset.allCases.filter(\.supportsVocalPostFX) == [.fastPreview, .cleanAcapella, .fullBeat, .proBeat])
+    #expect(StemStudioPreset.studioInstrumental.supportsDenoise)
+    #expect(!StemStudioPreset.drumToMIDIOnly.supportsDenoise)
+
+    var parser = WorkerNDJSONParser()
+    let events = try parser.append(Data(("""
+        {"id":"job","event":"progress","stage":"vocals","effect":"dereverb","model":"dereverb-anvuew","progress":0.7}
+        {"id":"job","event":"progress","stage":"vocals","effect":"denoise","model":"denoise-gabox","progress":0.8}
+        {"id":"job","event":"progress","stage":"vocals","effect":"karaoke","model":"karaoke-anvuew","progress":0.9}
+        """ + "\n").utf8))
+    let stages: [WorkerEffect] = events.compactMap { event in
+        if case .progress(let progress) = event.payload { return progress.effect }
+        return nil
+    }
+    #expect(stages == [.dereverb, .denoise, .karaoke])
 }
 
 @Test func workerRequestsEncodeInspectionAndRenderOptions() throws {

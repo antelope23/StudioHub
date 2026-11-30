@@ -13,7 +13,8 @@ from uuid import uuid4
 from .audio import combine, prepare_audio
 from .inference import Quality
 from .models import ModelCatalog
-from .presets import PHASE_FIX_PRESETS, PRESETS, average, publish_drum_kit, render_preset
+from .post_fx import POST_FX_MODELS, VOCAL_POST_FX_PRESETS, apply_post_fx
+from .presets import INSTRUMENTAL_PRESETS, PHASE_FIX_PRESETS, PRESETS, average, publish_drum_kit, render_preset
 from .restoration import probe_source
 from .storage import SSD
 
@@ -102,7 +103,7 @@ class Render:
         self.quality = quality
         self.emit = emit
 
-    def predict(self, stage, span, source, models):
+    def predict(self, stage, span, source, models, *, effect=None):
         runs = []
         start, end = span
         width = (end - start) / len(models)
@@ -110,6 +111,8 @@ class Render:
             model = self.catalog.resolve(model_id)
             info = {"stage": stage, "model": model_id, "model_name": model.name,
                     "completed_models": index, "total_models": len(models)}
+            if effect is not None:
+                info["effect"] = effect
             position = start + index * width
             self.emit({"event": "progress", **info, "progress": position})
 
@@ -117,7 +120,7 @@ class Render:
                 self.emit({"event": "progress", **info, "progress": position + width * (completed / total),
                            "completed_chunks": completed, "total_chunks": total, "eta_sec": eta})
 
-            directory = Path(tempfile.mkdtemp(prefix=f"{stage}-", dir=self.scratch))
+            directory = Path(tempfile.mkdtemp(prefix=f"{effect or stage}-", dir=self.scratch))
             download = _download_reporter(self.emit, model.id, model.name)
             runs.append(run_model(self.catalog, model_id, source, directory, stems, self.quality,
                                   on_download=download, on_chunk=chunk))
@@ -212,6 +215,11 @@ def run_job(request, ssd, emit):
     phase_fix = _boolean(request, "phase_fix")
     if phase_fix and preset not in PHASE_FIX_PRESETS:
         raise ValueError(f"phase_fix is unavailable for {preset or 'the legacy pipeline'}.")
+    post_fx = tuple(effect for effect in POST_FX_MODELS if _boolean(request, effect))
+    post_fx_stem = "vocals" if preset in VOCAL_POST_FX_PRESETS else "instrumental"
+    if post_fx and post_fx_stem == "instrumental" and (preset not in INSTRUMENTAL_PRESETS or post_fx != ("denoise",)):
+        raise ValueError(f"Post-FX settings are unavailable for {preset}. DeReverb and Karaoke require vocals. "
+                         "DeNoise requires vocals or an instrumental.")
     keep = _boolean(request, "keep_intermediate_stems")
     include_instrumental = _boolean(request, "include_instrumental")
     source_is_drums = _boolean(request, "source_is_drums")
@@ -247,17 +255,23 @@ def run_job(request, ssd, emit):
     midi = None
     bpm = None
     publish_restored = restore and (legacy or keep)
+    separation_end = 1.0 - 0.12 * len(post_fx)
+
+    def emit_separation(event):
+        if event["event"] == "progress":
+            event["progress"] *= separation_end
+        emit(event)
 
     with ssd.inference_lock():
         destination = _destination(ssd, requested_output, track.stem, preset)
         catalog = ModelCatalog(ssd)
         with tempfile.TemporaryDirectory(prefix=f"{uuid4().hex}-", dir=ssd.path("tmp")) as work:
             scratch = Path(work)
-            render = Render(catalog, scratch, quality, emit)
+            render = Render(catalog, scratch, quality, emit_separation)
             output = scratch / "stems"
             output.mkdir()
             mix = scratch / "mix.wav"
-            emit({"event": "progress", "stage": "decode", "progress": 0.0})
+            emit_separation({"event": "progress", "stage": "decode", "progress": 0.0})
             prepare_audio(source, mix)
             if restore:
                 mix = _restore(render, mix, (output if publish_restored else scratch) / "restored_mix.wav",
@@ -277,7 +291,7 @@ def run_job(request, ssd, emit):
                 if drum_to_midi:
                     from .drum_to_midi import detect_drum_tempo, detect_tempo, write_drum_midi
 
-                    emit({"event": "progress", "stage": "drum_to_midi", "progress": 0.92})
+                    emit_separation({"event": "progress", "stage": "drum_to_midi", "progress": 0.92})
                     bpm = request.get("bpm")
                     beat_offset = request.get("beat_offset", 0.0)
                     if bpm is None and midi_only:
@@ -294,6 +308,9 @@ def run_job(request, ssd, emit):
                     drum_stems = publish_drum_kit(drum_tracks, drum_dir)
                 elif legacy:
                     drum_stems = {stem: path.rename(drum_dir / path.name) for stem, path in drum_tracks.items()}
+            if post_fx:
+                apply_post_fx(Render(catalog, scratch, quality, emit), post_fx, stems, post_fx_stem,
+                              (separation_end, 0.99))
             destination.parent.mkdir(parents=True, exist_ok=True)
             output.rename(ssd.path(destination))
     return {
