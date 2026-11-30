@@ -31,9 +31,9 @@
 			</array>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>
-		<string>com.apple.AudioUnit</string>
+		<string>com.apple.AudioUnit-UI</string>
 		<key>NSExtensionPrincipalClass</key>
-		<string>$(PRODUCT_MODULE_NAME).StudioHubMeterAUFactory</string>
+		<string>StudioHubMeterAUFactory</string>
 	</dict>
 	<key>StudioHubAppGroupID</key>
 	<string>$(TeamIdentifierPrefix)com.studiohub.shared</string>

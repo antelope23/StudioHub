@@ -7,6 +7,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <numbers>
 #include <utility>
 
 namespace {
@@ -52,6 +53,33 @@ constexpr std::array supportedRates = {
         {1.0, -2.0, 1.0, -1.995017544724716, 0.995023759040923},
     }},
 };
+
+// Bilinear transform of the De Man shelf and RLB filter for other host rates.
+KWeighting weightingAt(uint32_t rate) {
+    for (const auto &reference : supportedRates) {
+        if (reference.hz == rate) {
+            return reference.weighting;
+        }
+    }
+
+    const auto poles = [rate](double frequency, double q) {
+        const double k = std::tan(std::numbers::pi * frequency / rate);
+        return std::pair{k * k, k / q};
+    };
+    const auto [shelfK2, shelfDamping] = poles(1681.974450955533, 0.7071752369554196);
+    const double shelfScale = 1 / (1 + shelfDamping + shelfK2);
+    const double highGain = std::pow(10.0, 3.999843853973347 / 20);
+    const double midGain = std::pow(highGain, 0.4996667741545416);
+    const auto [rlbK2, rlbDamping] = poles(38.13547087602444, 0.5003270373238773);
+    const double rlbScale = 1 / (1 + rlbDamping + rlbK2);
+    return {
+        {(highGain + midGain * shelfDamping + shelfK2) * shelfScale,
+         2 * (shelfK2 - highGain) * shelfScale,
+         (highGain - midGain * shelfDamping + shelfK2) * shelfScale,
+         2 * (shelfK2 - 1) * shelfScale, (1 - shelfDamping + shelfK2) * shelfScale},
+        {1, -2, 1, 2 * (rlbK2 - 1) * rlbScale, (1 - rlbDamping + rlbK2) * rlbScale},
+    };
+}
 
 // BS.1770-4 Annex 1 Table 3, in the channel order of StudioDSPMeterLayout.
 struct Layout {
@@ -158,7 +186,7 @@ double lufs(double power) {
 }  // namespace
 
 struct StudioDSPMeter {
-    const KWeighting &weighting;
+    const KWeighting weighting;
     const Layout &layout;
     const size_t gateHop;
     const size_t integratedCapacity;
@@ -168,6 +196,7 @@ struct StudioDSPMeter {
     SlidingPower momentary;
     SlidingPower shortTerm;
     size_t historyIndex = 0;
+    size_t bufferedFrames = 0;
     size_t framesUntilGate;
     double peak = 0;
     alignas(64) std::atomic<size_t> publishedBlocks{0};
@@ -176,8 +205,11 @@ struct StudioDSPMeter {
         const size_t momentaryIndex = historyIndex >= momentary.frames
             ? historyIndex - momentary.frames
             : historyIndex + shortTerm.frames - momentary.frames;
-        momentary.push(power, energyHistory[momentaryIndex]);
-        shortTerm.push(power, energyHistory[historyIndex]);
+        momentary.push(power, bufferedFrames >= momentary.frames ? energyHistory[momentaryIndex] : 0);
+        shortTerm.push(power, bufferedFrames == shortTerm.frames ? energyHistory[historyIndex] : 0);
+        if (bufferedFrames < shortTerm.frames) {
+            ++bufferedFrames;
+        }
         energyHistory[historyIndex] = power;
         if (++historyIndex == shortTerm.frames) {
             historyIndex = 0;
@@ -201,12 +233,8 @@ StudioDSPMeter *studio_dsp_meter_create(uint32_t rate, StudioDSPMeterLayout layo
                                        size_t blockCapacity) {
     const auto layoutIndex = static_cast<size_t>(layout);
     constexpr size_t maxBlocks = std::numeric_limits<ptrdiff_t>::max() / sizeof(double);
-    if (layoutIndex >= layouts.size() || blockCapacity == 0 || blockCapacity > maxBlocks) {
-        return nullptr;
-    }
-    const auto sampleRate = std::find_if(supportedRates.begin(), supportedRates.end(),
-        [rate](const SampleRate &candidate) { return candidate.hz == rate; });
-    if (sampleRate == supportedRates.end()) {
+    if (rate < 8000 || rate > 384000 || layoutIndex >= layouts.size()
+        || blockCapacity == 0 || blockCapacity > maxBlocks) {
         return nullptr;
     }
 
@@ -219,9 +247,9 @@ StudioDSPMeter *studio_dsp_meter_create(uint32_t rate, StudioDSPMeterLayout layo
         return nullptr;
     }
     return new (std::nothrow) StudioDSPMeter{
-        sampleRate->weighting, layouts[layoutIndex], gateHop, blockCapacity,
+        weightingAt(rate), layouts[layoutIndex], gateHop, blockCapacity,
         std::move(energy), std::move(blocks), {}, {momentaryFrames}, {shortTermFrames},
-        0, momentaryFrames,
+        0, 0, momentaryFrames,
     };
 }
 
@@ -233,11 +261,11 @@ void studio_dsp_meter_reset(StudioDSPMeter *meter) {
     if (!meter) {
         return;
     }
-    std::fill_n(meter->energyHistory.get(), meter->shortTerm.frames, 0.0);
     meter->channels = {};
     meter->momentary = {meter->momentary.frames};
     meter->shortTerm = {meter->shortTerm.frames};
     meter->historyIndex = 0;
+    meter->bufferedFrames = 0;
     studio_dsp_meter_reset_hold(meter);
 }
 
@@ -254,7 +282,8 @@ void studio_dsp_meter_reset_hold(StudioDSPMeter *meter) {
     meter->publishedBlocks.store(0, std::memory_order_relaxed);
 }
 
-void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t frames) {
+template <bool measurePeak>
+static void processMeter(StudioDSPMeter *meter, const float *input, size_t frames) {
     if (!meter || !input) {
         return;
     }
@@ -265,7 +294,9 @@ void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t 
             auto &state = meter->channels[channel];
             const float raw = *input++;
             const double sample = std::isfinite(raw) ? raw : 0;
-            meter->peak = std::max(meter->peak, state.peak.process(sample));
+            if constexpr (measurePeak) {
+                meter->peak = std::max(meter->peak, state.peak.process(sample));
+            }
 
             const double weight = meter->layout.weights[channel];
             if (weight != 0) {
@@ -276,6 +307,18 @@ void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t 
         }
         meter->pushPower(power);
     }
+}
+
+void studio_dsp_meter_process(StudioDSPMeter *meter, const float *input, size_t frames) {
+    processMeter<true>(meter, input, frames);
+}
+
+void studio_dsp_meter_process_loudness(StudioDSPMeter *meter, const float *input, size_t frames) {
+    processMeter<false>(meter, input, frames);
+}
+
+double studio_dsp_meter_read_short_term_loudness(const StudioDSPMeter *meter) {
+    return meter ? lufs(meter->shortTerm.mean()) : negativeInfinity;
 }
 
 StudioDSPLoudnessLevels studio_dsp_meter_read_loudness(const StudioDSPMeter *meter) {
