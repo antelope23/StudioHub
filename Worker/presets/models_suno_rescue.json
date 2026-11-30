@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "models": {
+    "mvsep_karaoke_bs_roformer": {
+      "name": "BS-RoFormer Karaoke by anvuew",
+      "backend": "mlx-roformer",
+      "architecture": "bs_roformer",
+      "native_stem": "vocals",
+      "sample_rate": 44100,
+      "purpose": "Lead extraction from the isolated vocal bus. Backing = vocal bus minus lead, instrumental = mix minus vocal bus.",
+      "license": {
+        "spdx": "GPL-3.0-only",
+        "status": "declared",
+        "source": "https://huggingface.co/anvuew/karaoke_bs_roformer"
+      },
+      "weights": {
+        "url": "https://huggingface.co/anvuew/karaoke_bs_roformer/resolve/0d4423d42e12cf2ba39ae09171028507b8a2a7be/karaoke_bs_roformer_anvuew.ckpt",
+        "sha256": "206d04757cb5f75ca3b55f8a0a48f5c26aa2351d4ff3c7adbfc9affa30ea3ae4"
+      },
+      "config": {
+        "url": "https://huggingface.co/anvuew/karaoke_bs_roformer/resolve/0d4423d42e12cf2ba39ae09171028507b8a2a7be/karaoke_bs_roformer_anvuew.yaml",
+        "sha256": "5cb3f127ecbc6a8e37f31ea7e05f60f360a44da43e857bde805b7b68558f6338"
+      }
+    },
+    "mvsep_dereverb_bs_roformer": {
+      "name": "DeReverb Stereo BS-RoFormer by anvuew",
+      "backend": "mlx-roformer",
+      "architecture": "bs_roformer",
+      "native_stem": "noreverb",
+      "sample_rate": 44100,
+      "license": {
+        "spdx": "GPL-3.0-only",
+        "status": "declared",
+        "source": "https://huggingface.co/anvuew/dereverb_bs_roformer"
+      },
+      "reference_variant": {
+        "name": "MVSep Team (2026.07, BS-RoFormer)",
+        "source": "https://www.mvsep.com/en/home?add_opt1=9&add_opt2=1&sep_type=22",
+        "availability": "Hosted model. Public local checkpoint and weight license unverified."
+      },
+      "weights": {
+        "url": "https://huggingface.co/anvuew/dereverb_bs_roformer/resolve/bd5c6b55a429b4b74ce85fe5dcb690cfe36d91ec/dereverb_bs_roformer_anvuew_sdr_22.5050.ckpt",
+        "sha256": "b4dfa4c4aa251c0afc303e5d512d904a1c2255e51d8d0dbfbddb18d740563d42"
+      },
+      "config": {
+        "url": "https://huggingface.co/anvuew/dereverb_bs_roformer/resolve/bd5c6b55a429b4b74ce85fe5dcb690cfe36d91ec/config.yaml",
+        "sha256": "5022524393c946974ec160df81b82299cd0055fb1f1b51058cb251098d9a01b7"
+      }
+    },
+    "deeffect_vocals": {
+      "name": "DeEffect Vocals by gilliaan (v1 beta)",
+      "backend": "mlx-roformer",
+      "architecture": "bs_roformer",
+      "native_stem": "vocals",
+      "sample_rate": 44100,
+      "purpose": "Remove reverb, delay and vocal doubles or backing bleed from a vocal stem.",
+      "license": {
+        "spdx": "CC-BY-NC-SA-4.0",
+        "status": "declared",
+        "source": "https://huggingface.co/gilliaan/Stem-Separation-Models"
+      },
+      "weights": {
+        "url": "https://huggingface.co/gilliaan/Stem-Separation-Models/resolve/62fe7d8e363e7285d1d24aaaab87351ebc566bae/DeEffect/BandSplitRoformer/gilliaan_bsroformer_deeffect_v1beta.ckpt",
+        "sha256": "c18a1bcb951257166cef8ab2455cd15b53961836f29b5ddae632846ec6800b5e"
+      },
+      "config": {
+        "url": "https://huggingface.co/gilliaan/Stem-Separation-Models/resolve/62fe7d8e363e7285d1d24aaaab87351ebc566bae/DeEffect/BandSplitRoformer/gilliaan_bsroformer_deeffect_v1beta.yaml",
+        "sha256": "1fef5aada1fc9a5aade296b81c4b64b0463dd335de1b21982b6b275b3821a6ba"
+      }
+    },
+    "apollo_vocal_lew": {
+      "name": "Apollo Vocal Enhancer v2 by Lew",
+      "backend": "apollo-mlx",
+      "sample_rate": 44100,
+      "chunk_seconds": 10,
+      "overlap_seconds": 4,
+      "channel_mode": "dual_mono",
+      "license": {
+        "spdx": null,
+        "status": "unverified",
+        "source": "https://github.com/deton24/Lew-s-vocal-enhancer-for-Apollo-by-JusperLee/releases/tag/2.0",
+        "notes": "The Lew v2 checkpoint release does not declare weight terms. JusperLee's Apollo repository declares CC-BY-SA-4.0."
+      },
+      "weights": {
+        "url": "https://github.com/deton24/Lew-s-vocal-enhancer-for-Apollo-by-JusperLee/releases/download/2.0/apollo_model_v2.ckpt",
+        "sha256": "d9255c2f43b467840260dc4c0f99f26bcdb0a7c3523d7b5165d13322ca955b41"
+      },
+      "config": {
+        "url": "https://github.com/deton24/Lew-s-vocal-enhancer-for-Apollo-by-JusperLee/releases/download/2.0/config_apollo_vocal.yaml",
+        "sha256": "e211b2da829c9dfe2fd6a6da45250d30f0fdb70a0deee2a0974a42ebd11d3526"
+      }
+    },
+    "universr_48k": {
+      "name": "UniverSR 48 kHz",
+      "backend": "universr-cpu",
+      "sample_rate": 48000,
+      "precision": "float32",
+      "method": "Vocoder-free flow matching in the complex STFT domain",
+      "ode_method": "midpoint",
+      "ode_steps": 4,
+      "guidance_scale": 1.5,
+      "input_rates": {
+        "De-Sand 12 kHz": 24000,
+        "Heavy De-Sand 8 kHz": 16000
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "status": "declared",
+        "source": "https://huggingface.co/woongzip1/universr-audio"
+      },
+      "weights": {
+        "url": "https://huggingface.co/woongzip1/universr-audio/resolve/1c3294844285af851b6ffa56cbde4e43cd41fc2b/pytorch_model.bin",
+        "sha256": "eb99f98943cc32fa82226c2da14b32b5d890416070af4946acbce442b30dc20b"
+      },
+      "config": {
+        "url": "https://huggingface.co/woongzip1/universr-audio/resolve/1c3294844285af851b6ffa56cbde4e43cd41fc2b/config.yaml",
+        "sha256": "2e035dacc833368319f9d5ba1a34e5efd343faf749008d433e309f3c65f4dac9"
+      }
+    },
+    "mossformer2_se_48k_mlx": {
+      "name": "MossFormer2 SE 48 kHz MLX",
+      "backend": "mossformer-mlx",
+      "sample_rate": 48000,
+      "precision": "float32",
+      "allowed_content": ["dry_rap", "speech"],
+      "license": {
+        "spdx": "Apache-2.0",
+        "status": "declared",
+        "source": "https://huggingface.co/starkdmi/MossFormer2-SE"
+      },
+      "weights": {
+        "url": "https://huggingface.co/starkdmi/MossFormer2-SE/resolve/8744c59f925154f4ba2e9f15ae7eeaa870f80118/model.safetensors",
+        "sha256": "8e47b75ca25dc402db5420c45c868544da8d2ac43b21a919197da113d4d81313"
+      },
+      "config": {
+        "url": "https://huggingface.co/starkdmi/MossFormer2-SE/resolve/8744c59f925154f4ba2e9f15ae7eeaa870f80118/config.json",
+        "sha256": "b30e89a3309031630e219cae6afc695727b961d3fec542824502b80a2dbbd217"
+      }
+    }
+  }
+}

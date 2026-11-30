@@ -1,0 +1,51 @@
+"""Resolve pinned checkpoints with the worker's verified SSD downloader."""
+
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..models import Artifact, ModelCatalog, fetch
+
+
+CATALOG_PATH = Path(__file__).resolve().parents[2] / "presets/models_suno_rescue.json"
+VOCAL_REFERENCE = "viperx-1297"
+KARAOKE = "mvsep_karaoke_bs_roformer"
+DEREVERB = "mvsep_dereverb_bs_roformer"
+DEEFFECT = "deeffect_vocals"
+APOLLO = "apollo_vocal_lew"
+UNIVERSR = "universr_48k"
+MOSSFORMER = "mossformer2_se_48k_mlx"
+
+
+class Catalog:
+    def __init__(self, ssd):
+        self.ssd = ssd
+        self.models = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))["models"]
+        self.models[VOCAL_REFERENCE] = {
+            "name": "Viperx 1297", "backend": "mlx-roformer", "architecture": "bs_roformer",
+            "native_stem": "vocals", "sample_rate": 44_100,
+        }
+
+    def materialize(self, model_id, emit):
+        entry = self.models[model_id]
+
+        def download(completed, total, speed, eta):
+            emit({
+                "event": "download_progress", "model_id": model_id, "model_name": entry["name"],
+                "downloaded_bytes": completed, "total_bytes": total, "speed_bps": speed, "eta_sec": eta,
+            })
+
+        if model_id == VOCAL_REFERENCE:
+            shared = ModelCatalog(self.ssd)
+            local = shared.materialize(shared.resolve(model_id), download)
+            return local.weights, local.config
+
+        directory = self.ssd.path(Path("models/suno-rescue") / model_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        files = []
+        for name in ("weights", "config"):
+            artifact = Artifact(**entry[name])
+            path = self.ssd.path(directory / Path(urlsplit(artifact.url).path).name)
+            fetch(artifact, path, download if name == "weights" else None)
+            files.append(path)
+        return tuple(files)
