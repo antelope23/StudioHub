@@ -33,6 +33,16 @@
 		A50000000000000000000011 /* presets in Copy Worker */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* presets */; };
 		A50000000000000000000012 /* ssd_env.sh in Copy Worker Launcher */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* ssd_env.sh */; };
 		A50000000000000000000027 /* StudioHub-Guide-RU.html in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001A /* StudioHub-Guide-RU.html */; };
+		A50000000000000000000030 /* StudioHubVocalAUFactory.mm in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000030 /* StudioHubVocalAUFactory.mm */; };
+		A50000000000000000000031 /* VocalAURender.mm in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000031 /* VocalAURender.mm */; };
+		A50000000000000000000032 /* VocalPhaseMeter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000032 /* VocalPhaseMeter.cpp */; };
+		A50000000000000000000033 /* StudioHubVocalAudioUnit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033 /* StudioHubVocalAudioUnit.swift */; };
+		A50000000000000000000034 /* StudioHubVocalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* StudioHubVocalView.swift */; };
+		A50000000000000000000035 /* VocalAssets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000035 /* VocalAssets.swift */; };
+		A5000000000000000000003A /* Third-Party Notices.txt in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003A /* Third-Party Notices.txt */; };
+		A5000000000000000000003B /* StudioHubVocalStripAU.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003B /* StudioHubVocalStripAU.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A5000000000000000000003C /* StudioVocalDSP in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000006 /* StudioVocalDSP */; };
+		A5000000000000000000003D /* CoreAudioKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000017 /* CoreAudioKit.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -42,6 +52,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = A30000000000000000000002;
 			remoteInfo = StudioHubMeterAU;
+		};
+		A60000000000000000000004 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A30000000000000000000003;
+			remoteInfo = StudioHubVocalStripAU;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -53,6 +70,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				A50000000000000000000003 /* StudioHubMeterAU.appex in Embed App Extensions */,
+				A5000000000000000000003B /* StudioHubVocalStripAU.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -109,6 +127,18 @@
 		A20000000000000000000011 /* presets */ = {isa = PBXFileReference; lastKnownFileType = folder; name = presets; path = Worker/presets; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000012 /* ssd_env.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; name = ssd_env.sh; path = Scripts/ssd_env.sh; sourceTree = SOURCE_ROOT; };
 		A2000000000000000000001A /* StudioHub-Guide-RU.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = "StudioHub-Guide-RU.html"; path = "docs/StudioHub-Guide-RU.html"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000030 /* StudioHubVocalAUFactory.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = StudioHubVocalAUFactory.mm; sourceTree = "<group>"; };
+		A20000000000000000000031 /* VocalAURender.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VocalAURender.mm; sourceTree = "<group>"; };
+		A20000000000000000000032 /* VocalPhaseMeter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = VocalPhaseMeter.cpp; sourceTree = "<group>"; };
+		A20000000000000000000033 /* StudioHubVocalAudioUnit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubVocalAudioUnit.swift; sourceTree = "<group>"; };
+		A20000000000000000000034 /* StudioHubVocalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubVocalView.swift; sourceTree = "<group>"; };
+		A20000000000000000000035 /* VocalAssets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocalAssets.swift; sourceTree = "<group>"; };
+		A20000000000000000000036 /* VocalAURender.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VocalAURender.h; sourceTree = "<group>"; };
+		A20000000000000000000037 /* VocalPhaseMeter.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = VocalPhaseMeter.hpp; sourceTree = "<group>"; };
+		A20000000000000000000038 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000039 /* StudioHubVocalStripAU.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = StudioHubVocalStripAU.entitlements; sourceTree = "<group>"; };
+		A2000000000000000000003A /* Third-Party Notices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Third-Party Notices.txt"; sourceTree = "<group>"; };
+		A2000000000000000000003B /* StudioHubVocalStripAU.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = StudioHubVocalStripAU.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -133,6 +163,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A4000000000000000000000B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A5000000000000000000003C /* StudioVocalDSP in Frameworks */,
+				A5000000000000000000003D /* CoreAudioKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -141,6 +180,7 @@
 			children = (
 				A10000000000000000000004 /* StudioHub */,
 				A10000000000000000000005 /* StudioHubMeterAU */,
+				A10000000000000000000007 /* StudioHubVocalStripAU */,
 				A10000000000000000000006 /* Worker Runtime */,
 				A2000000000000000000001A /* StudioHub-Guide-RU.html */,
 				A10000000000000000000003 /* Products */,
@@ -152,6 +192,7 @@
 			children = (
 				A20000000000000000000007 /* StudioHub.app */,
 				A20000000000000000000008 /* StudioHubMeterAU.appex */,
+				A2000000000000000000003B /* StudioHubVocalStripAU.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -202,6 +243,25 @@
 			name = "Worker Runtime";
 			sourceTree = "<group>";
 		};
+		A10000000000000000000007 /* StudioHubVocalStripAU */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000030 /* StudioHubVocalAUFactory.mm */,
+				A20000000000000000000031 /* VocalAURender.mm */,
+				A20000000000000000000032 /* VocalPhaseMeter.cpp */,
+				A20000000000000000000033 /* StudioHubVocalAudioUnit.swift */,
+				A20000000000000000000034 /* StudioHubVocalView.swift */,
+				A20000000000000000000035 /* VocalAssets.swift */,
+				A20000000000000000000036 /* VocalAURender.h */,
+				A20000000000000000000037 /* VocalPhaseMeter.hpp */,
+				A20000000000000000000038 /* Info.plist */,
+				A20000000000000000000039 /* StudioHubVocalStripAU.entitlements */,
+				A2000000000000000000003A /* Third-Party Notices.txt */,
+			);
+			name = StudioHubVocalStripAU;
+			path = Extensions/StudioHubVocalStripAU;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -220,6 +280,7 @@
 			);
 			dependencies = (
 				A60000000000000000000001 /* PBXTargetDependency */,
+				A60000000000000000000003 /* PBXTargetDependency */,
 			);
 			name = StudioHub;
 			packageProductDependencies = (
@@ -253,6 +314,26 @@
 			productReference = A20000000000000000000008 /* StudioHubMeterAU.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A30000000000000000000003 /* StudioHubVocalStripAU */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A80000000000000000000004 /* Build configuration list for PBXNativeTarget "StudioHubVocalStripAU" */;
+			buildPhases = (
+				A4000000000000000000000A /* Sources */,
+				A4000000000000000000000B /* Frameworks */,
+				A4000000000000000000000C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = StudioHubVocalStripAU;
+			packageProductDependencies = (
+				AA0000000000000000000006 /* StudioVocalDSP */,
+			);
+			productName = StudioHubVocalStripAU;
+			productReference = A2000000000000000000003B /* StudioHubVocalStripAU.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -265,6 +346,9 @@
 						ProvisioningStyle = Automatic;
 					};
 					A30000000000000000000002 = {
+						ProvisioningStyle = Automatic;
+					};
+					A30000000000000000000003 = {
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -284,6 +368,7 @@
 				A90000000000000000000003 /* XCLocalSwiftPackageReference "Packages/StudioLibrary" */,
 				A90000000000000000000004 /* XCLocalSwiftPackageReference "Packages/StudioMLBridge" */,
 				A90000000000000000000005 /* XCLocalSwiftPackageReference "Packages/StudioCampTools" */,
+				A90000000000000000000006 /* XCLocalSwiftPackageReference "Packages/StudioVocalDSP" */,
 			);
 			productRefGroup = A10000000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -291,6 +376,7 @@
 			targets = (
 				A30000000000000000000001 /* StudioHub */,
 				A30000000000000000000002 /* StudioHubMeterAU */,
+				A30000000000000000000003 /* StudioHubVocalStripAU */,
 			);
 		};
 /* End PBXProject section */
@@ -308,6 +394,14 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A4000000000000000000000C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A5000000000000000000003A /* Third-Party Notices.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -342,6 +436,19 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A4000000000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A50000000000000000000030 /* StudioHubVocalAUFactory.mm in Sources */,
+				A50000000000000000000031 /* VocalAURender.mm in Sources */,
+				A50000000000000000000032 /* VocalPhaseMeter.cpp in Sources */,
+				A50000000000000000000033 /* StudioHubVocalAudioUnit.swift in Sources */,
+				A50000000000000000000034 /* StudioHubVocalView.swift in Sources */,
+				A50000000000000000000035 /* VocalAssets.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -349,6 +456,11 @@
 			isa = PBXTargetDependency;
 			target = A30000000000000000000002 /* StudioHubMeterAU */;
 			targetProxy = A60000000000000000000002 /* PBXContainerItemProxy */;
+		};
+		A60000000000000000000003 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A30000000000000000000003 /* StudioHubVocalStripAU */;
+			targetProxy = A60000000000000000000004 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -454,6 +566,40 @@
 			};
 			name = Release;
 		};
+		A70000000000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_ENTITLEMENTS = Extensions/StudioHubVocalStripAU/StudioHubVocalStripAU.entitlements;
+				DEVELOPMENT_TEAM = YB5DH4BPN5;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_FILE = Extensions/StudioHubVocalStripAU/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app.vocalstripau;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = Extensions/StudioHubVocalStripAU/VocalAURender.h;
+			};
+			name = Debug;
+		};
+		A70000000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_ENTITLEMENTS = Extensions/StudioHubVocalStripAU/StudioHubVocalStripAU.entitlements;
+				DEVELOPMENT_TEAM = YB5DH4BPN5;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_FILE = Extensions/StudioHubVocalStripAU/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app.vocalstripau;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = Extensions/StudioHubVocalStripAU/VocalAURender.h;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -484,6 +630,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A80000000000000000000004 /* Build configuration list for PBXNativeTarget "StudioHubVocalStripAU" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A70000000000000000000007 /* Debug */,
+				A70000000000000000000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -506,6 +661,10 @@
 		A90000000000000000000005 /* XCLocalSwiftPackageReference "Packages/StudioCampTools" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/StudioCampTools;
+		};
+		A90000000000000000000006 /* XCLocalSwiftPackageReference "Packages/StudioVocalDSP" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StudioVocalDSP;
 		};
 /* End XCLocalSwiftPackageReference section */
 
@@ -534,6 +693,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A90000000000000000000005 /* XCLocalSwiftPackageReference "Packages/StudioCampTools" */;
 			productName = StudioCampTools;
+		};
+		AA0000000000000000000006 /* StudioVocalDSP */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A90000000000000000000006 /* XCLocalSwiftPackageReference "Packages/StudioVocalDSP" */;
+			productName = StudioVocalDSP;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
