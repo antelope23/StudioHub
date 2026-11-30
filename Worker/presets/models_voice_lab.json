@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "models": {
+    "yingmusic-svc": {
+      "name": "Zero-Shot MAX",
+      "engine": "YingMusic-SVC",
+      "sample_rate_hz": 44100,
+      "output_rate_hz": 44100,
+      "vocoder": "BigVGAN v2",
+      "license": "MIT AND CC-BY-NC-4.0",
+      "license_tier": "personal_research_only",
+      "source": "https://github.com/GiantAILab/YingMusic-SVC",
+      "weights_source": "https://huggingface.co/GiantAILab/YingMusic-SVC",
+      "stages": ["content", "speaker", "acoustic", "vocoder"]
+    },
+    "soulx-singer-svc": {
+      "name": "Zero-Shot Clean",
+      "engine": "SoulX-Singer-SVC",
+      "sample_rate_hz": 24000,
+      "output_rate_hz": 48000,
+      "vocoder": "Vocos",
+      "license": "Apache-2.0 AND MIT AND CC-BY-4.0",
+      "license_tier": "commercial_safe",
+      "source": "https://github.com/Soul-AILab/SoulX-Singer",
+      "weights_source": "https://huggingface.co/Soul-AILab/SoulX-Singer",
+      "stages": ["content", "acoustic", "vocoder", "universr"]
+    },
+    "rvc-mlx-48k": {
+      "name": "RVC-MLX 48 kHz",
+      "engine": "RVC-MLX",
+      "sample_rate_hz": 48000,
+      "output_rate_hz": 48000,
+      "license": "LicenseRef-Unpublished",
+      "license_tier": "personal_research_only",
+      "source": "https://github.com/Acelogic/Retrieval-based-Voice-Conversion-MLX",
+      "voice_directory": "models/rvc_voices",
+      "encoders": ["ContentVec", "SPIN"],
+      "voice_architectures": ["RefineGAN", "TITAN"],
+      "defaults": {"protect": 0.33, "index_rate": 0.40, "rms_mix_rate": 0.0},
+      "stages": ["content", "acoustic", "vocoder"]
+    },
+    "seed-vc": {
+      "name": "Few-Shot Fine-Tuning",
+      "engine": "Seed-VC",
+      "sample_rate_hz": 44100,
+      "output_rate_hz": 44100,
+      "vocoder": "BigVGAN v2",
+      "license": "GPL-3.0-only",
+      "license_tier": "personal_research_only",
+      "source": "https://github.com/Plachtaa/seed-vc",
+      "weights_source": "https://huggingface.co/Plachta/Seed-VC",
+      "few_shot": {"script": "train.py", "min_steps": 100, "max_steps": 300, "default_steps": 200, "min_seconds": 60, "max_seconds": 300},
+      "stages": ["content", "speaker", "acoustic", "vocoder"]
+    }
+  },
+  "components": {
+    "swiftf0": {
+      "license": "MIT",
+      "license_tier": "commercial_safe",
+      "source": "https://github.com/lars76/swift-f0"
+    },
+    "rmvpe": {
+      "license": "Apache-2.0",
+      "license_tier": "commercial_safe",
+      "source": "https://github.com/Dream-High/RMVPE"
+    },
+    "universr": {
+      "license": "MIT AND CC-BY-4.0",
+      "license_tier": "commercial_safe",
+      "source": "https://github.com/woongzip1/UniverSR",
+      "weights_source": "https://huggingface.co/woongzip1/universr-audio",
+      "audio_cpp_source": "https://github.com/0xShug0/audio.cpp/blob/main/docs/models/universr.md"
+    }
+  }
+}
