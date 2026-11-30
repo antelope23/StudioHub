@@ -1,5 +1,3 @@
-import AVFoundation
-import Observation
 import StudioLibrary
 import SwiftUI
 import UniformTypeIdentifiers
@@ -16,6 +14,8 @@ struct BeatFinderView: View {
     @State private var queryError: String?
     @State private var selection: String?
     @State private var replayRequest = 0
+    @State private var audition = BeatAudition()
+    @State private var sectionResult: (path: String, sections: [BeatSection], error: String?)?
 
     private struct Filters: Equatable {
         var search: String
@@ -46,6 +46,15 @@ struct BeatFinderView: View {
     }
 
     private var selectedTrack: BeatTrack? { tracks.first { $0.path == selection } }
+    private var selectedSections: [BeatSection] {
+        guard let sectionResult, sectionResult.path == selection else { return [] }
+        return sectionResult.sections
+    }
+    private var drop: Double? {
+        selectedTrack?.dropSeconds ?? selectedSections.first {
+            $0.segment.label.caseInsensitiveCompare("drop") == .orderedSame
+        }?.segment.startSeconds
+    }
     private var rowSelection: Binding<String?> {
         Binding(get: { selection }, set: select)
     }
@@ -67,8 +76,12 @@ struct BeatFinderView: View {
                 HSplitView {
                     results.frame(minWidth: 310, idealWidth: 365, maxWidth: 430, maxHeight: .infinity)
                     Group {
-                        if let track = selectedTrack, model.beats.library != nil {
-                            BeatDetail(model: model, track: track, replayRequest: replayRequest).id(track.path)
+                        if let track = selectedTrack, let library = model.beats.library {
+                            BeatDetail(model: model, track: track, library: library, audition: audition,
+                                       replayRequest: replayRequest, sections: selectedSections, drop: drop,
+                                       segmentsError: sectionResult?.path == track.path ? sectionResult?.error : nil)
+                                .task(id: model.beats.revision) { await loadSections(for: track, in: library) }
+                                .id(track.path)
                         } else {
                             ContentUnavailableView("Select a beat to audition", systemImage: "headphones")
                         }
@@ -83,6 +96,9 @@ struct BeatFinderView: View {
         }
         .task(id: request) {
             await refresh(request)
+        }
+        .background {
+            BeatFinderShortcuts(isActive: model.tab == .beats && model.beats.library != nil, perform: handleShortcut)
         }
         .onChange(of: filters) { limit = 150 }
         .onChange(of: selectedTrack) { previous, track in
@@ -128,20 +144,26 @@ struct BeatFinderView: View {
             )
         } else {
             VStack(spacing: 0) {
-                List(selection: rowSelection) {
-                    ForEach(tracks, id: \.path) { track in
-                        BeatRow(track: track)
-                            .onDrag { beatFileProvider(track) }
-                            .onTapGesture {
-                                if track.path == selection { replayRequest &+= 1 }
-                                else { select(track.path) }
-                            }
-                            .listRowInsets(EdgeInsets())
-                            .onHover { if $0 { model.beats.promote(track) } }
-                            .tag(track.path)
+                ScrollViewReader { scroll in
+                    List(selection: rowSelection) {
+                        ForEach(tracks, id: \.path) { track in
+                            BeatRow(track: track)
+                                .onDrag { beatFileProvider(track) }
+                                .onTapGesture {
+                                    if track.path == selection { replayRequest &+= 1 }
+                                    else { select(track.path) }
+                                }
+                                .listRowInsets(EdgeInsets())
+                                .onHover { if $0 { model.beats.promote(track) } }
+                                .id(track.path)
+                                .tag(track.path)
+                        }
+                    }
+                    .listStyle(.inset)
+                    .onChange(of: selection) { _, path in
+                        if let path { scroll.scrollTo(path) }
                     }
                 }
-                .listStyle(.inset)
                 if more {
                     Divider()
                     Button("Load More Beats") { limit += 150 }.padding(10)
@@ -152,8 +174,50 @@ struct BeatFinderView: View {
 
     private func select(_ path: String?) {
         guard path != selection else { return }
+        audition.close()
+        sectionResult = nil
         selection = path
         if let selectedTrack { model.selectBeat(selectedTrack) }
+    }
+
+    private func handleShortcut(_ action: BeatFinderShortcuts.Action) -> Bool {
+        switch action {
+        case .previousBeat: return selectAdjacentBeat(-1)
+        case .nextBeat: return selectAdjacentBeat(1)
+        default: break
+        }
+        guard audition.fileURL?.path == selection, audition.isReady else { return false }
+        switch action {
+        case .playPause: audition.togglePlayback()
+        case .backward: audition.seek(to: audition.currentTime - 5)
+        case .forward: audition.seek(to: audition.currentTime + 5)
+        case .drop:
+            guard let drop, (0..<audition.duration).contains(drop) else { return false }
+            audition.seek(to: drop)
+        case .previousBeat, .nextBeat: return false
+        }
+        return true
+    }
+
+    private func selectAdjacentBeat(_ direction: Int) -> Bool {
+        guard !tracks.isEmpty else { return false }
+        let current = tracks.firstIndex { $0.path == selection }
+        let next = current.map { min(tracks.count - 1, max(0, $0 + direction)) }
+            ?? (direction > 0 ? 0 : tracks.count - 1)
+        select(tracks[next].path)
+        return true
+    }
+
+    private func loadSections(for track: BeatTrack, in library: BeatLibrary) async {
+        guard let id = track.id else { return }
+        do {
+            let segments = try await library.segments(for: id)
+            guard !Task.isCancelled, selection == track.path else { return }
+            sectionResult = (track.path, BeatSection.numbered(segments), nil)
+        } catch {
+            guard !Task.isCancelled, selection == track.path else { return }
+            sectionResult = (track.path, selectedSections, error.localizedDescription)
+        }
     }
 
     private var statusBar: some View {
@@ -240,6 +304,7 @@ private struct BeatKey: Hashable, Identifiable {
 
 private struct BeatRow: View {
     let track: BeatTrack
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -248,13 +313,12 @@ private struct BeatRow: View {
                 Text(StudioReadout.bpm(track.bpm)).monospacedDigit()
                 Text(BeatKey.title(track.musicalKey)).lineLimit(1)
                 Spacer(minLength: 6)
-                if let bitrate = lowBitrate(track) {
-                    Label("\(bitrate) kbps", systemImage: "exclamationmark.circle")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.orange.opacity(0.12), in: Capsule())
-                        .accessibilityLabel("Low bitrate, \(bitrate) kilobits per second")
+                if let bitrate = track.lowMP3Bitrate {
+                    let ink = colorScheme == .dark ? Color.orange : Color(red: 0.56, green: 0.25, blue: 0.03)
+                    formatBadge("MP3 · \(bitrate)k", ink: ink, background: .orange.opacity(0.15))
+                        .accessibilityLabel("MP3, \(bitrate) kilobits per second")
+                } else if let format = track.losslessFormatBadge {
+                    formatBadge(format, ink: .secondary, background: .secondary.opacity(0.10))
                 }
             }
             .font(.caption)
@@ -265,11 +329,16 @@ private struct BeatRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
-}
 
-private func lowBitrate(_ track: BeatTrack) -> Int? {
-    guard let bitrate = track.bitrateKbps, bitrate > 0, bitrate <= 192 else { return nil }
-    return bitrate
+    private func formatBadge(_ text: String, ink: Color, background: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(ink)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(background, in: Capsule())
+            .fixedSize()
+    }
 }
 
 private func beatFileProvider(_ track: BeatTrack) -> NSItemProvider {
@@ -280,13 +349,17 @@ private func beatFileProvider(_ track: BeatTrack) -> NSItemProvider {
 private struct BeatDetail: View {
     let model: StudioHubModel
     let track: BeatTrack
+    let library: BeatLibrary
+    let audition: BeatAudition
     let replayRequest: Int
-    @State private var audition = BeatAudition()
-    @State private var wave: BeatWaveform?
+    let sections: [BeatSection]
+    let drop: Double?
+    let segmentsError: String?
+    @State private var preview: BeatPreview?
     @State private var waveformError: String?
-    @State private var segments: [BeatSegment] = []
-    @State private var segmentsError: String?
     @State private var changingTempo = false
+
+    private var fileURL: URL { URL(fileURLWithPath: track.path) }
 
     var body: some View {
         ScrollView {
@@ -294,16 +367,21 @@ private struct BeatDetail: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(track.title).font(.title2.weight(.semibold)).textSelection(.enabled)
                     if let artist = track.artist { Text(artist).foregroundStyle(.secondary) }
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Text(BeatKey.title(track.musicalKey))
                         Text(StudioReadout.bpm(track.bpm)).monospacedDigit()
-                        if track.tempo?.isHalfTimeCandidate == true { halfSpeedButton }
+                        if track.id != nil, let tempo = track.tempo { halfSpeedButton(tempo) }
                     }
                     .font(.callout)
+                    Text(technicalMetadata)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
 
-                if let wave {
-                    WaveformView(wave: wave, segments: segments, drop: track.dropSeconds, playhead: audition.playhead)
+                if let preview {
+                    WaveformView(preview: preview, sections: sections, drop: drop, audition: audition)
                 } else if let waveformError {
                     NoticeLabel(notice: StudioNotice(text: waveformError, isError: true))
                         .frame(minHeight: 115)
@@ -312,13 +390,12 @@ private struct BeatDetail: View {
                 }
                 if let segmentsError { NoticeLabel(notice: StudioNotice(text: segmentsError, isError: true)) }
 
+                playerControls
+                if let error = audition.error { NoticeLabel(notice: StudioNotice(text: error, isError: true)) }
+                Divider()
                 HStack {
-                    Button(audition.isPlaying ? "Stop" : track.dropSeconds == nil ? "Play from Start" : "Play from Drop",
-                           systemImage: audition.isPlaying ? "stop.fill" : "play.fill") {
-                        audition.toggle(at: track.dropSeconds)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!audition.isReady)
+                    Button("Send to Stem Studio", systemImage: "arrow.right", action: { model.sendToStemStudio(track) })
+                        .disabled(model.stem.isBusy)
                     Spacer()
                     Label("Drag to Logic", systemImage: "arrow.up.right.square")
                         .padding(6)
@@ -326,217 +403,309 @@ private struct BeatDetail: View {
                         .onDrag { beatFileProvider(track) }
                         .help("Drag this audio file into a Logic Pro track.")
                 }
-                if let error = audition.error { NoticeLabel(notice: StudioNotice(text: error, isError: true)) }
-                Divider()
-                Button("Send to Stem Studio", systemImage: "arrow.right", action: { model.sendToStemStudio(track) })
-                    .disabled(model.stem.isBusy)
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task {
+        .task(id: track.fileVersion) {
             guard !Task.isCancelled else { return }
-            let url = URL(fileURLWithPath: track.path)
+            let url = fileURL
+            let shouldPlay = audition.fileURL != url || audition.isPlaying || audition.isWaitingForLoudness
+            preview = nil
+            waveformError = nil
             audition.prepare(url)
-            audition.toggle(at: nil)
-            let read = Task.detached(priority: .utility) { try BeatWaveform.read(url) }
+            if shouldPlay { audition.play(from: 0) }
             do {
-                let value = try await withTaskCancellationHandler { try await read.value } onCancel: { read.cancel() }
+                let value = try await library.preview(for: track) { [audition] gain in
+                    if !Task.isCancelled, audition.fileURL == url { audition.finishLoudness(gainDB: gain) }
+                }
                 try Task.checkCancellation()
-                wave = value
+                preview = value
+                if audition.fileURL == url { audition.finishLoudness(gainDB: value.autoGainDB) }
             } catch {
-                if !Task.isCancelled { waveformError = "The waveform could not be read. \(error.localizedDescription)" }
+                guard !Task.isCancelled else { return }
+                waveformError = "The waveform could not be read. \(error.localizedDescription)"
+                if audition.fileURL == fileURL { audition.finishLoudness(gainDB: nil) }
             }
         }
         .onChange(of: replayRequest) {
-            guard !audition.isPlaying else { return }
-            if !audition.isReady { audition.prepare(URL(fileURLWithPath: track.path)) }
-            audition.toggle(at: nil)
+            guard !audition.isPlaying, !audition.isWaitingForLoudness else { return }
+            if audition.fileURL != fileURL {
+                audition.prepare(fileURL)
+                if let preview { audition.finishLoudness(gainDB: preview.autoGainDB) }
+            }
+            audition.play(from: 0)
         }
-        .task(id: model.beats.revision) {
-            guard let id = track.id, let library = model.beats.library else { return }
-            do {
-                let value = try await library.segments(for: id)
-                try Task.checkCancellation()
-                segments = value
-                segmentsError = nil
-            } catch {
-                if !Task.isCancelled { segmentsError = error.localizedDescription }
+        .onDisappear {
+            if audition.fileURL == fileURL { audition.close() }
+        }
+    }
+
+    private var technicalMetadata: String {
+        let format = preview?.metadata.format ?? track.audioFormat
+        var fields: [String] = []
+        if let format { fields.append(format.rawValue) }
+        if let depth = preview?.metadata.bitDepth {
+            fields.append("\(depth)-bit")
+        } else {
+            let indexedBitrate = format == .mp3 || format == .m4a || format == .aac ? track.bitrateKbps : nil
+            if let bitrate = preview?.metadata.bitrateKbps ?? indexedBitrate, bitrate > 0 {
+                fields.append("\(bitrate) kbps")
             }
         }
-        .onDisappear { audition.stop() }
+        if let preview {
+            let rate = preview.metadata.sampleRate / 1000
+            fields.append("\(rate.formatted(.number.precision(.fractionLength(0...3)))) kHz")
+            fields.append(StudioReadout.level(preview.integratedLUFS, unit: "LUFS"))
+        }
+        return fields.joined(separator: " · ")
     }
 
-    private var halfSpeedButton: some View {
-        Button {
-            changingTempo = true
-            Task {
-                await model.setHalfSpeed(!track.usesHalfSpeed, for: track)
-                changingTempo = false
+    private var playerControls: some View {
+        @Bindable var audition = audition
+        let canPause = audition.isPlaying || audition.isWaitingForLoudness
+        return HStack(spacing: 10) {
+            Button {
+                audition.togglePlayback()
+            } label: {
+                Label(canPause ? "Pause" : "Play", systemImage: canPause ? "pause.fill" : "play.fill")
+                    .frame(minWidth: 52)
             }
-        } label: {
-            Label("½× BPM", systemImage: track.usesHalfSpeed ? "checkmark.circle.fill" : "circle")
-        }
-        .disabled(changingTempo)
-        .help("Toggle the catalog tempo between half-time and double-time.")
-        .accessibilityValue(track.usesHalfSpeed ? "Half-time enabled" : "Half-time disabled")
-    }
-}
+            .buttonStyle(.borderedProminent)
+            .disabled(!audition.isReady)
+            .help("Play or pause (Space)")
 
-@MainActor @Observable
-private final class BeatAudition {
-    private(set) var isReady = false
-    private(set) var isPlaying = false
-    private(set) var playhead: Double?
-    private(set) var error: String?
-    @ObservationIgnored private var player: AVAudioPlayer?
-    @ObservationIgnored private var tracking: Task<Void, Never>?
+            HStack(spacing: 5) {
+                Button {
+                    audition.isMuted.toggle()
+                } label: {
+                    Image(systemName: audition.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .frame(width: 16)
+                }
+                .accessibilityLabel(audition.isMuted ? "Unmute" : "Mute")
+                .help(audition.isMuted ? "Unmute" : "Mute")
 
-    func prepare(_ url: URL) {
-        do {
-            let player = try AVAudioPlayer(contentsOf: url)
-            guard player.prepareToPlay() else { throw CocoaError(.fileReadCorruptFile) }
-            self.player = player
-            isReady = true
-            error = nil
-        } catch {
-            player = nil
-            isReady = false
-            self.error = "Could not open this beat for playback. \(error.localizedDescription)"
-        }
-    }
-
-    func toggle(at seconds: Double?) {
-        if isPlaying { stop(); return }
-        guard let player else { return }
-        let start = seconds.flatMap { $0.isFinite && $0 >= 0 && $0 < player.duration ? $0 : nil } ?? 0
-        player.currentTime = start
-        guard player.play() else {
-            error = "Could not start beat playback."
-            return
-        }
-        error = nil
-        isPlaying = true
-        playhead = start
-        tracking = Task { [weak self] in
-            while !Task.isCancelled, let self, let player = self.player, player.isPlaying {
-                playhead = player.currentTime
-                try? await Task.sleep(for: .milliseconds(33))
+                Slider(value: $audition.volume, in: 0...1) { Text("Volume") }
+                    .labelsHidden()
+                    .frame(minWidth: 56, idealWidth: 84, maxWidth: 100)
+                Text("\((audition.volume * 100).formatted(.number.precision(.fractionLength(0))))%")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .frame(minWidth: 32, alignment: .trailing)
+                    .accessibilityHidden(true)
             }
-            if !Task.isCancelled { self?.stop() }
-        }
-    }
-
-    func stop() {
-        tracking?.cancel()
-        tracking = nil
-        player?.stop()
-        isPlaying = false
-        playhead = nil
-    }
-}
-
-private struct BeatWaveform: Sendable {
-    let peaks: [Float]
-    let duration: Double
-
-    static func read(_ url: URL) throws -> Self {
-        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let format = file.processingFormat
-        guard file.length > 0, format.sampleRate > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_192) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        let bins = min(360, Int(file.length))
-        let framesPerBin = max(1, (file.length - 1) / Int64(bins) + 1)
-        var peaks = [Float](repeating: 0, count: Int((file.length - 1) / framesPerBin + 1))
-        var offset: Int64 = 0
-        while offset < file.length {
-            try Task.checkCancellation()
-            try file.read(into: buffer)
-            guard buffer.frameLength > 0, let samples = buffer.floatChannelData else { break }
-            for frame in 0..<Int(buffer.frameLength) {
-                let index = min(peaks.count - 1, Int((offset + Int64(frame)) / framesPerBin))
-                for channel in 0..<Int(format.channelCount) {
-                    let value = abs(samples[channel][frame])
-                    if value.isFinite { peaks[index] = max(peaks[index], value) }
+            Spacer(minLength: 0)
+            Toggle(isOn: $audition.autoGain) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Auto-Gain")
+                    Text("−14 LUFS").font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            offset += Int64(buffer.frameLength)
+            .toggleStyle(.switch)
+            .fixedSize()
+            .accessibilityLabel("Auto-Gain at −14 LUFS")
+            .help(preview != nil && preview?.autoGainDB == nil
+                  ? "Integrated loudness is unavailable for this beat."
+                  : "Match preview loudness to −14 LUFS within the file’s true-peak headroom.")
         }
-        guard offset > 0 else { throw CocoaError(.fileReadCorruptFile) }
-        return Self(peaks: peaks, duration: Double(file.length) / format.sampleRate)
+        .controlSize(.small)
+    }
+
+    private func halfSpeedButton(_ tempo: BeatTempo) -> some View {
+        let useHalfSpeed = !track.usesHalfSpeed
+        let target = StudioReadout.bpm(tempo.bpm(useHalfSpeed: useHalfSpeed))
+        return Button(useHalfSpeed ? "½×" : "×2") {
+            changingTempo = true
+            Task {
+                await model.setHalfSpeed(useHalfSpeed, for: track)
+                changingTempo = false
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(changingTempo)
+        .help("Switch catalog tempo to \(target)")
+        .accessibilityLabel("Switch tempo to \(target)")
     }
 }
 
 private struct WaveformView: View {
-    let wave: BeatWaveform
-    let segments: [BeatSegment]
+    let preview: BeatPreview
+    let sections: [BeatSection]
     let drop: Double?
-    let playhead: Double?
+    let audition: BeatAudition
+    @GestureState private var scrubTime: Double?
+    @State private var lastScrub: (time: Double, instant: ContinuousClock.Instant, keepsPlaying: Bool)?
+
+    private var playhead: Double { scrubTime ?? audition.currentTime }
+    private var duration: Double { audition.isReady ? audition.duration : preview.duration }
+    private var playableDrop: Double? { drop.flatMap { (0..<duration).contains($0) ? $0 : nil } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Canvas { context, size in
-                let center = size.height / 2
-                let stride = size.width / CGFloat(wave.peaks.count)
-                var path = Path()
-                for (bin, peak) in wave.peaks.enumerated() {
-                    let x = (CGFloat(bin) + 0.5) * stride
-                    let amplitude = CGFloat(min(1, peak)) * (center - 3)
-                    path.move(to: CGPoint(x: x, y: center - amplitude))
-                    path.addLine(to: CGPoint(x: x, y: center + max(0.8, amplitude)))
-                }
-                context.stroke(path, with: .color(.accentColor), lineWidth: max(0.7, stride * 0.65))
-                marker(drop, color: .orange, context: context, size: size)
-                marker(playhead, color: .primary, context: context, size: size)
-            }
-            .frame(height: 112)
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
-            .accessibilityLabel("Waveform, \(StudioReadout.clock(wave.duration)) long")
-            if !segments.isEmpty { segmentBar }
+            wave
+            if !sections.isEmpty { segmentBar }
             HStack {
-                if let drop {
-                    Label("Drop at \(StudioReadout.clock(drop))", systemImage: "flag.fill")
-                        .foregroundStyle(.orange)
+                if let playableDrop {
+                    Button {
+                        audition.play(from: playableDrop)
+                    } label: {
+                        Label("Drop · \(StudioReadout.clock(playableDrop))", systemImage: "flag.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.orange)
+                    .disabled(!audition.isReady)
+                    .help("Play from Drop (D to seek)")
                 }
                 Spacer()
-                Text("\(StudioReadout.clock(playhead ?? 0)) / \(StudioReadout.clock(wave.duration))").monospacedDigit()
+                Text("\(StudioReadout.clock(playhead)) / \(StudioReadout.clock(duration))")
+                    .monospacedDigit()
             }
             .font(.caption)
             .foregroundStyle(.secondary)
         }
     }
 
-    private var segmentBar: some View {
+    private var wave: some View {
         GeometryReader { proxy in
+            let width = max(0, proxy.size.width - 6)
             ZStack(alignment: .leading) {
-                ForEach(segments.indices, id: \.self) { index in
-                    let segment = segments[index]
-                    let start = fraction(segment.startSeconds)
-                    let width = proxy.size.width * max(0, fraction(segment.endSeconds) - start)
-                    let color = tint(segment.label)
-                    RoundedRectangle(cornerRadius: 3).fill(color.opacity(0.25))
-                        .overlay(alignment: .top) {
-                            if width > 48 {
-                                Text(segment.label.capitalized).font(.caption2).lineLimit(1)
-                                    .padding(.top, 3)
-                            }
-                        }
-                        .frame(width: max(0, width - 1), height: 18)
-                        .offset(x: start * proxy.size.width)
-                        .accessibilityLabel("\(segment.label) at \(StudioReadout.clock(segment.startSeconds))")
+                Canvas { context, size in
+                    let center = size.height / 2
+                    let stride = size.width / CGFloat(preview.peaks.count)
+                    var path = Path()
+                    for (bin, peak) in preview.peaks.enumerated() {
+                        let x = (CGFloat(bin) + 0.5) * stride
+                        let amplitude = max(0.8, CGFloat(min(1, peak)) * (center - 3))
+                        path.move(to: CGPoint(x: x, y: center - amplitude))
+                        path.addLine(to: CGPoint(x: x, y: center + amplitude))
+                    }
+                    context.stroke(path, with: .color(.accentColor.opacity(0.8)), lineWidth: max(0.7, stride * 0.65))
                 }
-                if let drop {
-                    Capsule().fill(.orange)
-                        .frame(width: 4, height: 18)
-                        .offset(x: max(0, min(proxy.size.width - 4, fraction(drop) * proxy.size.width - 2)))
-                        .help("Drop at \(StudioReadout.clock(drop))")
-                        .accessibilityLabel("Drop at \(StudioReadout.clock(drop))")
+                .allowsHitTesting(false)
+
+                if let playableDrop {
+                    Rectangle().fill(.orange.opacity(0.8))
+                        .frame(width: 1)
+                        .offset(x: max(0, min(width - 1, fraction(playableDrop) * width)))
+                }
+                if audition.isReady {
+                    Rectangle().fill(.primary)
+                        .frame(width: 1.5)
+                        .overlay(alignment: .top) { Circle().fill(.primary).frame(width: 6, height: 6) }
+                        .offset(x: max(0, min(width - 1.5, fraction(playhead) * width)))
                 }
             }
+            .padding(.horizontal, 3)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+            .allowsHitTesting(false)
+            .overlay {
+                Rectangle().fill(.clear)
+                    .contentShape(Rectangle())
+                    .gesture(scrubGesture(width: proxy.size.width), isEnabled: audition.isReady)
+                    .simultaneousGesture(tapToSeek(width: proxy.size.width), isEnabled: audition.isReady)
+            }
         }
-        .frame(height: 18)
+        .frame(height: 112)
+        .onChange(of: scrubTime == nil) { _, ended in
+            if ended { lastScrub = nil }
+        }
+        .help("Click or drag to seek")
+        .accessibilityElement()
+        .accessibilityLabel("Playback position")
+        .accessibilityValue("\(StudioReadout.clock(playhead)) of \(StudioReadout.clock(duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .decrement: audition.seek(to: playhead - 5)
+            case .increment: audition.seek(to: playhead + 5)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func scrubGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($scrubTime) { value, position, _ in
+                position = time(at: value.location.x, width: width)
+            }
+            .onChanged { value in
+                let now = ContinuousClock.now
+                if let lastScrub, now - lastScrub.instant < .milliseconds(45) { return }
+                let position = time(at: value.location.x, width: width)
+                let keepsPlaying = lastScrub?.keepsPlaying ?? audition.isPlaying
+                scrub(to: position, keepsPlaying: keepsPlaying)
+                lastScrub = (position, now, keepsPlaying)
+            }
+            .onEnded { value in
+                let position = time(at: value.location.x, width: width)
+                if lastScrub?.time != position {
+                    scrub(to: position, keepsPlaying: lastScrub?.keepsPlaying ?? audition.isPlaying)
+                }
+                lastScrub = nil
+            }
+    }
+
+    private func tapToSeek(width: CGFloat) -> some Gesture {
+        SpatialTapGesture().onEnded { value in
+            let position = time(at: value.location.x, width: width)
+            if lastScrub?.time != position && abs(audition.currentTime - position) > 0.001 {
+                audition.seek(to: position)
+            }
+        }
+    }
+
+    private func scrub(to position: Double, keepsPlaying: Bool) {
+        if keepsPlaying && !audition.isPlaying && position < duration {
+            audition.play(from: position)
+        } else {
+            audition.seek(to: position)
+        }
+    }
+
+    private var segmentBar: some View {
+        let active = sections.lastIndex {
+            ($0.segment.startSeconds..<$0.segment.endSeconds).contains(playhead)
+        }
+        return GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                ForEach(sections.indices, id: \.self) { index in
+                    let section = sections[index]
+                    let start = fraction(section.segment.startSeconds)
+                    let width = proxy.size.width * max(0, fraction(section.segment.endSeconds) - start)
+                    if width > 0 {
+                        sectionButton(section, width: width, active: active == index)
+                            .offset(x: start * proxy.size.width)
+                    }
+                }
+            }
+            .frame(width: proxy.size.width, alignment: .leading)
+        }
+        .frame(height: 24)
+        .padding(.horizontal, 3)
+    }
+
+    private func sectionButton(_ section: BeatSection, width: CGFloat, active: Bool) -> some View {
+        let position = section.segment.startSeconds
+        let color = tint(section.segment.label)
+        let shape = RoundedRectangle(cornerRadius: 4)
+        return Button {
+            audition.play(from: position)
+        } label: {
+            Text(section.title)
+                .font(.caption2.weight(active ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.horizontal, 2)
+                .frame(width: width > 4 ? width - 1 : width, height: 24)
+                .background(color.opacity(active ? 0.38 : 0.18), in: shape)
+                .overlay { shape.strokeBorder(color.opacity(active ? 0.95 : 0.25), lineWidth: active ? 1.5 : 0.5) }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!audition.isReady)
+        .help("Play \(section.title) at \(StudioReadout.clock(position))")
+        .accessibilityLabel("\(section.title), \(StudioReadout.clock(position))")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func tint(_ label: String) -> Color {
@@ -545,21 +714,17 @@ private struct WaveformView: View {
         case "verse": .teal
         case "chorus": .purple
         case "drop": .orange
+        case "outro", "end": .indigo
         default: .secondary
         }
     }
 
     private func fraction(_ seconds: Double) -> Double {
-        guard seconds.isFinite else { return 0 }
-        return min(1, max(0, seconds / wave.duration))
+        min(1, max(0, seconds / duration))
     }
 
-    private func marker(_ time: Double?, color: Color, context: GraphicsContext, size: CGSize) {
-        guard let time else { return }
-        let x = fraction(time) * size.width
-        var line = Path()
-        line.move(to: CGPoint(x: x, y: 0))
-        line.addLine(to: CGPoint(x: x, y: size.height))
-        context.stroke(line, with: .color(color), lineWidth: 2)
+    private func time(at x: CGFloat, width: CGFloat) -> Double {
+        guard width > 6 else { return 0 }
+        return min(1, max(0, (x - 3) / (width - 6))) * duration
     }
 }

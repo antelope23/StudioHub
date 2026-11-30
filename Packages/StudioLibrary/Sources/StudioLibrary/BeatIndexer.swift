@@ -178,11 +178,14 @@ extension BeatLibrary {
             track.durationSeconds = analysis.audio.durationSeconds
             track.musicalKey = analysis.audio.musicalKey
             track.keyStrength = analysis.audio.keyStrength
-            track.bitrateKbps = analysis.audio.bitrateKbps
+            if track.registeredFileSize != version.size || track.registeredModificationTime != version.modifiedAt
+                || track.bitrateKbps == nil {
+                track.bitrateKbps = analysis.audio.bitrateKbps
+            }
             track.isClipped = analysis.audio.isClipped
             track.detectedBPM = tempo?.detectedBPM
             track.halfTimeCandidate = tempo?.isHalfTimeCandidate
-            track.bpm = tempo?.bpm(useHalfSpeed: track.usesHalfSpeed)
+            track.bpm = tempo?.bpm(useHalfSpeed: track.halfSpeedOverride)
             track.dropSeconds = drop
             track.analysisMode = mode
             track.fileMissing = nil

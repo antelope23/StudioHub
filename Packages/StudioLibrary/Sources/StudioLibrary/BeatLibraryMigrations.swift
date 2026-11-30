@@ -95,6 +95,21 @@ extension BeatLibrary {
                 table.column("path", .text).notNull()
             }
         }
+        migrator.registerMigration("v8_beat_preview") { db in
+            try db.alter(table: "tracks") { table in
+                table.add(column: "registeredFileSize", .integer)
+                table.add(column: "registeredModificationTime", .double)
+                table.add(column: "fileFormat", .text)
+                table.add(column: "fileIsLossless", .boolean)
+            }
+            try db.create(table: "beat_preview") { table in
+                table.primaryKey("trackID", .integer).references("tracks", onDelete: .cascade)
+                table.column("fileSize", .integer).notNull()
+                table.column("modifiedAt", .double).notNull()
+                table.column("integratedLUFS", .double)
+                table.column("truePeakDBTP", .double)
+            }
+        }
         return migrator
     }
 }

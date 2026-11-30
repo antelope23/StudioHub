@@ -1,8 +1,13 @@
 import Foundation
 
-struct BeatFileVersion: Equatable, Sendable {
+public struct BeatFileVersion: Hashable, Sendable {
     let size: Int64
     let modifiedAt: Double
+
+    init(size: Int64, modifiedAt: Double) {
+        self.size = size
+        self.modifiedAt = modifiedAt
+    }
 
     init(at url: URL) throws {
         // A new URL avoids any metadata cached by a previous stat or directory enumeration.
