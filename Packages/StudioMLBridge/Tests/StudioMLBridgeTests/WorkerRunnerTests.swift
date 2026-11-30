@@ -17,7 +17,7 @@ import Testing
         child=$!
         wait "$child"
         """#)
-    let job = try await bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.renderRequest)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .running)
     try await expectProgress(&updates)
@@ -102,10 +102,10 @@ import Testing
         IFS= read -r request
         printf '%s' "$request" > "$1/request"
         /usr/bin/yes 'diagnostic noise' | /usr/bin/head -c 262144 >&2
-        printf '%s' '{"id":"job","event":"result","progress":1.0,"source":{"codec":"mp3","bitrate_bps":128000,"lossless":false,"restoration_available":true}}'
+        printf '%s' '{"id":"job","event":"result","progress":1.0,"output_dir":"restored","quality":"balanced","source":{"codec":"mp3","bitrate_bps":128000,"lossless":false,"restoration_available":true},"stems":{},"drum_stems":{},"restored_mix":"restored/restored.wav"}'
         """#)
     bridge.setDAWRecordingActive(true)
-    let job = try await bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.renderRequest)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .pausedForRecording)
     #expect(!FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("request").path))
@@ -114,20 +114,44 @@ import Testing
     bridge.setDAWRecordingActive(false)
     #expect(try await updates.next() == .running)
     guard case .event(let event)? = try await updates.next(),
-          case .result(.inspection(let result)) = event.payload else {
-        Issue.record("Expected the complete final inspection result")
+          case .result(.separation(let result)) = event.payload else {
+        Issue.record("Expected the complete final render result")
         return
     }
-    #expect(result.bitrateBPS == 128_000)
+    #expect(result.source?.bitrateBPS == 128_000)
+    #expect(result.restoredMix == "restored/restored.wav")
     #expect(try await updates.next() == nil)
     let requestData = try Data(contentsOf: fixture.directory.appendingPathComponent("request"))
-    let request = try #require(JSONSerialization.jsonObject(with: requestData) as? [String: String])
-    #expect(request == ["action": "inspect", "id": "job", "input": fixture.request.input.path])
+    let request = try #require(JSONSerialization.jsonObject(with: requestData) as? [String: Any])
+    #expect(request["action"] as? String == "separate")
+    #expect(request["input"] as? String == fixture.request.input.path)
     #expect(bridge.queue.sync { bridge.allowsSSDUnmount("disk6s1") })
     let log = fixture.directory.appendingPathComponent("diagnostics.log")
     try await StudioDiagnostics.export(to: log)
     let diagnostics = try String(contentsOf: log, encoding: .utf8)
-    #expect(diagnostics.contains("[MLWorker] Job job source mp3, 128000 bps"))
+    #expect(diagnostics.contains("[MLWorker] Job job published 1 WAV files"))
+}
+
+@Test(.timeLimit(.minutes(1))) func sourceInspectionCanRunWhileRecording() async throws {
+    let fixture = try WorkerFixture()
+    defer { fixture.remove() }
+    let bridge = fixture.bridge(script: #"""
+        IFS= read -r request
+        printf '%s\n' '{"id":"job","event":"result","source":{"codec":"mp3","bitrate_bps":128000,"lossless":false,"restoration_available":true}}'
+        """#)
+    bridge.setDAWRecordingActive(true)
+    let job = try await bridge.start(fixture.request)
+    defer { job.cancel() }
+    var updates = job.updates.makeAsyncIterator()
+    let first = try await updates.next()
+    try #require(first == .running)
+    guard case .event(let event)? = try await updates.next(),
+          case .result(.inspection(let result)) = event.payload else {
+        Issue.record("Expected source metadata during recording")
+        return
+    }
+    #expect(result.bitrateBPS == 128_000)
+    #expect(try await updates.next() == nil)
 }
 
 @Test(.timeLimit(.minutes(1))) func recordingPausesAndResumesChildProcessesDuringRender() async throws {
@@ -149,7 +173,7 @@ import Testing
         wait "$!" || exit $?
         printf '%s\n' '{"id":"job","event":"result","progress":1.0,"source":{"codec":"mp3","bitrate_bps":128000,"lossless":false,"restoration_available":true}}'
         """#)
-    let job = try await bridge.start(fixture.request)
+    let job = try await bridge.start(fixture.renderRequest)
     var updates = job.updates.makeAsyncIterator()
     #expect(try await updates.next() == .running)
     try await expectProgress(&updates)
@@ -207,6 +231,8 @@ private struct WorkerFixture {
     var request: WorkerRequest {
         .inspect(input: directory.appendingPathComponent("audio.wav"), id: "job")
     }
+
+    var renderRequest: WorkerRequest { .separate(input: request.input, id: "job") }
 
     init() throws {
         let package = URL(fileURLWithPath: #filePath)

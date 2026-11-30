@@ -72,12 +72,14 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     func prepareToQuit() async {
         camp.prepareToQuit()
         stem.cancel()
+        stem.connectInspector(nil)
         ssdTask?.cancel()
         recordingTask?.cancel()
         recordingRoute.install(nil)
         beats.connect(root: nil, folder: nil, downloads: nil, recording: false)
         await beats.waitForConnection()
         await stem.waitForRender()
+        await stem.waitForInspection()
         await auv3.cancelImportAndWait()
         await monitor?.stop()
         await capture.stop()
@@ -146,6 +148,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func setKeepIntermediateStems(_ keep: Bool) {
+        guard !stem.isBusy else { return }
         preferences.keepIntermediateStems = keep
         preferences.save()
     }
@@ -238,6 +241,14 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
                     keepIntermediateStems: preferences.keepIntermediateStems ?? false)
     }
 
+    func openUserGuide() {
+        guard let url = Bundle.main.url(forResource: "StudioHub-Guide-RU", withExtension: "html"),
+              NSWorkspace.shared.open(url) else {
+            settingsNotice = StudioNotice(text: "Couldn’t open the StudioHub user guide.", isError: true)
+            return
+        }
+    }
+
     func toggleHUD() {
         if isHUDVisible {
             hudPanel?.close()
@@ -282,6 +293,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     private func updateSSD(_ status: SSDStatus) {
         ssdStatus = status
+        stem.connectInspector(ssdRoot == nil ? nil : bridge)
         capture.ssdRoot = ssdRoot
         configureBeats()
         configureBounce()

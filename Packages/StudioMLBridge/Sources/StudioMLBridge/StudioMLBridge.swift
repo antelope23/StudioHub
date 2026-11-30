@@ -50,6 +50,7 @@ public final class StudioMLBridge: @unchecked Sendable {
         let token = UUID()
         let id: String
         let request: Data
+        let isInspection: Bool
         let updates: AsyncThrowingStream<WorkerJobUpdate, Error>.Continuation
         var ssdLease: FileHandle?
         var process: WorkerProcess?
@@ -57,9 +58,11 @@ public final class StudioMLBridge: @unchecked Sendable {
         var failure: (any Error)?
         var terminal: WorkerEvent?
 
-        init(id: String, request: Data, updates: AsyncThrowingStream<WorkerJobUpdate, Error>.Continuation) {
+        init(id: String, request: Data, isInspection: Bool,
+             updates: AsyncThrowingStream<WorkerJobUpdate, Error>.Continuation) {
             self.id = id
             self.request = request
+            self.isInspection = isInspection
             self.updates = updates
         }
     }
@@ -143,15 +146,19 @@ public final class StudioMLBridge: @unchecked Sendable {
         guard request.input.isFileURL else { throw StudioMLBridgeError.invalidInputURL }
         let data = try JSONEncoder().encode(request) + Data([0x0A])
         return try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try self.start(id: request.id, data: data) }) }
+            queue.async {
+                continuation.resume(with: Result {
+                    try self.start(id: request.id, data: data, isInspection: request.isInspection)
+                })
+            }
         }
     }
 
-    private func start(id: String, data: Data) throws -> WorkerJob {
+    private func start(id: String, data: Data, isInspection: Bool) throws -> WorkerJob {
         guard job == nil else { throw StudioMLBridgeError.busy }
         guard isSSDOnline else { throw StudioMLBridgeError.ssdOffline }
         let (stream, updates) = AsyncThrowingStream<WorkerJobUpdate, Error>.makeStream()
-        let job = Job(id: id, request: data, updates: updates)
+        let job = Job(id: id, request: data, isInspection: isInspection, updates: updates)
         let token = job.token
         let cancel: @Sendable () -> Void = { [weak self] in
             self?.queue.async { [weak self] in
@@ -163,7 +170,7 @@ public final class StudioMLBridge: @unchecked Sendable {
             if case .cancelled = reason { cancel() }
         }
         self.job = job
-        if recording {
+        if recording && !job.isInspection {
             updates.yield(.pausedForRecording)
         } else {
             launch(job)
@@ -176,7 +183,7 @@ public final class StudioMLBridge: @unchecked Sendable {
         queue.async {
             guard self.recording != active else { return }
             self.recording = active
-            guard let job = self.job, job.failure == nil else { return }
+            guard let job = self.job, job.failure == nil, !job.isInspection else { return }
             if let process = job.process {
                 if process.setPaused(active) {
                     job.updates.yield(active ? .pausedForRecording : .running)
@@ -328,7 +335,8 @@ public final class StudioMLBridge: @unchecked Sendable {
         case .warning(let warning):
             logger.warning("Job \(jobID, privacy: .public) \(warning.code, privacy: .public): \(warning.message, privacy: .public)")
         case .result(.separation(let result)):
-            logger.notice("Job \(jobID, privacy: .public) published \(result.stems.count + result.drumStems.count) WAVs, MIDI \(result.drumsMIDI != nil)")
+            let wavCount = result.stems.count + result.drumStems.count + (result.restoredMix == nil ? 0 : 1)
+            logger.notice("Job \(jobID, privacy: .public) published \(wavCount) WAV files, MIDI \(result.drumsMIDI != nil)")
         case .error(let message):
             logger.error("Job \(jobID, privacy: .public) failed: \(message, privacy: .public)")
         }

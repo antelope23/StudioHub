@@ -5,7 +5,7 @@ import Testing
 @Test func ndjsonPreservesSplitUTF8AndDecodesEventsInOrder() throws {
     var parser = WorkerNDJSONParser()
     let prefix = Data("""
-        {"id":"job","event":"source","codec":"mp3","bitrate_bps":192000,"lossless":false,"restoration_available":true}
+        {"id":"job","event":"source","codec":"mp3","bitrate_bps":192000,"lossless":false,"lossy":true,"restoration_available":true,"format_name":"mp3","sample_rate_hz":48000}
         {"id":"job","event":"download_progress","model_id":"viperx-1297","model_name":"Viperx 1297","downloaded_bytes":240000000,"total_bytes":666000000,"speed_bps":22000000,"eta_sec":19.36}
         {"id":"job","event":"progress","stage":"vocals","model":"viperx-1297","completed_models":1,"total_models":2,"completed_chunks":9,"total_chunks":20,"eta_sec":38,"progress":0.15}
         {"id":"job","event":"warning","code":"source_probe_failed","message":"caf
@@ -21,6 +21,10 @@ import Testing
     #expect(source.codec == "mp3")
     #expect(source.bitrateBPS == 192_000)
     #expect(source.restorationAvailable)
+    #expect(source.formatName == "mp3")
+    #expect(source.sampleRateHz == 48_000)
+    #expect(source.lossy == true)
+    #expect(ApolloMode.auto.disposition(for: source) == .run)
     #expect(download.modelID == "viperx-1297")
     #expect(download.downloadedBytes == 240_000_000)
     #expect(download.totalBytes == 666_000_000)
@@ -58,6 +62,9 @@ import Testing
     }
     #expect(source.lossless)
     #expect(source.bitrateBPS == nil)
+    #expect(source.sampleRateHz == nil)
+    #expect(source.lossy == nil)
+    #expect(ApolloMode.on.disposition(for: source) == .lossless)
 
     let finalEvent = try #require(parser.finish().first)
     #expect(finalEvent.id == "render")
@@ -83,6 +90,23 @@ import Testing
 }
 
 @Test(arguments: [
+    ("mp3", Optional(320_000), true, ApolloMode.Disposition.aboveAutoLimit, ApolloMode.Disposition.run),
+    ("opus", nil as Int?, true, .unknownBitrate, .run),
+    ("unknown_codec", Optional(64_000), false, .unknownSource, .unknownSource),
+])
+func apolloModeMatchesSourcePolicy(
+    codec: String, bitrate: Int?, lossy: Bool, auto: ApolloMode.Disposition, on: ApolloMode.Disposition
+) {
+    let source = WorkerSource(
+        codec: codec, bitrateBPS: bitrate, formatName: nil, sampleRateHz: nil,
+        lossless: false, lossy: lossy, restorationAvailable: false
+    )
+    #expect(ApolloMode.off.disposition(for: source) == .off)
+    #expect(ApolloMode.auto.disposition(for: source) == auto)
+    #expect(ApolloMode.on.disposition(for: source) == on)
+}
+
+@Test(arguments: [
     (StemStudioPreset.fastPreview, "fast-preview"),
     (.cleanInstrumental, "clean-instrumental"),
     (.studioInstrumental, "studio-instrumental"),
@@ -90,6 +114,7 @@ import Testing
     (.fullBeat, "full-beat-6-stem"),
     (.proBeat, "pro-beat-drum-kit-10-stem"),
     (.drumToMIDIOnly, "drum-to-midi-only"),
+    (.restoreOnly, "restore-only"),
 ])
 func presetSelectsTheWorkerPipeline(preset: StemStudioPreset, pipeline: String) throws {
     let body = try requestJSON(.separate(
@@ -97,7 +122,7 @@ func presetSelectsTheWorkerPipeline(preset: StemStudioPreset, pipeline: String) 
         options: .init(preset: preset, includeInstrumental: true, sourceIsDrums: true,
                        keepIntermediateStems: true)
     ))
-    #expect(StemStudioPreset.allCases.count == 7)
+    #expect(StemStudioPreset.allCases.count == 8)
     #expect(body["preset"] as? String == pipeline)
     #expect(body["drum_to_midi"] as? Bool == (preset == .drumToMIDIOnly))
     #expect(body["source_is_drums"] as? Bool == (preset == .drumToMIDIOnly))
@@ -105,8 +130,9 @@ func presetSelectsTheWorkerPipeline(preset: StemStudioPreset, pipeline: String) 
     #expect(body["keep_intermediate_stems"] as? Bool == true)
     #expect(body["quality"] as? String == "balanced")
     #expect(body["tta"] as? Bool == false)
-    #expect(body["restore"] as? Bool == false)
-    #expect(body["invert_clean"] as? Bool == true)
+    #expect(body["apollo"] as? String == "auto")
+    #expect(body["delimit"] as? Bool == false)
+    #expect(body["invert_clean"] as? Bool == false)
     #expect(body["phase_fix"] as? Bool == false)
     #expect(body["dereverb"] as? Bool == false)
     #expect(body["denoise"] as? Bool == false)
@@ -171,20 +197,38 @@ func presetSelectsTheWorkerPipeline(preset: StemStudioPreset, pipeline: String) 
         options: .init(
             preset: .proBeat,
             quality: .ultra(tta: true),
-            restoration: .init(apollo: true, delimit: true, invertClean: false),
+            restoration: .init(apollo: .on, delimit: true, invertClean: false),
             drumOutput: .midi(tempo: .measured(bpm: 141, beatOffset: 0.25))
         )
     ))
     #expect(body["action"] as? String == "separate")
     #expect(body["quality"] as? String == "ultra")
     #expect(body["tta"] as? Bool == true)
-    #expect(body["restore"] as? Bool == true)
+    #expect(body["apollo"] as? String == "on")
     #expect(body["delimit"] as? Bool == true)
     #expect(body["invert_clean"] as? Bool == false)
     #expect(body["drum_to_midi"] as? Bool == true)
     #expect(body["bpm"] as? Double == 141)
     #expect(body["beat_offset"] as? Double == 0.25)
     #expect(body["output_dir"] as? String == "outputs/beat")
+}
+
+@Test(arguments: StemStudioPreset.allCases, [false, true])
+func incompatibleOptionsAreMaskedWithoutAffectingDelimit(preset: StemStudioPreset, includeInstrumental: Bool) throws {
+    let options = StemStudioOptions(
+        preset: preset, restoration: .init(apollo: .off, delimit: true, invertClean: true),
+        includeInstrumental: includeInstrumental, phaseFix: true,
+        postFX: .init(dereverb: true, denoise: true, karaoke: true)
+    )
+    let body = try requestJSON(.separate(input: URL(fileURLWithPath: "/Volumes/SSD/Test.wav"), options: options))
+    #expect(body["apollo"] as? String == "off")
+    #expect(body["delimit"] as? Bool == true)
+    #expect(body["invert_clean"] as? Bool ==
+            (preset == .cleanInstrumental || preset == .proBeat || (preset == .cleanAcapella && includeInstrumental)))
+    #expect(body["phase_fix"] as? Bool == preset.supportsPhaseFix)
+    #expect(body["dereverb"] as? Bool == preset.supportsVocalPostFX)
+    #expect(body["denoise"] as? Bool == preset.supportsDenoise)
+    #expect(body["karaoke"] as? Bool == preset.supportsVocalPostFX)
 }
 
 private func requestJSON(_ request: WorkerRequest) throws -> [String: Any] {

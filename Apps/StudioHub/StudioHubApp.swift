@@ -12,6 +12,12 @@ struct StudioHubApp: App {
                 .frame(minWidth: 850, minHeight: 580)
         }
         .defaultSize(width: 1110, height: 730)
+        .commands {
+            CommandGroup(replacing: .help) {
+                Button("Руководство StudioHub", action: delegate.model.openUserGuide)
+                    .keyboardShortcut("?", modifiers: .command)
+            }
+        }
 
         MenuBarExtra {
             StudioMenu(model: delegate.model)

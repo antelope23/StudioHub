@@ -13,8 +13,8 @@ struct BeatFinderView: View {
     @State private var more = false
     @State private var queryError: String?
     @State private var selection: String?
-    @State private var replayRequest = 0
     @State private var audition = BeatAudition()
+    @State private var auditionFileVersion: BeatFileVersion?
     @State private var sectionResult: (path: String, sections: [BeatSection], error: String?)?
 
     private struct Filters: Equatable {
@@ -78,8 +78,9 @@ struct BeatFinderView: View {
                     Group {
                         if let track = selectedTrack, let library = model.beats.library {
                             BeatDetail(model: model, track: track, library: library, audition: audition,
-                                       replayRequest: replayRequest, sections: selectedSections, drop: drop,
-                                       segmentsError: sectionResult?.path == track.path ? sectionResult?.error : nil)
+                                       sections: selectedSections, drop: drop,
+                                       segmentsError: sectionResult?.path == track.path ? sectionResult?.error : nil,
+                                       prepareAudition: { prepareAudition(for: track) })
                                 .task(id: model.beats.revision) { await loadSections(for: track, in: library) }
                                 .id(track.path)
                         } else {
@@ -103,7 +104,10 @@ struct BeatFinderView: View {
         .onChange(of: filters) { limit = 150 }
         .onChange(of: selectedTrack) { previous, track in
             if let track, previous?.path == track.path { model.updateActiveBeat(track) }
+            if track == nil { audition.close() }
         }
+        .onChange(of: model.tab) { _, tab in if tab != .beats { pauseAudition() } }
+        .onDisappear(perform: pauseAudition)
     }
 
     private var searchBar: some View {
@@ -149,10 +153,7 @@ struct BeatFinderView: View {
                         ForEach(tracks, id: \.path) { track in
                             BeatRow(track: track)
                                 .onDrag { beatFileProvider(track) }
-                                .onTapGesture {
-                                    if track.path == selection { replayRequest &+= 1 }
-                                    else { select(track.path) }
-                                }
+                                .onTapGesture { play(track) }
                                 .listRowInsets(EdgeInsets())
                                 .onHover { if $0 { model.beats.promote(track) } }
                                 .id(track.path)
@@ -180,6 +181,24 @@ struct BeatFinderView: View {
         if let selectedTrack { model.selectBeat(selectedTrack) }
     }
 
+    private func prepareAudition(for track: BeatTrack) {
+        let url = URL(fileURLWithPath: track.path)
+        guard audition.fileURL != url || auditionFileVersion != track.fileVersion else { return }
+        audition.prepare(url)
+        auditionFileVersion = track.fileVersion
+    }
+
+    private func play(_ track: BeatTrack) {
+        select(track.path)
+        prepareAudition(for: track)
+        guard !audition.isPlaying, !audition.isWaitingForLoudness else { return }
+        audition.play(from: 0)
+    }
+
+    private func pauseAudition() {
+        if audition.isPlaying || audition.isWaitingForLoudness { audition.togglePlayback() }
+    }
+
     private func handleShortcut(_ action: BeatFinderShortcuts.Action) -> Bool {
         switch action {
         case .previousBeat: return selectAdjacentBeat(-1)
@@ -193,7 +212,7 @@ struct BeatFinderView: View {
         case .forward: audition.seek(to: audition.currentTime + 5)
         case .drop:
             guard let drop, (0..<audition.duration).contains(drop) else { return false }
-            audition.seek(to: drop)
+            audition.play(from: drop)
         case .previousBeat, .nextBeat: return false
         }
         return true
@@ -304,7 +323,6 @@ private struct BeatKey: Hashable, Identifiable {
 
 private struct BeatRow: View {
     let track: BeatTrack
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -314,11 +332,10 @@ private struct BeatRow: View {
                 Text(BeatKey.title(track.musicalKey)).lineLimit(1)
                 Spacer(minLength: 6)
                 if let bitrate = track.lowMP3Bitrate {
-                    let ink = colorScheme == .dark ? Color.orange : Color(red: 0.56, green: 0.25, blue: 0.03)
-                    formatBadge("MP3 · \(bitrate)k", ink: ink, background: .orange.opacity(0.15))
+                    AudioFormatBadge(text: "MP3 · \(bitrate)k", highlighted: true)
                         .accessibilityLabel("MP3, \(bitrate) kilobits per second")
                 } else if let format = track.losslessFormatBadge {
-                    formatBadge(format, ink: .secondary, background: .secondary.opacity(0.10))
+                    AudioFormatBadge(text: format)
                 }
             }
             .font(.caption)
@@ -329,14 +346,21 @@ private struct BeatRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
+}
 
-    private func formatBadge(_ text: String, ink: Color, background: Color) -> some View {
-        Text(text)
+struct AudioFormatBadge: View {
+    let text: String
+    var highlighted = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let amber = colorScheme == .dark ? Color.orange : Color(red: 0.56, green: 0.25, blue: 0.03)
+        return Text(text)
             .font(.caption2.weight(.semibold))
             .monospacedDigit()
-            .foregroundStyle(ink)
+            .foregroundStyle(highlighted ? amber : Color.secondary)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(background, in: Capsule())
+            .background(highlighted ? Color.orange.opacity(0.15) : Color.secondary.opacity(0.10), in: Capsule())
             .fixedSize()
     }
 }
@@ -351,10 +375,10 @@ private struct BeatDetail: View {
     let track: BeatTrack
     let library: BeatLibrary
     let audition: BeatAudition
-    let replayRequest: Int
     let sections: [BeatSection]
     let drop: Double?
     let segmentsError: String?
+    let prepareAudition: () -> Void
     @State private var preview: BeatPreview?
     @State private var waveformError: String?
     @State private var changingTempo = false
@@ -420,11 +444,9 @@ private struct BeatDetail: View {
         .task(id: track.fileVersion) {
             guard !Task.isCancelled else { return }
             let url = fileURL
-            let shouldPlay = audition.fileURL != url || audition.isPlaying || audition.isWaitingForLoudness
             preview = nil
             waveformError = nil
-            audition.prepare(url)
-            if shouldPlay { audition.play(from: 0) }
+            prepareAudition()
             do {
                 let value = try await library.preview(for: track) { [audition] gain in
                     if !Task.isCancelled, audition.fileURL == url { audition.finishLoudness(gainDB: gain) }
@@ -437,17 +459,6 @@ private struct BeatDetail: View {
                 waveformError = "The waveform could not be read. \(error.localizedDescription)"
                 if audition.fileURL == fileURL { audition.finishLoudness(gainDB: nil) }
             }
-        }
-        .onChange(of: replayRequest) {
-            guard !audition.isPlaying, !audition.isWaitingForLoudness else { return }
-            if audition.fileURL != fileURL {
-                audition.prepare(fileURL)
-                if let preview { audition.finishLoudness(gainDB: preview.autoGainDB) }
-            }
-            audition.play(from: 0)
-        }
-        .onDisappear {
-            if audition.fileURL == fileURL { audition.close() }
         }
     }
 
@@ -574,7 +585,7 @@ private struct WaveformView: View {
                     .buttonStyle(.borderless)
                     .foregroundStyle(.orange)
                     .disabled(!audition.isReady)
-                    .help("Play from Drop (D to seek)")
+                    .help("Play from Drop (D)")
                 }
                 Spacer()
                 Text("\(StudioReadout.clock(playhead)) / \(StudioReadout.clock(duration))")

@@ -11,12 +11,14 @@ PRESETS = {
     "full-beat-6-stem": "Full Beat 6-Stem",
     "pro-beat-drum-kit-10-stem": "Pro Beat + Drum Kit 10-Stem",
     "drum-to-midi-only": "Drum-to-MIDI Only",
+    "restore-only": "Restore Only",
 }
 SIX_STEMS = ("bass", "drums", "guitar", "piano", "vocals", "other")
 VOCAL_MODELS = (("hyperace-v2-voc", ("vocals",)), ("viperx-1297", ("vocals",)))
 INSTRUMENTAL_MODELS = (("hyperace-v2-inst", ("instrument",)), ("becruily-deux", ("instrumental",)))
 INSTRUMENTAL_PRESETS = {"clean-instrumental", "studio-instrumental"}
 PHASE_FIX_PRESETS = INSTRUMENTAL_PRESETS | {"clean-acapella", "pro-beat-drum-kit-10-stem"}
+INVERT_CLEAN_PRESETS = {"clean-instrumental", "pro-beat-drum-kit-10-stem"}
 
 
 def average(paths, destination):
@@ -25,20 +27,33 @@ def average(paths, destination):
     return combine([(path, 1 / len(paths)) for path in paths], destination)
 
 
-def render_preset(preset, render, mix, output, sw, *, keep, include_instrumental, source_is_drums, phase_fix):
+def _clean_vocals(render, vocals, span):
+    cleaned, = render.predict("vocals", span, vocals, (("invert-clean", ("vocals",)),), effect="invert_clean")
+    return cleaned["vocals"]
+
+
+def render_preset(preset, render, mix, output, sw, *, keep, include_instrumental, source_is_drums, phase_fix,
+                  invert_clean):
     """Return the published stems and the drum track for any downstream work."""
     if preset in ("fast-preview", "full-beat-6-stem"):
         tracks, = render.predict("full_mix", (0.15, 0.99), mix, ((sw, SIX_STEMS),))
         return {stem: track.rename(output / track.name) for stem, track in tracks.items()}, None
 
-    if phase_fix and preset in INSTRUMENTAL_PRESETS:
-        fixed = render.phase_fix("instrumental", (0.15, 0.96), mix, INSTRUMENTAL_MODELS,
-                                 output / "instrumental.wav")
-        return {"instrumental": fixed}, None
-
-    if preset == "clean-instrumental":
-        tracks, = render.predict("vocals", (0.15, 0.96), mix, (("becruily-deux", ("vocals",)),))
-        instrumental = combine([(mix, 1), (tracks["vocals"], -1)], output / "instrumental.wav")
+    if preset == "clean-instrumental" or (phase_fix and preset == "studio-instrumental"):
+        destination = output / "instrumental.wav"
+        span = (0.15, 0.84 if invert_clean else 0.96)
+        if phase_fix:
+            path = render.scratch / "phase_fixed_instrumental.wav" if invert_clean else destination
+            fixed = render.phase_fix("instrumental", span, mix, INSTRUMENTAL_MODELS, path)
+            if not invert_clean:
+                return {"instrumental": fixed}, None
+            vocals = combine([(mix, 1), (fixed, -1)], render.scratch / "inverted_vocals.wav")
+        else:
+            tracks, = render.predict("vocals", span, mix, (("becruily-deux", ("vocals",)),))
+            vocals = tracks["vocals"]
+        if invert_clean:
+            vocals = _clean_vocals(render, vocals, (span[1], 0.96))
+        instrumental = combine([(mix, 1), (vocals, -1)], destination)
         return {"instrumental": instrumental}, None
 
     if preset == "studio-instrumental":
@@ -60,12 +75,15 @@ def render_preset(preset, render, mix, output, sw, *, keep, include_instrumental
         return {}, tracks["drums"]
 
     acapella = preset == "clean-acapella"
-    vocal_span = (0.15, 0.96 if acapella else 0.40)
+    vocal_end = 0.96 if acapella else 0.40
+    vocal_span = (0.15, (0.84 if acapella else 0.34) if invert_clean else vocal_end)
     if phase_fix:
         vocals = render.phase_fix("vocals", vocal_span, mix, VOCAL_MODELS, output / "vocals.wav")
     else:
         tracks = render.predict("vocals", vocal_span, mix, VOCAL_MODELS)
         vocals = average([run["vocals"] for run in tracks], output / "vocals.wav")
+    if invert_clean:
+        _clean_vocals(render, vocals, (vocal_span[1], vocal_end)).replace(vocals)
     stems = {"vocals": vocals}
     if acapella:
         if include_instrumental:

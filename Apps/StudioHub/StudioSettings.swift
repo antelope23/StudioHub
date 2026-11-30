@@ -153,8 +153,22 @@ struct StudioSettingsView: View {
                 }
             }
             if let notice = model.settingsNotice { NoticeLabel(notice: notice) }
+            Section {
+                Button("Open User Guide (HTML)", systemImage: "book", action: model.openUserGuide)
+                    .help("Открыть руководство StudioHub на русском.")
+            }
         }
         .formStyle(.grouped)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.stem.isBusy {
+                Label("Locked while Stem Studio render is running", systemImage: "lock")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .background(.bar)
+            }
+        }
         .onAppear {
             channel = model.preferences.channelID
             campChat = model.preferences.campChatID

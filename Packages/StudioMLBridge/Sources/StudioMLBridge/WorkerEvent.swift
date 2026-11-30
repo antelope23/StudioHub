@@ -3,12 +3,17 @@ import Foundation
 public struct WorkerSource: Decodable, Equatable, Sendable {
     public let codec: String
     public let bitrateBPS: Int?
+    public let formatName: String?
+    public let sampleRateHz: Int?
     public let lossless: Bool
+    public let lossy: Bool?
     public let restorationAvailable: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case codec, lossless
+        case codec, lossless, lossy
         case bitrateBPS = "bitrate_bps"
+        case formatName = "format_name"
+        case sampleRateHz = "sample_rate_hz"
         case restorationAvailable = "restoration_available"
     }
 }
@@ -21,6 +26,8 @@ public enum WorkerStage: String, Decodable, Sendable {
 
 public enum WorkerEffect: String, Decodable, Sendable {
     case phaseFix = "phase_fix"
+    case invertClean = "invert_clean"
+    case apollo, delimit
     case dereverb, denoise, karaoke
 }
 

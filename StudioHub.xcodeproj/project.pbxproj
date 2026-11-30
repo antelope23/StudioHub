@@ -32,6 +32,7 @@
 		A50000000000000000000010 /* studio_worker in Copy Worker */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* studio_worker */; };
 		A50000000000000000000011 /* presets in Copy Worker */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* presets */; };
 		A50000000000000000000012 /* ssd_env.sh in Copy Worker Launcher */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* ssd_env.sh */; };
+		A50000000000000000000027 /* StudioHub-Guide-RU.html in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000001A /* StudioHub-Guide-RU.html */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -107,6 +108,7 @@
 		A20000000000000000000010 /* studio_worker */ = {isa = PBXFileReference; lastKnownFileType = folder; name = studio_worker; path = Worker/studio_worker; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000011 /* presets */ = {isa = PBXFileReference; lastKnownFileType = folder; name = presets; path = Worker/presets; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000012 /* ssd_env.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; name = ssd_env.sh; path = Scripts/ssd_env.sh; sourceTree = SOURCE_ROOT; };
+		A2000000000000000000001A /* StudioHub-Guide-RU.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = "StudioHub-Guide-RU.html"; path = "docs/StudioHub-Guide-RU.html"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -140,6 +142,7 @@
 				A10000000000000000000004 /* StudioHub */,
 				A10000000000000000000005 /* StudioHubMeterAU */,
 				A10000000000000000000006 /* Worker Runtime */,
+				A2000000000000000000001A /* StudioHub-Guide-RU.html */,
 				A10000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -297,6 +300,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A50000000000000000000027 /* StudioHub-Guide-RU.html in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

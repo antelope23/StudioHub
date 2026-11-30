@@ -9,7 +9,7 @@ public struct BeatFileVersion: Hashable, Sendable {
         self.modifiedAt = modifiedAt
     }
 
-    init(at url: URL) throws {
+    public init(at url: URL) throws {
         // A new URL avoids any metadata cached by a previous stat or directory enumeration.
         let file = URL(fileURLWithPath: url.path)
         let values = try file.resourceValues(forKeys: [

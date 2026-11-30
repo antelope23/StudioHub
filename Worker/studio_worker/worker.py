@@ -14,8 +14,10 @@ from .audio import combine, prepare_audio
 from .inference import Quality
 from .models import ModelCatalog
 from .post_fx import POST_FX_MODELS, VOCAL_POST_FX_PRESETS, apply_post_fx
-from .presets import INSTRUMENTAL_PRESETS, PHASE_FIX_PRESETS, PRESETS, average, publish_drum_kit, render_preset
-from .restoration import probe_source
+from .presets import (
+    INSTRUMENTAL_PRESETS, INVERT_CLEAN_PRESETS, PHASE_FIX_PRESETS, PRESETS, average, publish_drum_kit, render_preset,
+)
+from .restoration import probe_source, restore_mix
 from .storage import SSD
 
 
@@ -89,6 +91,18 @@ def _boolean(request, field, default=False):
     return value
 
 
+def _apollo_mode(request, preset):
+    if "apollo" in request:
+        mode = request["apollo"]
+        if mode not in ("off", "auto", "on"):
+            raise ValueError("apollo must be off, auto or on.")
+        return mode
+    # Honor the old boolean before applying the default for named presets.
+    if "restore" in request or preset is None:
+        return "auto" if _boolean(request, "restore") else "off"
+    return "auto"
+
+
 def _download_reporter(emit, model_id, model_name):
     def report(downloaded, total, speed, eta):
         emit({"event": "download_progress", "model_id": model_id, "model_name": model_name,
@@ -135,22 +149,6 @@ class Render:
         (fullness_stem,), (reference_stem,) = (stems for _, stems in models)
         self.emit({"event": "progress", "stage": stage, "effect": "phase_fix", "progress": synthesis_start})
         return swap_phase(fullness[fullness_stem], reference[reference_stem], destination)
-
-
-def _restore(render, mix, destination, delimit, invert_clean):
-    def predict(model, source, stem, span):
-        tracks, = render.predict("restoration", span, source, ((model, (stem,)),))
-        return tracks[stem]
-
-    restored = predict("apollo-lew-universal", mix, "restored", (0.02, 0.06))
-    if delimit:
-        restored = predict("delimit-becruily", restored, "delimit", (0.06, 0.09))
-    if invert_clean:
-        instrumental = predict("hyperace-v2-inst", restored, "instrument", (0.09, 0.12))
-        inverted = combine([(restored, 1), (instrumental, -1)], render.scratch / "inverted_vocals.wav")
-        cleaned = predict("invert-clean", inverted, "vocals", (0.12, 0.15))
-        return combine([(instrumental, 1), (cleaned, 1)], destination)
-    return restored.rename(destination)
 
 
 def _legacy_stems(request, render, mix, output, sw, keep):
@@ -212,6 +210,7 @@ def run_job(request, ssd, emit):
     legacy = preset is None
     midi_only = preset == "drum-to-midi-only"
     pro = preset == "pro-beat-drum-kit-10-stem"
+    restore_only = preset == "restore-only"
     phase_fix = _boolean(request, "phase_fix")
     if phase_fix and preset not in PHASE_FIX_PRESETS:
         raise ValueError(f"phase_fix is unavailable for {preset or 'the legacy pipeline'}.")
@@ -223,26 +222,29 @@ def run_job(request, ssd, emit):
     keep = _boolean(request, "keep_intermediate_stems")
     include_instrumental = _boolean(request, "include_instrumental")
     source_is_drums = _boolean(request, "source_is_drums")
-    restore = _boolean(request, "restore") and not (midi_only or preset == "fast-preview")
+    apollo_mode = _apollo_mode(request, preset)
     delimit = _boolean(request, "delimit")
-    invert_clean = _boolean(request, "invert_clean", default=True)
+    invert_clean = _boolean(request, "invert_clean") and (
+        preset in INVERT_CLEAN_PRESETS or (preset == "clean-acapella" and include_instrumental)
+    )
     drum_to_midi = midi_only or (_boolean(request, "drum_to_midi") and (legacy or pro))
     drumsep = pro or drum_to_midi or (_boolean(request, "drumsep") and legacy)
     try:
         source_info = probe_source(source)
     except (RuntimeError, ValueError) as exc:
-        if restore:
-            raise
         emit({"event": "warning", "code": "source_probe_failed", "message": str(exc)})
         source_info = None
+    apollo = False
     if source_info is not None:
         emit({"event": "source", **source_info.as_dict()})
-        if restore and not source_info.restoration_available:
-            code = "lossless_source" if source_info.lossless else "restoration_unavailable"
-            message = ("Lossless source detected. MP3 restoration was skipped to preserve the source."
-                       if source_info.lossless else "MP3 restoration requires a known bitrate of 192 kbps or lower.")
-            emit({"event": "warning", "code": code, "message": message})
-            restore = False
+        if apollo_mode != "off":
+            if source_info.lossless:
+                emit({"event": "warning", "code": "lossless_source", "message": "Apollo: Skipped for lossless"})
+            elif source_info.lossy:
+                apollo = apollo_mode == "on" or source_info.restoration_available
+            else:
+                emit({"event": "warning", "code": "unknown_encoding",
+                      "message": "Apollo skipped because the codec’s compression could not be identified."})
 
     quality = Quality.from_request(request.get("quality", "balanced"), request.get("tta", False))
     if preset == "fast-preview":
@@ -254,7 +256,7 @@ def run_job(request, ssd, emit):
     drum_stems = {}
     midi = None
     bpm = None
-    publish_restored = restore and (legacy or keep)
+    restored_mix = None
     separation_end = 1.0 - 0.12 * len(post_fx)
 
     def emit_separation(event):
@@ -273,15 +275,21 @@ def run_job(request, ssd, emit):
             mix = scratch / "mix.wav"
             emit_separation({"event": "progress", "stage": "decode", "progress": 0.0})
             prepare_audio(source, mix)
-            if restore:
-                mix = _restore(render, mix, (output if publish_restored else scratch) / "restored_mix.wav",
-                               delimit, invert_clean)
-            if legacy:
+            if restore_only or apollo or delimit:
+                publish_restored = restore_only or legacy or keep
+                name = "restored.wav" if restore_only else "restored_mix.wav"
+                mix = restore_mix(render, mix, (output if publish_restored else scratch) / name,
+                                  apollo=apollo, delimit=delimit, end=0.99 if restore_only else 0.15)
+                if publish_restored:
+                    restored_mix = destination / name
+            if restore_only:
+                stems, drums = {}, None
+            elif legacy:
                 stems, drums = _legacy_stems(request, render, mix, output, sw, keep)
             else:
                 stems, drums = render_preset(preset, render, mix, output, sw, keep=keep,
                                              include_instrumental=include_instrumental, source_is_drums=source_is_drums,
-                                             phase_fix=phase_fix)
+                                             phase_fix=phase_fix, invert_clean=invert_clean)
             if drumsep:
                 start = (0.15 if source_is_drums else 0.56) if midi_only else 0.82
                 drum_tracks, = render.predict("drumsep", (start, 0.92 if drum_to_midi else 0.99), drums,
@@ -316,7 +324,7 @@ def run_job(request, ssd, emit):
     return {
         "output_dir": str(destination), "quality": quality.mode,
         "source": source_info.as_dict() if source_info is not None else None,
-        "restored_mix": str(destination / "restored_mix.wav") if publish_restored else None,
+        "restored_mix": str(restored_mix) if restored_mix else None,
         "stems": {stem: str(destination / file.relative_to(output)) for stem, file in stems.items()},
         "drum_stems": {stem: str(destination / file.relative_to(output)) for stem, file in drum_stems.items()},
         "drums_midi": str(destination / midi.relative_to(output)) if midi else None,

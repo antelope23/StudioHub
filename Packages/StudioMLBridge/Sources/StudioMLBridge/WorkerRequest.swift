@@ -8,6 +8,7 @@ public enum StemStudioPreset: String, CaseIterable, Codable, Sendable {
     case fullBeat = "full-beat-6-stem"
     case proBeat = "pro-beat-drum-kit-10-stem"
     case drumToMIDIOnly = "drum-to-midi-only"
+    case restoreOnly = "restore-only"
 
     public var title: String {
         switch self {
@@ -18,26 +19,29 @@ public enum StemStudioPreset: String, CaseIterable, Codable, Sendable {
         case .fullBeat: "Full Beat 6-Stem"
         case .proBeat: "Pro Beat + Drum Kit 10-Stem"
         case .drumToMIDIOnly: "Drum-to-MIDI Only"
+        case .restoreOnly: "Restore Only"
         }
     }
 
-    public var supportsRestoration: Bool { self != .fastPreview && self != .drumToMIDIOnly }
+    public func supportsInvertClean(includeInstrumental: Bool) -> Bool {
+        self == .cleanInstrumental || self == .proBeat || (self == .cleanAcapella && includeInstrumental)
+    }
 
     public var supportsPhaseFix: Bool {
         switch self {
         case .cleanInstrumental, .studioInstrumental, .cleanAcapella, .proBeat: true
-        case .fastPreview, .fullBeat, .drumToMIDIOnly: false
+        case .fastPreview, .fullBeat, .drumToMIDIOnly, .restoreOnly: false
         }
     }
 
     public var supportsVocalPostFX: Bool {
         switch self {
         case .fastPreview, .cleanAcapella, .fullBeat, .proBeat: true
-        case .cleanInstrumental, .studioInstrumental, .drumToMIDIOnly: false
+        case .cleanInstrumental, .studioInstrumental, .drumToMIDIOnly, .restoreOnly: false
         }
     }
 
-    public var supportsDenoise: Bool { self != .drumToMIDIOnly }
+    public var supportsDenoise: Bool { self != .drumToMIDIOnly && self != .restoreOnly }
 }
 
 public enum StemQuality: Equatable, Sendable {
@@ -63,12 +67,29 @@ public enum StemQuality: Equatable, Sendable {
     }
 }
 
-public struct MP3Restoration: Equatable, Sendable {
-    public var apollo: Bool
+public enum ApolloMode: String, CaseIterable, Encodable, Sendable {
+    case off, auto, on
+
+    public enum Disposition: Equatable, Sendable {
+        case off, run, lossless, unknownSource, unknownBitrate, aboveAutoLimit
+    }
+
+    public func disposition(for source: WorkerSource?) -> Disposition {
+        guard self != .off else { return .off }
+        guard let source else { return .unknownSource }
+        if source.lossless { return .lossless }
+        if source.lossy == false { return .unknownSource }
+        if self == .on || source.restorationAvailable { return .run }
+        return source.bitrateBPS == nil ? .unknownBitrate : .aboveAutoLimit
+    }
+}
+
+public struct StemRestoration: Equatable, Sendable {
+    public var apollo: ApolloMode
     public var delimit: Bool
     public var invertClean: Bool
 
-    public init(apollo: Bool = false, delimit: Bool = false, invertClean: Bool = true) {
+    public init(apollo: ApolloMode = .auto, delimit: Bool = false, invertClean: Bool = false) {
         self.apollo = apollo
         self.delimit = delimit
         self.invertClean = invertClean
@@ -102,7 +123,7 @@ public enum DrumOutput: Equatable, Sendable {
 public struct StemStudioOptions: Equatable, Sendable {
     public var preset: StemStudioPreset
     public var quality: StemQuality
-    public var restoration: MP3Restoration
+    public var restoration: StemRestoration
     public var drumOutput: DrumOutput
     public var includeInstrumental: Bool
     public var sourceIsDrums: Bool
@@ -113,7 +134,7 @@ public struct StemStudioOptions: Equatable, Sendable {
     public init(
         preset: StemStudioPreset = .fastPreview,
         quality: StemQuality = .balanced,
-        restoration: MP3Restoration = .init(),
+        restoration: StemRestoration = .init(),
         drumOutput: DrumOutput = .none,
         includeInstrumental: Bool = false,
         sourceIsDrums: Bool = false,
@@ -131,12 +152,28 @@ public struct StemStudioOptions: Equatable, Sendable {
         self.phaseFix = phaseFix
         self.postFX = postFX
     }
+
+    /// Resolve preset-dependent options without discarding the user's selections.
+    public var effectiveOptions: Self {
+        var options = self
+        if preset == .fastPreview { options.quality = .balanced }
+        options.includeInstrumental = preset == .cleanAcapella && includeInstrumental
+        options.sourceIsDrums = preset == .drumToMIDIOnly && sourceIsDrums
+        options.restoration.invertClean = restoration.invertClean &&
+            preset.supportsInvertClean(includeInstrumental: options.includeInstrumental)
+        options.phaseFix = phaseFix && preset.supportsPhaseFix
+        options.postFX.dereverb = postFX.dereverb && preset.supportsVocalPostFX
+        options.postFX.denoise = postFX.denoise && preset.supportsDenoise
+        options.postFX.karaoke = postFX.karaoke && preset.supportsVocalPostFX
+        return options
+    }
 }
 
 public struct WorkerRequest: Encodable, Sendable {
     public let id: String
     public let input: URL
     private let separation: Separation?
+    var isInspection: Bool { separation == nil }
 
     private struct Separation: Sendable {
         let outputDirectory: String?
@@ -156,7 +193,7 @@ public struct WorkerRequest: Encodable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case action, id, input, preset, quality, tta, restore, delimit, bpm, dereverb, denoise, karaoke
+        case action, id, input, preset, quality, tta, apollo, delimit, bpm, dereverb, denoise, karaoke
         case outputDirectory = "output_dir"
         case invertClean = "invert_clean"
         case drumToMIDI = "drum_to_midi"
@@ -176,19 +213,18 @@ public struct WorkerRequest: Encodable, Sendable {
             return
         }
 
-        let options = separation.options
+        let options = separation.options.effectiveOptions
         let preset = options.preset
-        let quality = preset == .fastPreview ? .balanced : options.quality
         try body.encode("separate", forKey: .action)
         try body.encodeIfPresent(separation.outputDirectory, forKey: .outputDirectory)
         try body.encode(preset, forKey: .preset)
-        try body.encode(quality.mode, forKey: .quality)
-        try body.encode(quality.tta, forKey: .tta)
-        try body.encode(options.restoration.apollo && preset.supportsRestoration, forKey: .restore)
+        try body.encode(options.quality.mode, forKey: .quality)
+        try body.encode(options.quality.tta, forKey: .tta)
+        try body.encode(options.restoration.apollo, forKey: .apollo)
         try body.encode(options.restoration.delimit, forKey: .delimit)
         try body.encode(options.restoration.invertClean, forKey: .invertClean)
-        try body.encode(preset == .cleanAcapella && options.includeInstrumental, forKey: .includeInstrumental)
-        try body.encode(preset == .drumToMIDIOnly && options.sourceIsDrums, forKey: .sourceIsDrums)
+        try body.encode(options.includeInstrumental, forKey: .includeInstrumental)
+        try body.encode(options.sourceIsDrums, forKey: .sourceIsDrums)
         try body.encode(options.keepIntermediateStems, forKey: .keepIntermediateStems)
         try body.encode(options.phaseFix, forKey: .phaseFix)
         try body.encode(options.postFX.dereverb, forKey: .dereverb)
