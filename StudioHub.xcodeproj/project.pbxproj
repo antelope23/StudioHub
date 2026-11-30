@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 56;
+	objectVersion = 60;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -38,6 +38,17 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+		A40000000000000000000004 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A50000000000000000000003 /* StudioHubMeterAU.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A40000000000000000000008 /* Copy Worker */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -59,17 +70,6 @@
 				A50000000000000000000012 /* ssd_env.sh in Copy Worker Launcher */,
 			);
 			name = "Copy Worker Launcher";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		A40000000000000000000004 /* Embed App Extensions */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
-			files = (
-				A50000000000000000000003 /* StudioHubMeterAU.appex in Embed App Extensions */,
-			);
-			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -365,6 +365,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Apps/StudioHub/StudioHub.entitlements;
+				DEVELOPMENT_TEAM = YB5DH4BPN5;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = Apps/StudioHub/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app;
@@ -376,6 +377,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Apps/StudioHub/StudioHub.entitlements;
+				DEVELOPMENT_TEAM = YB5DH4BPN5;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = Apps/StudioHub/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app;
@@ -388,6 +390,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Extensions/StudioHubMeterAU/StudioHubMeterAU.entitlements;
+				DEVELOPMENT_TEAM = YB5DH4BPN5;
 				ENABLE_APP_SANDBOX = YES;
 				INFOPLIST_FILE = Extensions/StudioHubMeterAU/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app.meterau;
@@ -401,6 +404,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Extensions/StudioHubMeterAU/StudioHubMeterAU.entitlements;
+				DEVELOPMENT_TEAM = YB5DH4BPN5;
 				ENABLE_APP_SANDBOX = YES;
 				INFOPLIST_FILE = Extensions/StudioHubMeterAU/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.studiohub.app.meterau;
