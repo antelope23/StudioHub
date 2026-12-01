@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "track_title": "Ночной луп",
+  "source_path": "/remake/Оригинал.wav",
+  "scope": "hook_loop",
+  "bpm": 140.0,
+  "is_variable_tempo": true,
+  "key": "G# minor",
+  "bars_count": 8,
+  "downbeat_offset_sec": 0.142,
+  "chord_progression": [
+    {"bar": 4, "beat": 1, "chord": "F#", "duration_beats": 4.0},
+    {"bar": 1, "beat": 1, "chord": "G#m", "duration_beats": 4.0},
+    {"bar": 3, "beat": 3, "chord": "B7", "duration_beats": 2.0},
+    {"bar": 2, "beat": 1, "chord": "E", "duration_beats": 4.0},
+    {"bar": 3, "beat": 1, "chord": "B", "duration_beats": 2.0}
+  ],
+  "master_midi_path": "/remake/kit/Master_ALL.mid",
+  "chips": [
+    {
+      "id": "kick-shot", "category": "oneshot", "role": "kick_shot",
+      "label": "Kick Shot", "subtitle": "WAV", "file_path": "/remake/kit/Kick Shot.wav",
+      "daw_hint": "both", "duration_sec": 0.27, "note_hint": "G1 · 49 Hz"
+    },
+    {
+      "id": "hihat-midi", "category": "midi", "role": "hihat_midi",
+      "label": "Hi-Hat", "subtitle": "MIDI", "file_path": "/remake/kit/Hi-Hat.mid",
+      "daw_hint": "fl_studio", "duration_sec": null, "note_hint": null
+    },
+    {
+      "id": "vocal-bar1", "category": "audio_guide", "role": "vocal_bar1",
+      "label": "Vocal Bar 1", "subtitle": "WAV", "file_path": "/remake/kit/Vocal Bar 1.wav",
+      "daw_hint": "both", "duration_sec": 13.71
+    },
+    {
+      "id": "vocal-raw", "category": "audio_guide", "role": "vocal_logic_raw",
+      "label": "Vocal Raw", "subtitle": "WAV", "file_path": "/remake/kit/Vocal Raw.wav",
+      "daw_hint": "logic_pro", "duration_sec": 13.852
+    },
+    {
+      "id": "chords", "category": "midi", "role": "chords",
+      "label": "Chords", "subtitle": "MIDI", "file_path": "/remake/kit/Chords.mid",
+      "daw_hint": "both"
+    },
+    {
+      "id": "master", "category": "master_midi", "role": "all_midi",
+      "label": "Master", "subtitle": "MIDI", "file_path": "/remake/kit/Master_ALL.mid",
+      "daw_hint": "both"
+    }
+  ],
+  "cache_hit": false,
+  "output_dir": "/remake/kit"
+}
