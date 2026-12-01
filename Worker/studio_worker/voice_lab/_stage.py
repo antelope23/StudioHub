@@ -8,9 +8,10 @@ import traceback
 from contextlib import ExitStack
 from pathlib import Path
 
+from ..release3.runtime import is_allocation_failure, stage_footprint
 from . import drivers, rvc, seed
 from .models import RVC, SEED, VoiceLabError, read_json
-from .stages import check_positive_mps_limit, check_pressure, footprint_peak
+from .stages import check_positive_mps_limit, check_pressure
 
 
 TORCH_DRIVERS = {
@@ -53,6 +54,7 @@ class ModelMemory:
     def __init__(self, job):
         self.budget = job["budget"]
         self.gpu_budget = job["gpu_budget"]
+        self.builtin = job["ceiling"] > self.budget
         self.torch = self.mx = None
         self.device = "cpu"
         self.gpu_peak = 0
@@ -64,8 +66,7 @@ class ModelMemory:
 
             self.mx = mx
             self.device = "gpu"
-            self.budget = min(self.budget, mx.device_info()["max_recommended_working_set_size"])
-            self.gpu_budget = min(self.gpu_budget, self.budget)
+            self.gpu_budget = min(self.gpu_budget, mx.device_info()["max_recommended_working_set_size"])
             if self.gpu_budget <= 0:
                 drivers.unsupported("The MLX profile needs a positive allocator budget.")
             mx.set_memory_limit(self.gpu_budget)
@@ -82,33 +83,59 @@ class ModelMemory:
                     drivers.unsupported("This profile requires PyTorch MPS.")
                 self.device = "mps"
                 recommended = torch.mps.recommended_max_memory()
-                self.budget = min(self.budget, recommended)
-                self.gpu_budget = min(self.budget, self.gpu_budget)
+                self.gpu_budget = min(self.gpu_budget, recommended)
                 if self.gpu_budget <= 0 or recommended <= 0:
                     drivers.unsupported("The MPS profile needs a positive allocator budget.")
-                torch.mps.set_per_process_memory_fraction(self.gpu_budget / recommended)
+                # Built-ins use a higher allocator ceiling so the soft target
+                # can trigger cache cleanup while the stage is still running.
+                ceiling = job["ceiling"] if self.builtin else self.gpu_budget
+                torch.mps.set_per_process_memory_fraction(min(ceiling, recommended) / recommended)
         self.check()
+
+    def clear_caches(self):
+        gc.collect()
+        if self.mx is not None:
+            self.mx.clear_cache()
+        if self.device == "mps":
+            self.torch.mps.empty_cache()
+
+    def active_metal(self):
+        if self.mx is not None:
+            return self.mx.get_active_memory()
+        if self.device == "mps":
+            return self.torch.mps.driver_allocated_memory()
+        return 0
+
+    def near_memory_target(self, *, force_cleanup=False):
+        def near():
+            return (stage_footprint(os.getpid())[0] >= self.budget * .95
+                    or (self.gpu_budget > 0 and self.active_metal() >= self.gpu_budget * .95))
+
+        if force_cleanup or near():
+            self.clear_caches()
+            return near()
+        return False
 
     def check(self):
         check_pressure()
-        peak = footprint_peak(os.getpid())
+        physical, peak = stage_footprint(os.getpid())
+        metal = self.active_metal()
+        if physical >= self.budget or metal > self.gpu_budget:
+            self.clear_caches()
+            metal = self.active_metal()
+            if not self.builtin and metal > self.gpu_budget:
+                raise VoiceLabError("memory_budget_exceeded", f"Voice Lab exceeded the profile's {self.gpu_budget:,}-byte Metal limit.")
         if self.mx is not None:
-            self.gpu_peak = max(self.gpu_peak, self.mx.get_peak_memory())
-        if self.device == "mps":
-            self.gpu_peak = max(self.gpu_peak, self.torch.mps.driver_allocated_memory())
-        # Physical footprint and backing GPU storage describe the same unified memory.
-        if peak > self.budget or self.gpu_peak > self.gpu_budget:
-            raise VoiceLabError("memory_budget_exceeded", "Voice Lab stage exceeded its physical or GPU budget.")
+            metal = self.mx.get_peak_memory()
+        self.gpu_peak = max(self.gpu_peak, metal)
         return {"peak_footprint_bytes": peak, "peak_gpu_bytes": self.gpu_peak}
 
     def between_chunks(self):
         if self.mx is not None:
             self.mx.synchronize()
-            self.check()
             self.mx.clear_cache()
         if self.device == "mps":
             self.torch.mps.synchronize()
-            self.check()
             self.torch.mps.empty_cache()
         self.check()
 
@@ -137,6 +164,7 @@ def _execute(job):
         guard.check()
 
     job["checkpoint"] = checkpoint
+    job["near_memory_target"] = guard.near_memory_target
     load = _driver(job)
     if job["model_id"] == RVC and job["stage"] in ("acoustic", "vocoder"):
         job["rvc_config"] = rvc.check_checkpoint(job["params"]["weights"])
@@ -176,7 +204,7 @@ def _failure(error):
         return error.code, str(error)
     message = str(error)
     lowered = message.lower()
-    if isinstance(error, MemoryError) or any(s in lowered for s in ("out of memory", "allocation limit", "memory limit")):
+    if is_allocation_failure(error):
         return "memory_budget_exceeded", message
     if isinstance(error, (ImportError, NotImplementedError)) or ("mps" in lowered and "not implemented" in lowered):
         return "unsupported_backend", message

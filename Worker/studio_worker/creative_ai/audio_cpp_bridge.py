@@ -154,7 +154,7 @@ def audio_cpp_bridge(ctx: V3JobContext, *, operation: str, model_id: str, input_
                     report(fraction)
 
             try:
-                run_child(argv, cwd=cwd, env=child_environment(ssd.root), ctx=ctx, on_line=on_line)
+                run_child(argv, cwd=cwd, env=child_environment(ssd.root), ctx=ctx, on_line=on_line, native_logs=True)
             except OSError as exc:
                 if exc.filename != str(binary) or exc.errno not in (errno.ENOENT, errno.ENOEXEC):
                     raise

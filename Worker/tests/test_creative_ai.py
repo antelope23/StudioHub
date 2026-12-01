@@ -93,11 +93,9 @@ def test_memory_guard_checks_process_footprint_and_macos_pressure(monkeypatch):
     with pytest.raises(creative_ai.CreativeError, match="budget"):
         guard.check(42)
     pressure = 2
-    with pytest.raises(creative_ai.CreativeError, match="pressure") as raised:
-        guard.check()
-    assert raised.value.code == "memory_budget_exceeded"
     footprint = 1_000_000
     active_guard = memory.MemoryGuard(recommended=12_713_115_648)
+    active_guard.check()
     active_guard.check(42)
     pressure = 4
     with pytest.raises(creative_ai.CreativeError, match="pressure"):
@@ -167,6 +165,31 @@ time.sleep(30)
     assert raised.value.code == "cancelled"
     with pytest.raises(ProcessLookupError):
         os.kill(live_pid[0], 0)
+
+
+def test_native_stage_retains_peak_for_reporting_without_rejecting_reclaimed_memory(monkeypatch):
+    monkeypatch.setattr(memory, "memory_pressure", lambda: 2)
+    monkeypatch.setattr(memory, "stage_footprint", lambda _: (5_000_000_000, 8_510_000_000))
+    guard = memory.MemoryGuard(recommended=12_713_115_648, live_ceiling=8_500_000_000)
+    guard.check(42, parent_bytes=400_000_000)
+    guard.check(42, parent_bytes=400_000_000, exit_rss=8_520_000_000)
+    assert guard.physical_peak == 8_520_000_000
+
+
+def test_native_child_reports_allocator_failure_from_stderr(job, monkeypatch):
+    from studio_worker.creative_ai.runtime import child_environment, run_child
+
+    job.request = SimpleNamespace(module="vocal_rescue")
+    monkeypatch.setattr(memory, "memory_pressure", lambda: 2)
+    monkeypatch.setattr(memory, "recommended_working_set", lambda mx: 12_713_115_648)
+    with (job.ssd_root / "tmp" / "studiohub-model.lock").open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        job.stage_lock_fds = (lock.fileno(),)
+        command = [sys.executable, "-c", "import sys; sys.stderr.write('Metal failed to allocate buffer'); sys.exit(1)"]
+        with pytest.raises(creative_ai.CreativeError, match="failed to allocate buffer") as error:
+            run_child(command, cwd=job.work_dir, env=child_environment(job.ssd_root), ctx=job,
+                      on_line=lambda _: None, native_logs=True)
+    assert error.value.code == "memory_budget_exceeded"
 
 
 @pytest.mark.parametrize("sent_key,expected_key", [
@@ -355,8 +378,9 @@ def test_audio_cpp_passes_argv_and_translates_trace_in_registered_stage(job, mon
     monkeypatch.setattr(bridge, "read_catalog", lambda: catalog)
     output = job.work_dir / "restored with spaces.wav"
 
-    def run_child(argv, *, cwd, env, ctx, on_line):
+    def run_child(argv, *, cwd, env, ctx, on_line, native_logs):
         assert job.active and ctx is job
+        assert native_logs
         assert cwd.is_relative_to(job.work_dir)
         assert argv[:13] == [
             str(binary), "--task", "s2s", "--family", "apollo", "--model", str(model),

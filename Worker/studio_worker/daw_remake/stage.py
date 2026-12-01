@@ -7,10 +7,11 @@ import sys
 import time
 from pathlib import Path
 
-from .runtime import MEMORY_EXIT, RemakeError, peak_bytes, pressure
+from ..release3.runtime import CRITICAL_PRESSURE, MODEL_MEMORY_TARGET, is_allocation_failure, pressure, stage_footprint
+from .runtime import MEMORY_EXIT, RemakeError
 
 
-def _checkpoint(limit, *, mx=None):
+def _checkpoint(physical_target, *, mx=None, metal_target=0):
     next_sample = 0.0
 
     def check(force=False):
@@ -18,10 +19,13 @@ def _checkpoint(limit, *, mx=None):
         now = time.monotonic()
         if force or now >= next_sample:
             next_sample = now + 0.04
-            physical = peak_bytes(os.getpid())
-            device = mx.get_peak_memory() if mx is not None else 0
-            if max(physical, device) >= limit or pressure() >= 4:
-                raise RemakeError("memory_budget_exceeded", f"Stage reached its {limit:,}-byte limit.")
+            if pressure() >= CRITICAL_PRESSURE:
+                raise RemakeError("memory_budget_exceeded", "macOS reports critical memory pressure.")
+            physical = stage_footprint(os.getpid())[0]
+            if physical >= physical_target or (mx is not None and mx.get_active_memory() >= metal_target):
+                gc.collect()
+                if mx is not None:
+                    mx.clear_cache()
 
     return check
 
@@ -35,11 +39,11 @@ def _mlx(limit):
     os.environ.pop("MLX_FIXED_CHUNK_SAMPLES", None)
     import mlx.core as mx
 
-    limit = min(limit, mx.device_info()["max_recommended_working_set_size"])
-    mx.set_memory_limit(max(1, limit - 300_000_000))
+    metal_target = min(limit, MODEL_MEMORY_TARGET, mx.device_info()["max_recommended_working_set_size"])
+    mx.set_memory_limit(metal_target)
     mx.set_cache_limit(0)
     mx.reset_peak_memory()
-    return mx, _checkpoint(limit, mx=mx)
+    return mx, _checkpoint(min(limit, MODEL_MEMORY_TARGET), mx=mx, metal_target=metal_target)
 
 
 def _materialize_mdx_blocks(mx, check):
@@ -123,7 +127,7 @@ def main():
     name, request = sys.argv[1:]
     payload = json.loads(Path(request).read_text(encoding="utf-8"))
     limit = int(os.environ["STUDIOHUB_REMAKE_STAGE_BYTES"])
-    check = _checkpoint(limit)
+    check = _checkpoint(min(limit, MODEL_MEMORY_TARGET))
     mx = None
     try:
         if name in {"roformer", "drumsep", "convert", "harmonix"}:
@@ -137,7 +141,9 @@ def main():
         else:
             _cpu(name, payload, check)
         check(force=True)
-    except RemakeError as exc:
+    except Exception as exc:
+        if not isinstance(exc, RemakeError) and not is_allocation_failure(exc):
+            raise
         print(str(exc), file=sys.stderr)
         return MEMORY_EXIT
     finally:

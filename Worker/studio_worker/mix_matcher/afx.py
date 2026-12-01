@@ -11,7 +11,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .budget import MEMORY_BUDGET, MatcherError, check_budget, check_pressure, check_watermark, peak_rss_bytes
+from ..release3.runtime import physical_bytes
+from .budget import MEMORY_BUDGET, MatcherError, check_budget, check_pressure, check_watermark
 from .dsp import mid_side
 from .schema import SAMPLE_RATE
 
@@ -84,7 +85,7 @@ class AfxRep:
             if not torch.mps.is_available():
                 raise MatcherError("unsupported_backend", "PyTorch MPS is unavailable for AFx-Rep")
             # Leave room for the CPU FFT, render buffers and non-allocator driver memory.
-            remaining = MEMORY_BUDGET - peak_rss_bytes() - 650_000_000
+            remaining = MEMORY_BUDGET - physical_bytes() - 650_000_000
             if remaining < 400_000_000:
                 raise MatcherError("memory_budget_exceeded", "Insufficient memory for AFx-Rep on MPS")
             fraction = min(1.0, remaining / torch.mps.recommended_max_memory())

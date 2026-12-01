@@ -329,17 +329,28 @@ def test_commercial_filter_rejects_nested_voice_before_any_stage(tmp_path):
     assert list(context.work_dir.iterdir()) == []
 
 
-def test_budget_rejects_profile_above_five_and_a_half_decimal_gb_and_unlimited_mps(monkeypatch):
+def test_budget_accepts_seven_decimal_gb_and_rejects_oversized_profile_and_unlimited_mps(monkeypatch):
     from studio_worker.voice_lab.models import VoiceLabError
     from studio_worker.voice_lab.stages import _budget, check_positive_mps_limit
 
-    assert _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0}) == (4_500_000_000, 0)
+    assert _budget({"peak_footprint_bytes": 6_800_000_000, "peak_gpu_bytes": 6_500_000_000,
+                    "gpu_budget_bytes": 7_000_000_000}) == (7_000_000_000, 7_000_000_000)
     with pytest.raises(VoiceLabError) as error:
-        _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0, "memory_budget_bytes": 5_500_000_001})
+        _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0, "memory_budget_bytes": 8_500_000_001})
     assert error.value.code == "memory_budget_exceeded"
     monkeypatch.setenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
     with pytest.raises(VoiceLabError, match="positive"):
         check_positive_mps_limit()
+
+
+def test_voice_lab_allows_warning_memory_pressure(monkeypatch):
+    from studio_worker.voice_lab import VoiceLabError, stages
+
+    monkeypatch.setattr(stages, "pressure", lambda: 2)
+    stages.check_pressure()
+    monkeypatch.setattr(stages, "pressure", lambda: 4)
+    with pytest.raises(VoiceLabError, match="critical memory pressure"):
+        stages.check_pressure()
 
 
 def test_seed_training_limits_validate_duration_and_step_count():
@@ -499,6 +510,42 @@ def test_swiftf0_bootstraps_without_a_preinstalled_profile(tmp_path, monkeypatch
                 context.work_dir, seconds=10, sample_rate=16_000)
     with np.load(output) as result:
         assert result["f0"].tolist() == [260]
+
+
+def test_universr_retries_smaller_python_windows_on_allocation_failure_and_near_target(tmp_path, monkeypatch):
+    from studio_worker.suno_rescue import universr_block
+    from studio_worker.voice_lab import drivers
+
+    torch = pytest.importorskip("torch")
+    attempts = []
+    cleanup = []
+
+    def enhance(samples, **options):
+        attempts.append(samples.shape[0])
+        assert options["input_sr"] == 24_000
+        if samples.shape[0] >= 240_000:
+            raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
+        return torch.full((samples.shape[0] * 2,), .25, dtype=torch.float32)
+
+    def near_target(*, force_cleanup=False):
+        cleanup.append(force_cleanup)
+        return not force_cleanup
+
+    model = SimpleNamespace(enhance=enhance)
+    model.float = model.eval = lambda: model
+    monkeypatch.setitem(sys.modules, "universr", SimpleNamespace(
+        UniverSR=SimpleNamespace(from_pretrained=lambda *_args, **_kwargs: model)
+    ))
+    monkeypatch.setattr(universr_block, "limit_activations", lambda *_: None)
+    source, output = tmp_path / "source.wav", tmp_path / "result.wav"
+    sf.write(source, np.full(8 * 24_000, .1, np.float32), 24_000, subtype="FLOAT")
+    run = drivers.universr({"files": {"weights": tmp_path / "pytorch_model.bin", "config": tmp_path / "config.yaml"},
+                            "checkpoint": lambda: None, "near_memory_target": near_target}, torch, "cpu")
+    run({"input": source, "output": output, "output_rate": SR, "frames": 8 * SR, "seed": 0})
+
+    assert 240_000 <= attempts[0] < 241_000 and 144_000 <= attempts[1] < 145_000
+    assert attempts[2:] == [96_000] * 3 and cleanup == [True, False, True]
+    np.testing.assert_array_equal(sf.read(output, dtype="float32")[0], np.full(8 * SR, .25, np.float32))
 
 
 def test_universr_restarts_all_chunks_in_python_after_a_native_abort(tmp_path, monkeypatch):

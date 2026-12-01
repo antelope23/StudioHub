@@ -1,5 +1,6 @@
 """Run each model in a fresh process with bounded Metal and physical memory."""
 
+import gc
 import json
 import math
 import os
@@ -12,13 +13,14 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..release3.runtime import (
+    CRITICAL_PRESSURE, MODEL_MEMORY_CEILING, MODEL_MEMORY_TARGET, PhysicalMemoryWatchdog,
+    is_allocation_failure, pressure,
+)
 from ..storage import inference_lock_fds
 from .macos import footprint
 
 
-MAX_MEMORY = 4_500_000_000
-# Stop at a lower threshold to leave room for already submitted Metal work.
-WATCHDOG_MARGIN = 350_000_000
 MODEL_PROCESS_FLOOR = 1_500_000_000
 WORKER_ROOT = Path(__file__).resolve().parents[2]
 CPU_BACKENDS = {"pymss-cpu", "universr-cpu"}
@@ -26,6 +28,10 @@ CPU_BACKENDS = {"pymss-cpu", "universr-cpu"}
 
 class MemoryBudgetError(RuntimeError):
     pass
+
+
+class ChunkMemoryError(MemoryBudgetError):
+    """The stage can try again with a smaller inference window."""
 
 
 class BackendError(RuntimeError):
@@ -48,18 +54,37 @@ def configure_memory(mx, torch, backend, worker_limit):
     effective = min(worker_limit, recommended, mps_recommended)
     if effective < MODEL_PROCESS_FLOOR:
         raise MemoryBudgetError("Insufficient Metal working set for Suno Rescue.")
-    # Both frameworks share unified memory. Keep CPU and graph bookkeeping headroom.
+    # Only one backend runs inference. Reserve a small positive MPS allocator
+    # cap for PyTorch and use the live process footprint for unified memory.
     idle_backend = 200_000_000
-    # Apollo has a 38 MB checkpoint and serializes both channels. The watchdog
-    # independently enforces the combined physical-footprint threshold.
-    cpu_reserve = 150_000_000 if backend == "apollo-mlx" else 950_000_000
-    budget = effective - cpu_reserve - idle_backend
+    budget = min(effective - idle_backend, MODEL_MEMORY_TARGET)
     mlx_limit = idle_backend if backend in CPU_BACKENDS else budget
     mx.set_cache_limit(0)
     mx.set_memory_limit(mlx_limit)
     mx.reset_peak_memory()
     torch.mps.set_per_process_memory_fraction(idle_backend / mps_recommended)
     return budget
+
+
+def check_chunk_memory(spec, mx, mps, metal_target):
+    if pressure() >= CRITICAL_PRESSURE:
+        raise MemoryBudgetError("macOS reports critical memory pressure.")
+    physical_target = min(MODEL_MEMORY_TARGET, spec["worker_limit"])
+    # MLX peak counts active arrays. Metal's driver counter also includes MPS
+    # cache buffers, so only use it for adaptation after reclaiming that cache.
+    metal = mx.get_peak_memory() + mps.driver_allocated_memory()
+    physical = footprint(os.getpid())[0]
+    if physical < physical_target * .95 and metal < metal_target * .95:
+        return
+    gc.collect()
+    mx.clear_cache()
+    mps.empty_cache()
+    metal = mx.get_peak_memory() + mps.driver_allocated_memory()
+    physical = footprint(os.getpid())[0]
+    if spec.get("retry_smaller_chunks") and (physical >= physical_target * .95 or metal >= metal_target * .95):
+        raise ChunkMemoryError(f"Suno Rescue is close to the stage memory target "
+                               f"(physical {physical:,}/{physical_target:,} bytes, Metal {metal:,}/{metal_target:,} bytes).")
+    mx.reset_peak_memory()
 
 
 def _environment():
@@ -112,17 +137,21 @@ def watch_stage(child, send, supervisor):
     def watch():
         paused = False
         next_audio_poll = 0
+        watchdog = PhysicalMemoryWatchdog(MODEL_MEMORY_CEILING)
         try:
             while child.poll() is None and not stop.is_set():
                 supervisor.check()
-                audit.parent_peak = max(audit.parent_peak, footprint(os.getpid())[0])
+                if pressure() >= CRITICAL_PRESSURE:
+                    raise MemoryBudgetError("macOS reports critical memory pressure.")
+                parent = footprint(os.getpid())[0]
+                audit.parent_peak = max(audit.parent_peak, parent)
+                now = time.monotonic()
                 usage = footprint(child.pid)
                 if usage is not None:
-                    audit.peak = max(audit.peak, audit.parent_peak + usage[1])
-                    if audit.peak >= MAX_MEMORY - WATCHDOG_MARGIN:
-                        raise MemoryBudgetError(f"Suno Rescue stopped at the physical memory watchdog threshold "
-                                                f"({audit.peak:,} bytes peak).")
-                now = time.monotonic()
+                    audit.peak = max(audit.peak, parent + usage[1])
+                    live = parent + usage[0]
+                    if watchdog.exceeded(live, now):
+                        raise ChunkMemoryError(f"Suno Rescue stayed above its physical memory ceiling ({live:,} bytes).")
                 if now >= next_audio_poll:
                     next_audio_poll = now + 0.2
                     active = supervisor.input_active()
@@ -160,7 +189,9 @@ def run_stage_process(spec, directory, supervisor, on_chunk):
     supervisor.check()
 
     parent = footprint(os.getpid())[0]
-    limit = MAX_MEMORY - parent - WATCHDOG_MARGIN
+    if pressure() >= CRITICAL_PRESSURE:
+        raise MemoryBudgetError("macOS reports critical memory pressure.")
+    limit = MODEL_MEMORY_CEILING - parent
     if limit < MODEL_PROCESS_FLOOR:
         raise MemoryBudgetError("Suno Rescue has insufficient headroom in the worker's memory budget.")
     payload = json.dumps({**spec, "worker_limit": limit}, allow_nan=False).encode() + b"\n"
@@ -194,14 +225,12 @@ def run_stage_process(spec, directory, supervisor, on_chunk):
         raise audit.failure
     supervisor.check()
     if response is not None and "error" in response:
-        error = {"memory": MemoryBudgetError, "backend": BackendError}.get(response["kind"], RuntimeError)
+        error = {"memory": MemoryBudgetError, "chunk_memory": ChunkMemoryError,
+                 "backend": BackendError}.get(response["kind"], RuntimeError)
         raise error(f"{spec['id']}: {response['error']}")
     if child.returncode or response is None:
         raise RuntimeError(f"{spec['id']} exited with status {child.returncode}. See stderr.")
-    peak = max(audit.peak, max(parent, audit.parent_peak) + response["peak_memory_bytes"])
-    if peak >= MAX_MEMORY - WATCHDOG_MARGIN:
-        raise MemoryBudgetError("Suno Rescue stopped at the physical memory watchdog threshold.")
-    return peak
+    return max(audit.peak, max(parent, audit.parent_peak) + response["peak_memory_bytes"])
 
 
 @contextmanager
@@ -234,28 +263,23 @@ def child_main():
             budget = configure_memory(mx, torch, spec["backend"], spec["worker_limit"])
             from .backends import execute_stage
 
-            def check():
-                peak = footprint(os.getpid())[1]
-                metal = mx.get_peak_memory() + torch.mps.driver_allocated_memory()
-                if peak >= spec["worker_limit"] or metal > budget:
-                    raise MemoryBudgetError(
-                        f"Suno Rescue reached the stage memory budget (physical {peak:,}/{spec['worker_limit']:,} bytes, "
-                        f"Metal {metal:,}/{budget:,} bytes)."
-                    )
-
             def chunk(completed, total, eta):
-                check()
+                check_chunk_memory(spec, mx, torch.mps, budget)
                 emit({"chunk": [completed, total, eta]})
 
             execute_stage(spec, mx, torch, chunk)
-            check()
+            if pressure() >= CRITICAL_PRESSURE:
+                raise MemoryBudgetError("macOS reports critical memory pressure.")
             emit({"peak_memory_bytes": footprint(os.getpid())[1]})
             return 0
         except Exception as exc:
             message = str(exc).split("Use PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0", 1)[0].strip()
-            out_of_memory = ("out of memory", "unable to allocate", "failed to allocate")
-            if isinstance(exc, (MemoryBudgetError, MemoryError)) or any(s in message.lower() for s in out_of_memory):
+            if isinstance(exc, ChunkMemoryError):
+                kind = "chunk_memory"
+            elif isinstance(exc, MemoryBudgetError):
                 kind = "memory"
+            elif is_allocation_failure(exc):
+                kind = "chunk_memory"
             elif isinstance(exc, BackendError):
                 kind = "backend"
             else:

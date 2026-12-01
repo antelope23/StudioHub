@@ -4,7 +4,9 @@ import ctypes
 import errno
 import os
 from functools import lru_cache
+from time import monotonic
 
+from ..release3.runtime import CRITICAL_PRESSURE, PhysicalMemoryWatchdog, stage_footprint
 from .runtime import CreativeError
 
 
@@ -62,8 +64,9 @@ def recommended_working_set(mx):
 
 
 class MemoryGuard:
-    def __init__(self, recommended=STAGE_BUDGET, mx=None):
-        self.limit = min(STAGE_BUDGET, recommended)
+    def __init__(self, recommended=STAGE_BUDGET, mx=None, *, live_ceiling=None):
+        self.limit = min(live_ceiling or STAGE_BUDGET, recommended)
+        self.watchdog = PhysicalMemoryWatchdog(self.limit) if live_ceiling is not None else None
         self.mx = mx
         self.physical_peak = 0
         self.mlx_peak = 0
@@ -77,11 +80,15 @@ class MemoryGuard:
         return guard
 
     def check(self, pid=None, *, parent_bytes=0, exit_rss=0):
-        level = memory_pressure()
-        # The scheduler and MLX chunk boundaries require normal pressure. The
-        # watchdog aborts an active process immediately on critical pressure.
-        if level not in (1, 2) or (pid is None and level != 1):
-            raise CreativeError("memory_budget_exceeded", "macOS memory pressure is elevated.")
+        if memory_pressure() >= CRITICAL_PRESSURE:
+            raise CreativeError("memory_budget_exceeded", "macOS reports critical memory pressure.")
+        if pid is not None and self.watchdog is not None:
+            current, peak = (0, exit_rss) if exit_rss else stage_footprint(pid)
+            self.physical_peak = max(self.physical_peak, peak)
+            live = current + parent_bytes
+            if self.watchdog.exceeded(live, monotonic()):
+                raise CreativeError("memory_budget_exceeded", f"Native stage stayed above the {self.limit:,}-byte ceiling.")
+            return
         if pid is not None:
             self.physical_peak = max(self.physical_peak, exit_rss or process_footprint(pid))
         elif self.mx is not None:

@@ -125,8 +125,8 @@ def test_rap_blocks_undeclared_content_and_sustained_singing(job, content):
     assert not (source.parent / "outputs").exists()
 
 
-@pytest.mark.parametrize("overlap_seconds", [2, 4])
-def test_streaming_hann_reconstructs_channel_alignment_and_non_aligned_tail(tmp_path, overlap_seconds):
+@pytest.mark.parametrize(("seconds", "overlap_seconds"), [(10, 2), (10, 4), (6, 2), (4, 2)])
+def test_streaming_hann_reconstructs_channel_alignment_and_non_aligned_tail(tmp_path, seconds, overlap_seconds):
     rate = 8_000
     frames = 21 * rate + 137
     samples = np.random.default_rng(9).uniform(-0.7, 0.7, (frames, 2)).astype(np.float32)
@@ -135,15 +135,15 @@ def test_streaming_hann_reconstructs_channel_alignment_and_non_aligned_tail(tmp_
     chunks = []
 
     def predict(block):
-        assert (block.shape, block.dtype) == ((10 * rate, 2), np.float32)
+        assert (block.shape, block.dtype) == ((seconds * rate, 2), np.float32)
         chunks.append(block[0].copy())
         return block
 
     progress = []
-    audio.overlap_add(source, target, 10, overlap_seconds, predict, lambda *event: progress.append(event))
+    audio.overlap_add(source, target, seconds, overlap_seconds, predict, lambda *event: progress.append(event))
     rendered, actual_rate = sf.read(target, dtype="float32", always_2d=True)
     np.testing.assert_allclose(rendered, samples, rtol=0, atol=1e-7)
-    hops = (10 - overlap_seconds) * rate
+    hops = (seconds - overlap_seconds) * rate
     np.testing.assert_array_equal(chunks, samples[np.arange(len(chunks)) * hops])
     assert actual_rate == rate
     assert [event[:2] for event in progress] == [(index + 1, len(chunks)) for index in range(len(chunks))]
@@ -288,6 +288,36 @@ def test_roformer_fallback_restarts_the_stage_without_regressing_progress(job, m
     assert attempts == ["mlx-roformer", "pymss-cpu"]
     assert [e["code"] for e in events if e["event"] == "warning"] == ["roformer_fallback"]
     progress = [e["progress"] for e in events if e["event"] == "progress"]
+    assert progress == sorted(progress)
+
+
+@pytest.mark.parametrize("model_id", [APOLLO_ORIGINAL, UNIVERSR])
+def test_memory_headroom_retries_with_shorter_windows_and_discards_partial_output(job, monkeypatch, model_id):
+    source, _, _ = job
+    ssd = SSD(source.parent)
+    events = []
+    render = pipeline.Render(catalog.Catalog(ssd), source.parent / "tmp", SimpleNamespace(check=lambda: None),
+                             events.append, 1, 24_000)
+    attempts = []
+
+    def process(spec, directory, supervisor, on_chunk):
+        output = Path(spec["output"])
+        assert not output.exists()
+        attempts.append((spec["chunk_seconds"], spec["overlap_seconds"]))
+        output.write_bytes(str(spec["chunk_seconds"]).encode())
+        on_chunk(1, len(attempts), 2)
+        if spec["chunk_seconds"] > 4:
+            raise runtime.ChunkMemoryError("Near the Metal soft limit")
+        return 2_000_000_000
+
+    monkeypatch.setattr(pipeline, "run_stage_process", process)
+    output = render.predict(model_id, source)
+    assert [seconds for seconds, _ in attempts] == [10, 6, 4]
+    assert all(2 * overlap <= seconds for seconds, overlap in attempts)
+    assert output.read_bytes() == b"4"
+    assert render.position == 1
+    assert [event["code"] for event in events if event["event"] == "warning"] == ["smaller_chunk"] * 2
+    progress = [event["progress"] for event in events if event["event"] == "progress"]
     assert progress == sorted(progress)
 
 
@@ -617,11 +647,39 @@ def test_budget_uses_metal_recommendation_and_installs_positive_mps_cap(monkeypa
     assert budget < 3_200_000_000
 
 
+def test_chunk_only_retries_if_memory_is_still_close_after_clearing_caches(monkeypatch):
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    monkeypatch.setattr(runtime, "footprint", lambda _: (2_150_000_000, 7_000_000_001))
+    cached_bytes = 700_267_000
+    mlx_peak = 6_300_000_000
+
+    def clear_mps():
+        nonlocal cached_bytes
+        cached_bytes = 0
+
+    mx = SimpleNamespace(get_peak_memory=lambda: mlx_peak, clear_cache=Mock(), reset_peak_memory=Mock())
+    mps = SimpleNamespace(driver_allocated_memory=lambda: cached_bytes, empty_cache=Mock(side_effect=clear_mps))
+    spec = {"worker_limit": 8_250_000_000, "retry_smaller_chunks": True}
+    runtime.check_chunk_memory(spec, mx, mps, 7_000_000_000)
+    mx.clear_cache.assert_called_once()
+    mps.empty_cache.assert_called_once()
+
+    mlx_peak = 6_750_000_000
+    with pytest.raises(runtime.ChunkMemoryError, match="close to the stage memory target"):
+        runtime.check_chunk_memory(spec, mx, mps, 7_000_000_000)
+    runtime.check_chunk_memory({**spec, "retry_smaller_chunks": False}, mx, mps, 7_000_000_000)
+
+
+def test_cpu_torch_allocator_error_is_retryable():
+    assert runtime.is_allocation_failure(RuntimeError("DefaultCPUAllocator: can't allocate memory"))
+
+
 def test_watchdog_stops_a_stage_independently_of_progress(monkeypatch):
     terminated = threading.Event()
     child = SimpleNamespace(pid=-12, poll=lambda: 0 if terminated.is_set() else None, wait=Mock())
     supervisor = SimpleNamespace(check=Mock(), input_active=lambda: False)
-    monkeypatch.setattr(runtime, "footprint", lambda pid: (50_000_000, 4_180_000_000) if pid == child.pid
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    monkeypatch.setattr(runtime, "footprint", lambda pid: (8_600_000_000,) * 2 if pid == child.pid
                         else (50_000_000, 50_000_000))
     signals = []
 

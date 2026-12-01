@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -7,195 +7,565 @@
   <meta name="theme-color" content="#151411">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="studiohub-websocket-port" content="__STUDIOHUB_SOCKET_PORT__">
-  <title>Camp Teleprompter</title>
+  <meta name="studiohub-websocket-max-message-size" content="__STUDIOHUB_SOCKET_MAX_MESSAGE_SIZE__">
+  <title>Телесуфлёр StudioHub</title>
   <style>
     :root {
       color-scheme: dark;
       --stage: #151411;
+      --surface: #201d17;
       --text: #faf4e8;
       --muted: #c4baaa;
-      --rule: #39352d;
+      --rule: #4a4337;
       --cue: #ffe1a4;
-      --cue-surface: #312819;
+      --cue-surface: #3a2d18;
       --live: #a4d8b4;
+      --issue: #ffb79b;
+      --left: max(1rem, env(safe-area-inset-left));
+      --right: max(1rem, env(safe-area-inset-right));
       font-family: system-ui, sans-serif;
       background: var(--stage);
       color: var(--text);
-      scroll-padding-block-start: 6rem;
+      accent-color: var(--cue);
+      -webkit-text-size-adjust: 100%;
     }
+    [hidden] { display: none !important; }
     ::selection { color: var(--stage); background: var(--cue); }
-    body { margin: 0; min-height: 100vh; min-height: 100dvh; }
-    header {
-      position: sticky;
-      inset-block-start: 0;
-      z-index: 1;
-      background: var(--stage);
-      border-block-end: 1px solid var(--rule);
-      padding: calc(0.75rem + env(safe-area-inset-top))
-        max(1rem, env(safe-area-inset-right)) 0.75rem max(1rem, env(safe-area-inset-left));
+    body {
+      margin: 0;
+      block-size: 100vh;
+      block-size: var(--visual-height, 100dvh);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
     }
-    .header-content {
-      max-width: 52rem;
-      margin-inline: auto;
+    header {
+      flex: none;
+      background: var(--surface);
+      border-block-end: 1px solid var(--rule);
+      padding: calc(0.625rem + env(safe-area-inset-top)) var(--right) 0.625rem var(--left);
+    }
+    .page-width { max-inline-size: 52rem; margin-inline: auto; }
+    .topbar {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
-      align-items: start;
-      gap: 1rem;
+      align-items: center;
+      gap: 0.75rem;
     }
-    h1 { margin: 0; font-size: 1rem; font-weight: 650; overflow-wrap: anywhere; }
-    #beat { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.875rem; overflow-wrap: anywhere; }
-    #status { margin: 0; font-size: 0.8125rem; color: var(--cue); white-space: nowrap; }
-    #status[data-live="true"] { color: var(--live); }
-    main {
-      max-width: 52rem;
-      margin-inline: auto;
-      padding: 1.5rem max(1rem, env(safe-area-inset-right))
-        calc(20vh + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+    h1 { margin: 0; font-size: 1rem; font-weight: 680; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #status { margin: 0.15rem 0 0; font-size: 0.8125rem; color: var(--muted); }
+    #status[data-state="saved"] { color: var(--live); }
+    #status[data-state="error"] { color: var(--issue); }
+    button {
+      min-inline-size: 44px;
+      min-block-size: 44px;
+      padding: 0.35rem 0.65rem;
+      border: 1px solid var(--rule);
+      border-radius: 0.5rem;
+      color: var(--text);
+      background: transparent;
+      font: 600 0.875rem system-ui, sans-serif;
+      white-space: nowrap;
+      touch-action: manipulation;
+      cursor: pointer;
     }
-    #empty { margin: 2rem 0; color: var(--muted); font-size: 1.125rem; }
-    .line {
-      margin: 0;
-      padding: 0.25em 0.4em;
-      border: 1px solid transparent;
-      border-radius: 0.35em;
-      font-size: clamp(1.75rem, 7.5vw, 3.75rem);
+    button[aria-pressed="true"], button:active { background: var(--cue-surface); color: var(--cue); border-color: var(--cue); }
+    @media (hover: hover) {
+      button:hover:enabled { border-color: var(--cue); }
+    }
+    button:disabled { opacity: 0.5; cursor: default; }
+    :focus-visible { outline: 2px solid var(--cue); outline-offset: -2px; }
+    .controls { display: flex; align-items: center; gap: 0.375rem; }
+    .reading-controls { flex-wrap: wrap; margin-block-start: 0.625rem; }
+    #speed-control { gap: 0.375rem; font-size: 0.875rem; color: var(--muted); }
+    #speed { inline-size: 6rem; min-block-size: 44px; margin: 0; }
+    #sections {
+      overflow-x: auto;
+      padding-block: 0.5rem 0.15rem;
+      scrollbar-width: thin;
+    }
+    #sections button { color: var(--cue); }
+    #reader, #editor-pane { min-block-size: 0; flex: 1; }
+    #reader {
+      padding: 1.25rem var(--right) calc(18dvh + env(safe-area-inset-bottom)) var(--left);
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+      scroll-padding-block-start: 1rem;
+    }
+    #empty { margin: 0; color: var(--muted); font-size: 1.125rem; }
+    #lyrics {
+      font-size: calc(clamp(1.75rem, 8vw, 3.75rem) * var(--font-scale, 1));
       font-weight: 630;
-      line-height: 1.25;
-      letter-spacing: -0.022em;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
-    .line[aria-current="true"] { border-color: var(--cue); background: var(--cue-surface); color: var(--cue); }
+    .line { margin: 0 0 0.25em; }
+    .section-heading {
+      margin: 1.25em 0 0.5em;
+      padding-block-start: 0.5em;
+      border-block-start: 1px solid var(--rule);
+      font-size: 0.58em;
+      color: var(--cue);
+    }
+    .section-heading:first-child { margin-block-start: 0; }
+    #editor-pane {
+      box-sizing: border-box;
+      inline-size: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+      padding: 0.625rem var(--right) max(0.625rem, env(safe-area-inset-bottom)) var(--left);
+      overflow-y: auto;
+    }
+    #tag-bar, .conflict-actions { flex-wrap: wrap; }
+    #editor {
+      box-sizing: border-box;
+      min-block-size: 3rem;
+      min-inline-size: 0;
+      flex: 1;
+      resize: none;
+      padding: 0.75rem;
+      border: 1px solid var(--rule);
+      border-radius: 0.5rem;
+      background: var(--surface);
+      color: var(--text);
+      caret-color: var(--cue);
+      font: 400 max(16px, 1.125rem)/1.55 system-ui, sans-serif;
+    }
+    #editor::placeholder { color: var(--muted); }
+    #conflict-note { margin: 0 0 0.375rem; color: var(--issue); font-size: 0.875rem; }
+    #retry-save { align-self: flex-start; }
     @media (orientation: landscape) and (max-height: 32rem) {
-      main { padding-block-start: 0.9rem; }
-      .line { font-size: clamp(1.75rem, 8dvh, 2.5rem); }
+      #lyrics { font-size: calc(clamp(1.75rem, 7dvh, 3rem) * var(--font-scale, 1)); }
     }
   </style>
 </head>
 <body>
   <header>
-    <div class="header-content">
-      <div>
-        <h1 id="project">Camp Teleprompter</h1>
-        <p id="beat" hidden></p>
+    <div class="page-width">
+      <div class="topbar">
+        <div>
+          <h1 id="project">Телесуфлёр</h1>
+          <p id="status" role="status">Подключение…</p>
+        </div>
+        <div class="controls" role="group" aria-label="Режим">
+          <button type="button" id="read-mode" aria-pressed="true" aria-controls="reader">Суфлёр</button>
+          <button type="button" id="edit-mode" aria-pressed="false" aria-controls="editor-pane">Редактор</button>
+        </div>
       </div>
-      <p id="status" role="status">Connecting…</p>
+      <div id="reader-toolbar">
+        <div class="controls reading-controls" role="group" aria-label="Настройки суфлёра">
+          <button type="button" id="smaller" aria-label="Уменьшить шрифт">A−</button>
+          <button type="button" id="larger" aria-label="Увеличить шрифт">A+</button>
+          <button type="button" id="autoscroll" aria-pressed="false">Автоскролл</button>
+          <label class="controls" id="speed-control" hidden>
+            Скорость
+            <input id="speed" type="range" min="10" max="120" value="35">
+          </label>
+        </div>
+        <nav class="controls" id="sections" aria-label="Разделы текста" hidden></nav>
+      </div>
     </div>
   </header>
-  <main aria-label="Lyrics">
-    <p id="empty" hidden>Waiting for lyrics</p>
-    <div id="lyrics" dir="auto"></div>
+  <main id="reader" aria-label="Текст для записи">
+    <div class="page-width">
+      <p id="empty">Ожидаем текст с Mac</p>
+      <div id="lyrics" dir="auto"></div>
+    </div>
   </main>
+  <section class="page-width" id="editor-pane" aria-label="Редактор текста" hidden>
+    <div class="controls" id="tag-bar" role="group" aria-label="Добавить раздел">
+      <button type="button" data-tag="Куплет" disabled>[Куплет]</button>
+      <button type="button" data-tag="Припев" disabled>[Припев]</button>
+      <button type="button" data-tag="Бридж" disabled>[Бридж]</button>
+    </div>
+    <div id="conflict" hidden>
+      <p id="conflict-note" role="status"></p>
+      <div class="controls conflict-actions">
+        <button type="button" id="load-shared">Загрузить общий текст</button>
+        <button type="button" id="keep-draft">Сохранить мой вариант</button>
+      </div>
+    </div>
+    <textarea id="editor" aria-label="Текст песни" placeholder="Текст песни" dir="auto" disabled></textarea>
+    <button type="button" id="retry-save" hidden>Повторить сохранение</button>
+  </section>
   <script>
-    const project = document.getElementById("project");
-    const beat = document.getElementById("beat");
-    const connectionStatus = document.getElementById("status");
-    const empty = document.getElementById("empty");
-    const lyrics = document.getElementById("lyrics");
+    const byId = id => document.getElementById(id);
+    const project = byId("project");
+    const status = byId("status");
+    const reader = byId("reader");
+    const lyrics = byId("lyrics");
+    const sections = byId("sections");
+    const empty = byId("empty");
+    const editor = byId("editor");
+    const editMode = byId("edit-mode");
+    const readMode = byId("read-mode");
+    const conflictPanel = byId("conflict");
+    const keepDraft = byId("keep-draft");
+    const retrySave = byId("retry-save");
+    const tagButtons = byId("tag-bar").querySelectorAll("button");
     const socketPort = document.querySelector('meta[name="studiohub-websocket-port"]').content;
+    const messageLimit = Number(document.querySelector('meta[name="studiohub-websocket-max-message-size"]').content);
     const token = location.pathname.slice(1);
+    const draftKey = "studiohub-lyrics:" + token;
 
+    let shared;      // Latest snapshot from the Mac.
+    let draftBase;   // Snapshot the unsent text was edited from.
+    let inFlight;    // One edit at a time, retained until a reply or reconnect.
+    let composing = false;
+    let editing = false;
+    let tooLarge = false;
+    let editTimer;
+    let lastInputTime = 0;
     let socket;
+    let connected = false;
     let retryTimer;
     let retryDelay = 500;
-    let previousCue = null;
-    let active = !document.hidden;
 
-    function showStatus(text, live) {
-      connectionStatus.textContent = text;
-      connectionStatus.dataset.live = String(live);
+    function conflictingDraft() {
+      return draftBase && shared && !inFlight && draftBase.revision !== shared.revision;
     }
 
-    function render(snapshot) {
-      const title = snapshot.projectTitle || "Camp Teleprompter";
-      const beatTitle = snapshot.beatTitle || "";
-      const changedProject = project.textContent !== title || beat.textContent !== beatTitle;
-      project.textContent = title;
-      beat.textContent = beatTitle;
-      beat.hidden = !beatTitle;
-
-      const lines = snapshot.text ? snapshot.text.split("\n") : [];
-      empty.hidden = lines.length > 0;
-      const cue = snapshot.punchInLine ?? null;
-      for (let index = 0; index < lines.length; index += 1) {
-        let line = lyrics.children[index];
-        if (!line) {
-          line = document.createElement("p");
-          line.className = "line";
-          line.dir = "auto";
-          lyrics.append(line);
+    function storeDraft() {
+      try {
+        if (draftBase) {
+          const { projectID, revision } = draftBase;
+          sessionStorage.setItem(draftKey, JSON.stringify({
+            text: editor.value, base: { projectID, revision }, inFlight
+          }));
+        } else {
+          sessionStorage.removeItem(draftKey);
         }
-        const text = lines[index] || "\u00a0";
-        if (line.textContent !== text) line.textContent = text;
-        if (index === cue) line.setAttribute("aria-current", "true");
-        else line.removeAttribute("aria-current");
+      } catch {
+        // The current tab can still edit when session storage is disabled or full.
       }
-      while (lyrics.children.length > lines.length) lyrics.lastElementChild.remove();
-
-      if (cue !== null && (cue !== previousCue || changedProject)) {
-        lyrics.children[cue]?.scrollIntoView({ block: "center", behavior: "auto" });
-      } else if (changedProject) {
-        window.scrollTo(0, 0);
-      }
-      previousCue = cue;
     }
+
+    function restoreDraft() {
+      try {
+        const draft = JSON.parse(sessionStorage.getItem(draftKey));
+        if (typeof draft?.text !== "string" || typeof draft.base?.projectID !== "string" ||
+            typeof draft.base?.revision !== "string") return;
+        editor.value = draft.text;
+        draftBase = draft.base;
+        if (typeof draft.inFlight?.text === "string" && draft.inFlight.projectID === draftBase.projectID) {
+          inFlight = draft.inFlight;
+        }
+        enableEditor();
+        setEditing(true);
+      } catch {
+        // Start from the first shared snapshot if there is no usable tab draft.
+      }
+    }
+
+    function enableEditor() {
+      editor.disabled = false;
+      for (const button of tagButtons) button.disabled = false;
+    }
+
+    function updateStatus() {
+      const conflict = conflictingDraft();
+      const differentProject = conflict && draftBase.projectID !== shared.projectID;
+      conflictPanel.hidden = !conflict;
+      keepDraft.hidden = differentProject;
+      keepDraft.disabled = !connected;
+      if (conflict) {
+        const note = byId("conflict-note");
+        const message = differentProject
+          ? "На Mac открылась другая сессия. Скопируйте свой черновик перед загрузкой общего текста."
+          : "Общий текст изменился. Выберите, какой вариант оставить.";
+        if (note.textContent !== message) note.textContent = message;
+      }
+      retrySave.hidden = !connected || Boolean(draftBase || inFlight) || shared?.saveState !== "failed";
+
+      let label;
+      let state = "";
+      if (conflict) {
+        label = "Черновик";
+        state = "error";
+      } else if (!connected) {
+        label = draftBase ? "Черновик без связи" : shared ? "Нет связи" : "Подключение…";
+      } else if (tooLarge) {
+        label = "Текст слишком длинный";
+        state = "error";
+      } else if (draftBase || inFlight || shared.saveState === "saving") {
+        label = "Сохранение…";
+      } else if (shared.saveState === "failed") {
+        label = "Ошибка сохранения";
+        state = "error";
+      } else {
+        label = editing ? "Сохранено" : "На связи";
+        state = "saved";
+      }
+      if (status.textContent !== label) status.textContent = label;
+      status.dataset.state = state;
+    }
+
+    function renderReader(text, newProject) {
+      const scrollTop = reader.scrollTop;
+      const scrollLeft = sections.scrollLeft;
+      const lines = document.createDocumentFragment();
+      const jumps = document.createDocumentFragment();
+      for (const value of (text ? text.split("\n") : [])) {
+        const heading = value.match(/^\s*\[([^\[\]]+)\]\s*$/u)?.[1].trim();
+        const line = document.createElement(heading ? "h2" : "p");
+        line.className = heading ? "section-heading" : "line";
+        line.textContent = heading || value || "\u00a0";
+        lines.append(line);
+        if (heading) {
+          const jump = document.createElement("button");
+          jump.type = "button";
+          jump.textContent = heading;
+          jump.addEventListener("click", () => {
+            stopAutoscroll();
+            line.scrollIntoView({ block: "start" });
+          });
+          jumps.append(jump);
+        }
+      }
+      lyrics.replaceChildren(lines);
+      sections.replaceChildren(jumps);
+      sections.hidden = sections.children.length === 0;
+      empty.hidden = Boolean(text);
+      empty.textContent = "Текст пока пуст";
+      if (newProject) stopAutoscroll();
+      reader.scrollTop = newProject ? 0 : scrollTop;
+      sections.scrollLeft = newProject ? 0 : scrollLeft;
+    }
+
+    function receiveUpdate({ snapshot, accepted }) {
+      const firstUpdate = !connected;
+      const newProject = shared?.projectID !== snapshot.projectID;
+      const textChanged = newProject || shared.text !== snapshot.text;
+      if (inFlight && (firstUpdate || accepted !== undefined)) {
+        const submitted = inFlight;
+        inFlight = undefined;
+        // A reconnect may follow a successful write whose reply never reached Safari.
+        const recovered = firstUpdate && submitted.projectID === snapshot.projectID && submitted.text === snapshot.text;
+        if (accepted || recovered) {
+          draftBase = !composing && editor.value === submitted.text ? undefined : snapshot;
+        }
+      }
+
+      shared = snapshot;
+      connected = true;
+      if (project.textContent !== shared.projectTitle) project.textContent = shared.projectTitle;
+      if (textChanged) renderReader(shared.text, newProject);
+      if (editor.disabled) enableEditor();
+      if (!composing && !inFlight) {
+        if (draftBase?.projectID === shared.projectID && editor.value === shared.text) draftBase = undefined;
+        if (!draftBase && editor.value !== shared.text) {
+          const { selectionStart, selectionEnd } = editor;
+          editor.value = shared.text;
+          if (!newProject && document.activeElement === editor) editor.setSelectionRange(selectionStart, selectionEnd);
+        }
+      }
+      storeDraft();
+      scheduleEdit();
+      updateStatus();
+    }
+
+    function sendEdit(retry = false) {
+      window.clearTimeout(editTimer);
+      if (!connected || socket?.readyState !== WebSocket.OPEN || inFlight || composing || tooLarge) return;
+      if (!retry && (!draftBase || conflictingDraft())) return;
+      const text = editor.value;
+      const payload = JSON.stringify({ text, revision: shared.revision });
+      if (new TextEncoder().encode(payload).length > messageLimit) {
+        tooLarge = true;
+      } else {
+        inFlight = { text, projectID: shared.projectID };
+        storeDraft();
+        socket.send(payload);
+      }
+      updateStatus();
+    }
+
+    function scheduleEdit() {
+      window.clearTimeout(editTimer);
+      if (draftBase && connected && !inFlight && !composing && !conflictingDraft()) {
+        const remaining = Math.max(0, lastInputTime + 400 - performance.now());
+        editTimer = window.setTimeout(sendEdit, remaining);
+      }
+    }
+
+    function recordInput() {
+      if (!shared && !draftBase) return;
+      draftBase ??= shared;
+      if (!composing && !inFlight && draftBase.projectID === shared?.projectID && editor.value === shared.text) {
+        draftBase = undefined;
+      }
+      lastInputTime = performance.now();
+      tooLarge = false;
+      storeDraft();
+      scheduleEdit();
+      updateStatus();
+    }
+
+    editor.addEventListener("input", recordInput);
+    editor.addEventListener("compositionstart", () => {
+      composing = true;
+      draftBase ??= shared;
+      window.clearTimeout(editTimer);
+    });
+    editor.addEventListener("compositionend", () => {
+      composing = false;
+      recordInput();
+    });
+    for (const button of tagButtons) {
+      button.addEventListener("click", () => {
+        const position = editor.selectionStart;
+        const before = position > 0 && editor.value[position - 1] !== "\n" ? "\n" : "";
+        const after = editor.value[position] === "\n" ? "" : "\n";
+        editor.setRangeText(before + "[" + button.dataset.tag + "]" + after, position, position, "end");
+        if (!after) editor.setSelectionRange(editor.selectionStart + 1, editor.selectionEnd + 1);
+        editor.focus({ preventScroll: true });
+        recordInput();
+      });
+    }
+    byId("load-shared").addEventListener("click", () => {
+      editor.value = shared.text;
+      draftBase = undefined;
+      tooLarge = false;
+      storeDraft();
+      updateStatus();
+    });
+    keepDraft.addEventListener("click", () => {
+      if (draftBase?.projectID !== shared.projectID) return;
+      draftBase = shared;
+      tooLarge = false;
+      sendEdit();
+    });
+    retrySave.addEventListener("click", () => sendEdit(true));
 
     function connect() {
-      if (!active) return;
+      if (document.hidden || !navigator.onLine || socket) return;
+      window.clearTimeout(retryTimer);
       const endpoint = new URL("/", location.href);
       endpoint.protocol = "ws:";
       endpoint.port = socketPort;
-      const connection = new WebSocket(endpoint, `studiohub-${token}`);
+      const connection = new WebSocket(endpoint, "studiohub-" + token);
       socket = connection;
       connection.addEventListener("message", event => {
         if (socket !== connection) return;
         try {
-          render(JSON.parse(event.data));
+          receiveUpdate(JSON.parse(event.data));
           retryDelay = 500;
-          showStatus("Live", true);
         } catch {
-          showStatus("Waiting for update…", false);
+          connection.close();
         }
       });
       connection.addEventListener("close", () => {
-        if (!active || socket !== connection) return;
-        showStatus("Reconnecting…", false);
+        if (socket !== connection) return;
+        socket = undefined;
+        connected = false;
+        updateStatus();
         retryTimer = window.setTimeout(connect, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 4000);
       });
     }
 
     function disconnect() {
-      active = false;
       window.clearTimeout(retryTimer);
+      window.clearTimeout(editTimer);
       socket?.close();
       socket = undefined;
+      connected = false;
+      updateStatus();
     }
 
-    function resume() {
-      if (active || document.hidden) return;
-      active = true;
-      showStatus("Reconnecting…", false);
-      connect();
+    function suspend() {
+      sendEdit();
+      disconnect();
+      stopAutoscroll();
     }
-
-    window.addEventListener("pagehide", disconnect);
-    window.addEventListener("pageshow", event => { if (event.persisted) resume(); });
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", connect);
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) disconnect();
-      else resume();
+      if (document.hidden) suspend();
+      else connect();
     });
-    window.matchMedia("(orientation: landscape)").addEventListener("change", () => {
-      if (previousCue !== null) lyrics.children[previousCue]?.scrollIntoView({ block: "center" });
+    window.addEventListener("offline", disconnect);
+    window.addEventListener("online", connect);
+
+    function setEditing(value) {
+      editing = value;
+      editor.closest("section").hidden = !value;
+      reader.hidden = value;
+      byId("reader-toolbar").hidden = value;
+      readMode.setAttribute("aria-pressed", String(!value));
+      editMode.setAttribute("aria-pressed", String(value));
+      if (value) stopAutoscroll();
+      updateStatus();
+    }
+    readMode.addEventListener("click", () => setEditing(false));
+    editMode.addEventListener("click", () => setEditing(true));
+
+    function resizeViewport() {
+      const viewport = window.visualViewport;
+      const height = viewport?.scale === 1 ? viewport.height + "px" : "";
+      document.documentElement.style.setProperty("--visual-height", height);
+    }
+    window.visualViewport?.addEventListener("resize", resizeViewport);
+    resizeViewport();
+
+    const fontSizes = [0.75, 0.875, 1, 1.125, 1.25, 1.5, 1.75];
+    let fontIndex = 2;
+    const smaller = byId("smaller");
+    const larger = byId("larger");
+    function changeFont(offset) {
+      fontIndex += offset;
+      lyrics.style.setProperty("--font-scale", fontSizes[fontIndex]);
+      smaller.disabled = fontIndex === 0;
+      larger.disabled = fontIndex === fontSizes.length - 1;
+    }
+    smaller.addEventListener("click", () => changeFont(-1));
+    larger.addEventListener("click", () => changeFont(1));
+
+    const autoButton = byId("autoscroll");
+    const speed = byId("speed");
+    let scrollFrame;
+    let previousFrame;
+    let remainder = 0;
+    function stopAutoscroll() {
+      window.cancelAnimationFrame(scrollFrame);
+      scrollFrame = undefined;
+      previousFrame = undefined;
+      remainder = 0;
+      autoButton.setAttribute("aria-pressed", "false");
+      byId("speed-control").hidden = true;
+    }
+    function advanceScroll(now) {
+      if (previousFrame !== undefined) {
+        remainder += Math.min(now - previousFrame, 50) * Number(speed.value) / 1000;
+        const pixels = Math.floor(remainder);
+        if (pixels > 0) {
+          reader.scrollTop += pixels;
+          remainder -= pixels;
+        }
+      }
+      if (reader.scrollTop >= reader.scrollHeight - reader.clientHeight - 1) {
+        stopAutoscroll();
+        return;
+      }
+      previousFrame = now;
+      scrollFrame = window.requestAnimationFrame(advanceScroll);
+    }
+    autoButton.addEventListener("click", () => {
+      if (scrollFrame !== undefined) {
+        stopAutoscroll();
+      } else {
+        autoButton.setAttribute("aria-pressed", "true");
+        byId("speed-control").hidden = false;
+        scrollFrame = window.requestAnimationFrame(advanceScroll);
+      }
     });
-    window.addEventListener("offline", () => {
-      disconnect();
-      showStatus("Offline", false);
-    });
-    window.addEventListener("online", () => {
-      disconnect();
-      resume();
-    });
+    reader.addEventListener("pointerdown", stopAutoscroll);
+    reader.addEventListener("wheel", stopAutoscroll, { passive: true });
+
+    restoreDraft();
     connect();
   </script>
 </body>

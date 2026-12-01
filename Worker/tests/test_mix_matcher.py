@@ -11,6 +11,16 @@ WORKER = Path(__file__).resolve().parents[1]
 RATE = 48_000
 
 
+def test_matcher_only_rejects_critical_memory_pressure(monkeypatch):
+    from studio_worker.mix_matcher import budget
+
+    monkeypatch.setattr(budget, "pressure", lambda: 2)
+    budget.check_pressure()
+    monkeypatch.setattr(budget, "pressure", lambda: 4)
+    with pytest.raises(budget.MatcherError, match="critical memory pressure"):
+        budget.check_pressure()
+
+
 @pytest.fixture
 def spec_preset():
     spec = (WORKER.parent / "SPEC_V3.md").read_text(encoding="utf-8")

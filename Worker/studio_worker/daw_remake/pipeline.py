@@ -87,14 +87,14 @@ def _predict(runner, catalog, spec, stage, resolved, source, output):
     if model.converted is not None and not model.converted.is_file():
         converted = output / "converted.safetensors"
         runner.stage("convert", {"weights": str(model.weights), "config": str(model.config),
-                                "architecture": model.model.architecture, "output": str(converted)}, output, model=True)
+                                "architecture": model.model.architecture, "output": str(converted)}, output)
         converted.replace(runner.ssd.path(model.converted))
     window = spec["mdx23c_max_window_frames"] if model.model.architecture == "mdx23c" else spec["roformer_max_window_frames"]
     runner.stage(stage, {"id": model.model.id, "architecture": model.model.architecture,
                          "backend": model.model.backend, "weights": str(model.inference_weights),
                          "config": str(model.config), "input": str(source), "output": str(output),
                          "stems": None, "max_frames": window,
-                         "materialize_mdx_blocks": spec["mdx23c_materialize_blocks"]}, output, model=True)
+                         "materialize_mdx_blocks": spec["mdx23c_materialize_blocks"]}, output)
     return {path.stem: path for path in output.glob("*.wav")}
 
 
@@ -148,7 +148,7 @@ def transcribe(runner, profile, clips, work):
     parts = []
     for model, stem in (("swiftf0", "bass"), ("basic_pitch", "other")):
         output = work / f"{model}.json"
-        runner.stage(model, {"source": str(clips[stem]), "output": str(output), "weights": str(weights)}, work, model=True)
+        runner.stage(model, {"source": str(clips[stem]), "output": str(output), "weights": str(weights)}, work)
         parts.append([TimedNote(**item) for item in json.loads(output.read_text(encoding="utf-8"))])
     return parts
 
@@ -179,7 +179,7 @@ def _grid(runner, mix, work, options, duration, *, stems=None, emit):
             out = directory / "analysis"
             try:
                 runner.stage("harmonix", {"source": str(mix), "stems": str(input_dir),
-                                          "weights": str(weights), "output": str(out)}, directory, model=True)
+                                          "weights": str(weights), "output": str(out)}, directory)
                 analysis = json.loads((out / f"{mix.stem}.json").read_text(encoding="utf-8"))
             except RemakeError as exc:
                 if exc.code != "stage_failed":

@@ -264,7 +264,7 @@ private struct CampBounceLyricsView: View {
                             Button("Выбрать проект…", action: model.chooseLyricsProject)
                                 .disabled(model.isCleaningSSDCache)
                                 .quickHelp("Выбирает папку, в которой сохраняется текст.",
-                                           "Укажите папку сессии и выберите нужный бит для отдельного черновика.")
+                                           "Укажите папку текущей сессии.")
                         }
                         .padding(.horizontal, 8).padding(.top, 8)
                         if let error = camp.lyricsError {
@@ -272,18 +272,6 @@ private struct CampBounceLyricsView: View {
                         }
                         if let session = camp.lyrics, camp.lyricsAvailable {
                             CampLyricsEditor(session: session)
-                            if let index = session.punchInLine, session.lines.indices.contains(index) {
-                                Label(session.lines[index].isEmpty ? "Панч-ин на пустой строке" : session.lines[index],
-                                      systemImage: "record.circle")
-                                    .font(.callout.weight(.medium))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(10)
-                                    .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
-                                    .accessibilityLabel("Панч-ин со строки \(index + 1), \(session.lines[index])")
-                                    .quickHelp("Показывает строку, с которой начнётся дубль.",
-                                               "Выберите первую строку нужной фразы перед записью.")
-                                    .padding([.horizontal, .bottom], 8)
-                            }
                         } else if camp.lyrics != nil {
                             Text("Подключите папку проекта, чтобы вернуться к тексту и телесуфлёру.")
                                 .foregroundStyle(.secondary).padding(8)

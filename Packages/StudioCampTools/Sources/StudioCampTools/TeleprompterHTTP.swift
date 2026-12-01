@@ -3,6 +3,7 @@ import Foundation
 enum TeleprompterHTTP {
     private static let headerEnd = Data("\r\n\r\n".utf8)
     private static let maximumHeaderSize = 8 * 1024
+    static let maximumEditMessageSize = 1024 * 1024
 
     static func loadPage() throws -> String {
         guard let url = Bundle.module.url(forResource: "Teleprompter", withExtension: "html") else {
@@ -24,6 +25,7 @@ enum TeleprompterHTTP {
         guard parts[1] == path else { return reply(status: "404 Not Found") }
         guard let webSocketPort else { return reply(status: "503 Service Unavailable") }
         let html = template.replacingOccurrences(of: "__STUDIOHUB_SOCKET_PORT__", with: String(webSocketPort))
+            .replacingOccurrences(of: "__STUDIOHUB_SOCKET_MAX_MESSAGE_SIZE__", with: String(maximumEditMessageSize))
         return reply(
             status: "200 OK", body: Data(html.utf8),
             headers: "Content-Type: text/html; charset=utf-8\r\n"

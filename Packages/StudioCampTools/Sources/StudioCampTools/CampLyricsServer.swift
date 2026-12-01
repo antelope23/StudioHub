@@ -44,6 +44,7 @@ struct CampLyricsNetworkConfiguration: Sendable {
     private var socketPeers: [UUID: SocketPeer] = [:]
     private var payload: Data?
     var onShare: ((ShareEvent) -> Void)?
+    var onEdit: ((CampLyricsEdit) -> CampLyricsUpdate?)?
 
     var isRunning: Bool { listeners != nil }
 
@@ -54,7 +55,7 @@ struct CampLyricsNetworkConfiguration: Sendable {
         let subprotocol = "studiohub-\(token)"
         let webSocketOptions = NWProtocolWebSocket.Options()
         webSocketOptions.autoReplyPing = true
-        webSocketOptions.maximumMessageSize = 8 * 1024
+        webSocketOptions.maximumMessageSize = TeleprompterHTTP.maximumEditMessageSize
         webSocketOptions.setClientRequestHandler(.main) { protocols, _ in
             guard protocols.contains(subprotocol) else { return .init(status: .reject, subprotocol: nil) }
             return .init(status: .accept, subprotocol: subprotocol)
@@ -113,7 +114,7 @@ struct CampLyricsNetworkConfiguration: Sendable {
     }
 
     func publish(_ snapshot: CampLyricsSnapshot) {
-        guard let encoded = try? JSONEncoder().encode(snapshot) else { return }
+        guard let encoded = try? JSONEncoder().encode(CampLyricsUpdate(snapshot: snapshot)) else { return }
         payload = encoded
         for id in socketPeers.keys { sendSnapshot(to: id) }
     }
@@ -228,33 +229,45 @@ struct CampLyricsNetworkConfiguration: Sendable {
         }
         socketPeers[id]?.sending = true
         socketPeers[id]?.needsUpdate = false
-        let text = NWProtocolWebSocket.Metadata(opcode: .text)
-        let context = NWConnection.ContentContext(identifier: "lyrics", metadata: [text])
-        peer.connection.send(content: payload, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self] error in
-            MainActor.assumeIsolated {
-                guard let self, self.socketPeers[id] != nil else { return }
-                if error != nil {
-                    self.closeWebSocket(id)
-                    return
-                }
-                self.socketPeers[id]?.sending = false
-                if self.socketPeers[id]?.needsUpdate == true { self.sendSnapshot(to: id) }
-            }
-        })
+        send(payload, to: id) { [weak self] in
+            guard let self else { return }
+            self.socketPeers[id]?.sending = false
+            if self.socketPeers[id]?.needsUpdate == true { self.sendSnapshot(to: id) }
+        }
     }
 
     private func receiveSocketMessage(from id: UUID) {
-        socketPeers[id]?.connection.receiveMessage { [weak self] _, context, _, error in
+        socketPeers[id]?.connection.receiveMessage { [weak self] data, context, _, error in
             MainActor.assumeIsolated {
                 guard let self, self.socketPeers[id] != nil else { return }
                 let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
                 if error != nil || context == nil || metadata?.opcode == .close {
                     self.closeWebSocket(id)
+                } else if metadata?.opcode == .text {
+                    guard let data, let edit = try? JSONDecoder().decode(CampLyricsEdit.self, from: data),
+                          let reply = self.onEdit?(edit), let encoded = try? JSONEncoder().encode(reply) else {
+                        self.closeWebSocket(id)
+                        return
+                    }
+                    self.send(encoded, to: id) { [weak self] in self?.receiveSocketMessage(from: id) }
                 } else {
                     self.receiveSocketMessage(from: id)
                 }
             }
         }
+    }
+
+    private func send(_ payload: Data, to id: UUID, then completion: @escaping @MainActor () -> Void) {
+        let text = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "lyrics", metadata: [text])
+        socketPeers[id]?.connection.send(content: payload, contentContext: context, isComplete: true,
+                                         completion: .contentProcessed { [weak self] error in
+            MainActor.assumeIsolated {
+                guard let self, self.socketPeers[id] != nil else { return }
+                if error != nil { self.closeWebSocket(id) }
+                else { completion() }
+            }
+        })
     }
 
     private func closeWebSocket(_ id: UUID) {

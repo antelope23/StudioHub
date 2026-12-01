@@ -1,11 +1,9 @@
 """SSD model stages and their subprocesses inside the Release 3 stage gate."""
 
-import ctypes
 import fcntl
 import json
 import os
 import platform
-import resource
 import select
 import signal
 import subprocess
@@ -13,21 +11,23 @@ import sys
 import time
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import soundfile as sf
 
 from ..release3.audio_cpp_bridge import NATIVE_FALLBACK, audio_cpp_bridge
-from ..release3.runtime import physical_bytes
+from ..release3.runtime import (
+    CRITICAL_PRESSURE, MODEL_MEMORY_CEILING, MODEL_MEMORY_TARGET, PhysicalMemoryWatchdog,
+    physical_bytes, pressure, stage_footprint,
+)
 from ..storage import SSD
 from . import bootstrap
 from .models import RVC, VoiceLabError, check_license, read_json, verify_provenance, verify_sha256
 
 
-DEFAULT_BUDGET = 4_500_000_000
-MAX_BUDGET = 5_500_000_000
+DEFAULT_BUDGET = MODEL_MEMORY_TARGET
+MAX_BUDGET = MODEL_MEMORY_CEILING
 BACKENDS = ("mlx", "audio_cpp", "coreml", "pytorch_mps", "pytorch_cpu", "onnx_cpu")
 NATIVE_RETRY = {NATIVE_FALLBACK, "unsupported_backend", "license_tier_blocked", "memory_budget_exceeded"}
 TARGET = {"device": "Apple M1 Pro", "unified_memory_bytes": 16 * 1024**3, "macos_version": "26.7.3"}
@@ -47,43 +47,9 @@ class Volume:
             raise VoiceLabError("ssd_unavailable", str(error)) from error
 
 
-@lru_cache(maxsize=1)
-def _libproc():
-    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-    lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-    lib.proc_pid_rusage.restype = ctypes.c_int
-    return lib
-
-
-def footprint_peak(pid):
-    if sys.platform == "darwin":
-        # rusage_info_v4 starts with a 16-byte UUID. Peak physical footprint is field 30
-        # when viewed as uint64 slots (XNU sys/resource.h, RUSAGE_INFO_V4 = 4).
-        values = (ctypes.c_uint64 * 38)()
-        if _libproc().proc_pid_rusage(pid, 4, ctypes.byref(values)) == 0:
-            return int(values[30])
-    elif pid == os.getpid():
-        return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024)
-    else:
-        try:
-            for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-                if line.startswith("VmHWM:"):
-                    return int(line.split()[1]) * 1024
-        except FileNotFoundError:
-            pass
-    return 0
-
-
 def check_pressure():
-    if sys.platform != "darwin":
-        return
-    sysctl = ctypes.CDLL(None, use_errno=True).sysctlbyname
-    level = ctypes.c_int()
-    size = ctypes.c_size_t(ctypes.sizeof(level))
-    if sysctl(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level), ctypes.byref(size), None, 0):
-        raise VoiceLabError("unsupported_backend", "Unable to read macOS memory pressure.")
-    if level.value > 1:
-        raise VoiceLabError("memory_budget_exceeded", "macOS reported elevated memory pressure.")
+    if pressure() >= CRITICAL_PRESSURE:
+        raise VoiceLabError("memory_budget_exceeded", "macOS reports critical memory pressure.")
 
 
 def check_positive_mps_limit():
@@ -296,7 +262,7 @@ class Runtime:
             identifier = bootstrap.profile_id(model_id, stage, backend)
             if backend not in backends or identifier in self.python_unavailable:
                 continue
-            gpu = 3_200_000_000 if backend in ("mlx", "pytorch_mps") else 0
+            gpu = DEFAULT_BUDGET if backend in ("mlx", "pytorch_mps") else 0
             profile = Profile(identifier, model_id, stage, backend, "upstream", DEFAULT_BUDGET, gpu, {}, builtin=True)
             try:
                 execute(profile)
@@ -341,20 +307,21 @@ class Runtime:
         job = directory / f"{profile.id}.json"
         error_file = job.with_suffix(".error.json")
         stats_file = job.with_suffix(".stats.json")
+        ceiling = MAX_BUDGET if profile.builtin else profile.budget
         files = self.assets.files(profile.model_id, profile.stage, params) if profile.builtin else profile.files
         payload = {
             "model_id": profile.model_id, "stage": profile.stage, "backend": profile.backend,
-            "driver": profile.driver, "budget": profile.budget, "gpu_budget": profile.gpu_budget,
+            "driver": profile.driver, "budget": profile.budget, "gpu_budget": profile.gpu_budget, "ceiling": ceiling,
             "files": files, "tasks": tasks, "params": params, "error": error_file, "stats": stats_file,
         }
         job.write_text(json.dumps(payload, default=os.fspath, allow_nan=False), encoding="utf-8")
         env = self._environment(directory)
         if profile.backend == "pytorch_mps":
-            # The child sets a measured per-process allocator limit before constructing any model.
-            env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = "0.1"
-            env["PYTORCH_MPS_LOW_WATERMARK_RATIO"] = "0.05"
+            # The child clamps the hard cap to the profile/device before constructing a model.
+            env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = "1.0"
+            env["PYTORCH_MPS_LOW_WATERMARK_RATIO"] = "0.55"
         status = self.command([python, "-m", "studio_worker.voice_lab._stage", job], directory,
-                              env=env, budget=profile.budget, model_stage=True)
+                              env=env, budget=ceiling, model_stage=True)
         if status:
             if error_file.is_file():
                 error = read_json(error_file)
@@ -363,8 +330,8 @@ class Runtime:
         if not stats_file.is_file():
             raise VoiceLabError("stage_failed", f"{profile.id} did not report its memory usage.")
         stats = read_json(stats_file)
-        if not 0 < stats["peak_footprint_bytes"] <= profile.budget or not 0 <= stats["peak_gpu_bytes"] <= profile.gpu_budget:
-            raise VoiceLabError("memory_budget_exceeded", f"{profile.id} exceeded its stage budget.")
+        if stats["peak_footprint_bytes"] <= 0 or stats["peak_gpu_bytes"] < 0:
+            raise VoiceLabError("stage_failed", f"{profile.id} reported invalid memory usage.")
         return stats
 
     def _run_audio_cpp(self, profile, tasks):
@@ -437,6 +404,8 @@ class Runtime:
 
     def command(self, args, directory, *, env=None, budget=None, model_stage=False, quiet_stdout=False):
         self.checkpoint()
+        if budget and physical_bytes() >= budget:
+            raise VoiceLabError("memory_budget_exceeded", f"The worker has no headroom below {budget:,} bytes.")
         shared_fds = getattr(self.ctx, "stage_lock_fds", ())
         if model_stage and shared_fds:
             return self._command(args, directory, env, budget, quiet_stdout, shared_fds)
@@ -468,21 +437,22 @@ class Runtime:
         supervisor = getattr(self.ctx, "supervisor", None)
         paused = False
         next_audio_poll = 0.0
+        watchdog = PhysicalMemoryWatchdog(budget) if budget else None
         try:
             while True:
                 exited = bool(select.select([reader], [], [], .1)[0])
-                if budget:
-                    peak = max(peak, footprint_peak(process.pid))
-                    if peak + physical_bytes() > budget:
-                        raise VoiceLabError("memory_budget_exceeded", f"{name} exceeded {budget} bytes.")
-                self.ctx.check_cancelled()
-                self.volume.path(self.work_dir)
+                self.checkpoint()
+                now = time.monotonic()
+                if watchdog is not None:
+                    current, child_peak = stage_footprint(process.pid)
+                    peak = max(peak, child_peak)
+                    if watchdog.exceeded(physical_bytes() + current, now):
+                        raise VoiceLabError("memory_budget_exceeded", f"{name} stayed above its {budget:,}-byte ceiling.")
                 if exited:
                     status = process.wait()
                     if budget and status == 0 and peak == 0:
                         raise VoiceLabError("unsupported_backend", f"Could not measure {name} physical footprint.")
                     return status
-                now = time.monotonic()
                 if supervisor is not None and now >= next_audio_poll:
                     next_audio_poll = now + .2
                     recording = supervisor.input_active()

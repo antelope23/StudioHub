@@ -20,8 +20,8 @@ class Chunk:
 
 class ChunkPlan:
     def __init__(self, sample_rate: int, frames: int, seconds: int = 10):
-        if type(seconds) is not int or not 10 <= seconds <= 15 or frames < 1:
-            raise ValueError("Use nonempty audio and a chunk length of 10–15 whole seconds.")
+        if type(seconds) is not int or not 4 <= seconds <= 15 or frames < 1:
+            raise ValueError("Use nonempty audio and a chunk length of 4–15 whole seconds.")
         self.frames = frames
         self.size = sample_rate * seconds
         self.overlap = sample_rate * OVERLAP_SECONDS

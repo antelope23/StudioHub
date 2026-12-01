@@ -11,11 +11,12 @@ from ..creative_ai.runtime import CreativeError
 from ..release3.audio_cpp_bridge import NATIVE_FALLBACK, audio_cpp_bridge
 from ..release3.contracts import V3Artifact, V3Error
 from ..release3.profiles import admit_license
+from ..release3.runtime import CRITICAL_PRESSURE, pressure
 from ..storage import SSD
 from .audio import STUDIO_RATE, limit_bandwidth, overlap_add, reject_sustained_notes, transcode
 from .catalog import APOLLO, APOLLO_ORIGINAL, DEEFFECT, DEREVERB, KARAOKE, MOSSFORMER, UNIVERSR, VOCAL_REFERENCE, Catalog
 from .macos import supervise
-from .runtime import BackendError, MemoryBudgetError, run_stage_process, validate_mps_watermark
+from .runtime import BackendError, ChunkMemoryError, MemoryBudgetError, run_stage_process, validate_mps_watermark
 
 
 SPECTRAL = "suno-spectral-rescue"
@@ -28,6 +29,7 @@ MODES = {
 }
 V3_MODES = {"suno": SPECTRAL, "dirty_vocal": DRY_LEAD, "dry_rap": SPEECH}
 METAL = {MOSSFORMER: ("enhance", "mossformer2"), UNIVERSR: ("super_resolution", "universr")}
+ADAPTIVE_MODELS = {APOLLO, APOLLO_ORIGINAL, UNIVERSR}
 
 
 def _boolean(request, name, default=False):
@@ -100,13 +102,15 @@ class Render:
         if self.ctx is not None and model_id in METAL:
             spec["backend"] = "audio_cpp"
             try:
-                self._native(spec, output, source, on_chunk)
+                self._with_adaptive_chunks(spec, output, lambda attempt: self._native(attempt, output, source, on_chunk))
                 self.position += 1
                 return output
             except (CreativeError, V3Error) as exc:
                 if exc.code not in {NATIVE_FALLBACK, "unsupported_backend", "license_tier_blocked", "memory_budget_exceeded"}:
                     raise
                 self.supervisor.check()
+                if exc.code == "memory_budget_exceeded" and pressure() >= CRITICAL_PRESSURE:
+                    raise MemoryBudgetError("macOS reports critical memory pressure.") from exc
                 output.unlink(missing_ok=True)
                 spec["backend"] = entry["backend"]
                 if exc.code != NATIVE_FALLBACK or not isinstance(exc, CreativeError):
@@ -121,7 +125,9 @@ class Render:
                 spec["v3"] = True
             spec.update(weights=str(weights), config=str(config))
             try:
-                return run_stage_process(spec, self.scratch, self.supervisor, on_chunk)
+                return self._with_adaptive_chunks(
+                    spec, output, lambda attempt: run_stage_process(attempt, self.scratch, self.supervisor, on_chunk)
+                )
             except BackendError as exc:
                 if spec["backend"] != "mlx-roformer":
                     raise
@@ -136,10 +142,34 @@ class Render:
         self.position += 1
         return output
 
+    def _with_adaptive_chunks(self, spec, output, run):
+        windows = [spec["chunk_seconds"]]
+        if spec["id"] in ADAPTIVE_MODELS:
+            windows.extend(seconds for seconds in (6, 4) if seconds < windows[0])
+        for index, seconds in enumerate(windows):
+            retry = index + 1 < len(windows)
+            overlap = spec["overlap_seconds"]
+            if 2 * overlap > seconds:
+                overlap = 2
+            attempt = {**spec, "chunk_seconds": seconds, "overlap_seconds": overlap, "retry_smaller_chunks": retry}
+            try:
+                return run(attempt)
+            except (ChunkMemoryError, CreativeError) as exc:
+                if not retry or (isinstance(exc, CreativeError) and exc.code != "memory_budget_exceeded"):
+                    raise
+                self.supervisor.check()
+                if pressure() >= CRITICAL_PRESSURE:
+                    raise MemoryBudgetError("macOS reports critical memory pressure.") from exc
+                output.unlink(missing_ok=True)
+                self.emit({"event": "warning", "code": "smaller_chunk", "model": spec["id"],
+                           "message": f"{exc} Retrying with a {windows[index + 1]} s window."})
+
     def _native(self, spec, output, source, on_chunk):
         operation, model = METAL[spec["id"]]
         rate = spec["sample_rate"]
         options = {"input_sample_rate": self.input_sr} if model == "universr" else None
+        if options is not None and spec["chunk_seconds"] < 6:
+            options["audio_chunk_duration_sec"] = spec["chunk_seconds"]
 
         with tempfile.TemporaryDirectory(prefix=f"metal-{model}-", dir=self.scratch) as folder:
             inputs = Path(folder) / "input.wav"

@@ -73,7 +73,7 @@ Each model runs batch-one in a child process, with a 10-second window and a
 same checkpoint with a 4-second crossfade. RoFormer uses FP16 network layers
 and FP32 spectral transforms. The Python UniverSR stage runs in FP32 on CPU. It computes the
 largest ConvNeXt activations and conditioning projection in tiles while
-keeping the full 10-second spectrogram and its global normalization.
+keeping each chunk's full spectrogram and global normalization.
 UniverSR can take several minutes per 10 seconds of mono input on an M1 Pro.
 A failed MLX RoFormer can restart with the same checkpoint via pymss on CPU
 under the same memory supervision.
@@ -85,11 +85,13 @@ by JusperLee under CC BY-SA 4.0. V3 can run MossFormer2 and UniverSR through
 audio.cpp with bounded Metal windows. If the CLI fails or its WAV is invalid,
 the worker emits a warning and restarts the entire model stage in Python.
 
-The worker enforces a positive MPS allocation cap and checks MLX allocator
-peaks against the Metal working set. MLX's allocator limit is advisory, so a
-physical-footprint watchdog polls every 25 ms and kills a stage at the 4.15 GB
-threshold to leave headroom below 4.5 GB. Each result reports
-`peak_memory_bytes` for the worker and its largest model stage. On normal
+The worker targets 7 GB of physical memory and up to 7 GB of Metal memory,
+bounded by the device recommendation. It clears the caches near the target.
+Apollo and UniverSR retry with 6-second and then 4-second windows if a larger
+window still approaches the target after cleanup or an allocation fails.
+The physical watchdog stops a stage on critical macOS pressure or sustained
+combined footprint above 8.5 GB. Standalone results report
+`peak_memory_bytes` for the worker and its largest completed model stage. On normal
 completion and handled failures, the child releases model references, clears
 both accelerator caches and exits. The SSD uses the shared inference lock.
 The standalone worker monitors Disk Arbitration and Logic input activity.

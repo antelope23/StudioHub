@@ -13,7 +13,7 @@ from time import monotonic, sleep
 
 from ..storage import SSD
 from ..release3.contracts import V3Artifact
-from ..release3.runtime import physical_bytes
+from ..release3.runtime import MODEL_MEMORY_CEILING, is_allocation_failure, physical_bytes
 
 
 WORKER_ROOT = Path(__file__).resolve().parents[2]
@@ -114,18 +114,22 @@ def _reap(process):
             process.wait()
 
 
-def run_child(argv, *, cwd, env, ctx, on_line):
+def run_child(argv, *, cwd, env, ctx, on_line, native_logs=False):
     import mlx.core as mx
 
+    from ..release3.profiles import LARGE_MODEL_MODULES
     from .memory import MemoryGuard, recommended_working_set
 
     ssd = SSD(ctx.ssd_root)
     cwd = ssd_path(ssd, cwd)
-    guard = MemoryGuard(recommended_working_set(mx))
+    module = getattr(getattr(ctx, "request", None), "module", None)
+    ceiling = MODEL_MEMORY_CEILING if module in LARGE_MODEL_MODULES else None
+    guard = MemoryGuard(recommended_working_set(mx), live_ceiling=ceiling)
     ctx.check_cancelled()
     guard.check()
     with subprocess.Popen(
         argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if native_logs else None,
         pass_fds=getattr(ctx, "stage_lock_fds", ()) or _stage_lock_fds(ssd),
     ) as process, selectors.DefaultSelector() as reader:
         # The app uses the inherited Worker process group for recording pause and cancellation.
@@ -134,6 +138,15 @@ def run_child(argv, *, cwd, env, ctx, on_line):
         supervisor = getattr(ctx, "supervisor", None)
         paused = False
         next_audio_poll = 0.0
+        allocation_failure = None
+
+        def forward(line):
+            nonlocal allocation_failure
+            message = line.decode("utf-8", errors="replace")
+            if native_logs and is_allocation_failure(message):
+                allocation_failure = message.strip()[:500]
+            on_line(message)
+
         try:
             while True:
                 ctx.check_cancelled()
@@ -156,7 +169,7 @@ def run_child(argv, *, cwd, env, ctx, on_line):
                     lines = buffered.split(b"\n")
                     buffered = lines.pop()
                     for line in lines:
-                        on_line(line.decode("utf-8", errors="replace"))
+                        forward(line)
                 if not reader.get_map():
                     finished, status, usage = os.wait4(process.pid, os.WNOHANG)
                     if finished:
@@ -167,9 +180,11 @@ def run_child(argv, *, cwd, env, ctx, on_line):
                     # stdout can close before the process exits.
                     sleep(.05)
             if buffered:
-                on_line(buffered.decode("utf-8", errors="replace"))
+                forward(buffered)
             ctx.check_cancelled()
             if process.returncode:
+                if allocation_failure:
+                    raise CreativeError("memory_budget_exceeded", allocation_failure)
                 raise CreativeError("stage_failed", f"{Path(argv[0]).name} exited with status {process.returncode}. See stderr.")
             if env.get("STUDIOHUB_CREATIVE_PROFILE") == "1":
                 print(f"[creative_ai] {Path(argv[0]).name} process_peak_bytes={guard.physical_peak}", file=sys.stderr)

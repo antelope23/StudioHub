@@ -10,14 +10,10 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from ..release3.runtime import pressure
+from ..release3.runtime import CRITICAL_PRESSURE, MODEL_MEMORY_CEILING, PhysicalMemoryWatchdog, pressure, stage_footprint
 from ..storage import inference_lock_fds
-from ..suno_rescue.macos import footprint
-from ..vocal_align.runtime import process_memory
 
 
-MEMORY_LIMIT = 2_500_000_000
-MODEL_HEADROOM = 130_000_000
 MEMORY_EXIT = 78
 WORKER_ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,13 +22,6 @@ class RemakeError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
-
-
-def peak_bytes(pid):
-    if sys.platform == "darwin":
-        usage = footprint(pid)
-        return usage[1] if usage is not None else 0
-    return process_memory(pid)
 
 
 def _fail_memory(limit, peak):
@@ -81,12 +70,12 @@ class StageRunner:
             time.sleep(0.15)
         self.check()
 
-    def call(self, command, directory, *, name=None, model=False):
+    def call(self, command, directory, *, name=None):
         self._wait_for_input()
-        if pressure() != 1:
-            raise RemakeError("memory_budget_exceeded", "DAW Remake needs normal system memory pressure.")
-        parent = peak_bytes(os.getpid())
-        limit = MEMORY_LIMIT - (MODEL_HEADROOM if model else 0)
+        if pressure() >= CRITICAL_PRESSURE:
+            raise RemakeError("memory_budget_exceeded", "macOS reports critical memory pressure.")
+        parent = stage_footprint(os.getpid())[0]
+        limit = MODEL_MEMORY_CEILING
         if parent >= limit:
             raise _fail_memory(limit, parent)
         scratch = str(self.ssd.path(directory))
@@ -101,8 +90,8 @@ class StageRunner:
             "TMP": scratch,
             "OMP_NUM_THREADS": "1",
             "VECLIB_MAXIMUM_THREADS": "1",
-            "PYTORCH_MPS_HIGH_WATERMARK_RATIO": "0.12",
-            "PYTORCH_MPS_LOW_WATERMARK_RATIO": "0.10",
+            "PYTORCH_MPS_HIGH_WATERMARK_RATIO": "0.67",
+            "PYTORCH_MPS_LOW_WATERMARK_RATIO": "0.55",
             "STUDIOHUB_REMAKE_STAGE_BYTES": str(limit - parent),
         }
         try:
@@ -116,24 +105,25 @@ class StageRunner:
         peak = parent
         paused = False
         next_input_check = 0.0
+        watchdog = PhysicalMemoryWatchdog(limit)
         try:
             while True:
                 self.check()
-                if pressure() >= 4:
+                if pressure() >= CRITICAL_PRESSURE:
                     raise RemakeError("memory_budget_exceeded", "macOS reports critical memory pressure.")
-                parent = max(parent, peak_bytes(os.getpid()))
-                peak = max(peak, parent + peak_bytes(child.pid))
-                if peak >= limit:
-                    raise _fail_memory(limit, peak)
+                now = time.monotonic()
+                parent = stage_footprint(os.getpid())[0]
+                current, child_peak = stage_footprint(child.pid)
+                peak = max(peak, parent + child_peak)
+                live = parent + current
+                if watchdog.exceeded(live, now):
+                    raise _fail_memory(limit, live)
                 pid, status, usage = os.wait4(child.pid, os.WNOHANG)
                 if pid:
                     child.returncode = os.waitstatus_to_exitcode(status)
                     rss = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
                     peak = max(peak, parent + rss)
-                    if peak >= limit:
-                        raise _fail_memory(limit, peak)
                     break
-                now = time.monotonic()
                 if now >= next_input_check:
                     active = self.input_active()
                     if paused != active:
@@ -151,10 +141,10 @@ class StageRunner:
             raise RemakeError("stage_failed", f"Stage {name or command[0]} exited with status {child.returncode}. See stderr.")
         self.report(name or Path(command[0]).name, peak)
 
-    def stage(self, name, payload, work, *, model=False):
+    def stage(self, name, payload, work):
         # run_remake holds the shared SSD lock and call passes it on to the child.
         with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=work) as directory:
             request = Path(directory) / "stage.json"
             request.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
             self.call([sys.executable, "-B", "-m", "studio_worker.daw_remake.stage", name, str(request)],
-                      directory, name=name, model=model)
+                      directory, name=name)

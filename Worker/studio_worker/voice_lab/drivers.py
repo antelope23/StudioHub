@@ -2,11 +2,13 @@
 
 import importlib.util
 import math
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
+from ..release3.runtime import is_allocation_failure
 from .audio import ChunkPlan, read_mono, write_wav
 from .models import VoiceLabError
 from .pitch import F0_RATE, sample_f0
@@ -117,10 +119,12 @@ def universr(job, torch, device):
     model = UniverSR.from_pretrained(directory, device=device).float().eval()
     limit_activations(torch, model)
 
-    def enhance(task):
-        audio = read_mono(task["input"], 24_000)
-        plan = ChunkPlan(24_000, len(audio), 10)
-        output_plan = ChunkPlan(48_000, task["frames"], 10)
+    class SmallerChunk(RuntimeError):
+        pass
+
+    def render(task, audio, seconds):
+        plan = ChunkPlan(24_000, len(audio), seconds)
+        output_plan = ChunkPlan(48_000, task["frames"], seconds)
         torch.manual_seed(task["seed"])
 
         def blocks():
@@ -131,9 +135,28 @@ def universr(job, torch, device):
                 samples = np.pad(samples, (0, (-len(samples)) % 256))
                 output = model.enhance(torch.from_numpy(samples).float(), input_sr=24_000, target_sr=48_000,
                                        ode_method="midpoint", ode_steps=4, guidance_scale=1.5)
-                yield output.float().cpu().numpy().reshape(-1)[:output_plan.size]
+                waveform = output.float().cpu().numpy().reshape(-1)[:output_plan.size]
+                del output
+                if seconds > 4 and job["near_memory_target"]():
+                    raise SmallerChunk()
+                yield waveform
 
-        write_render(task, output_plan.join(blocks()), maximum_adjustment=0)
+        return output_plan.join(blocks())
+
+    def enhance(task):
+        audio = read_mono(task["input"], 24_000)
+        for seconds in (10, 6, 4):
+            try:
+                rendered = render(task, audio, seconds)
+            except Exception as error:
+                if seconds == 4 or not (isinstance(error, SmallerChunk) or is_allocation_failure(error)):
+                    raise
+            else:
+                write_render(task, rendered, maximum_adjustment=0)
+                return
+            # The failed render and its traceback have been released.
+            job["near_memory_target"](force_cleanup=True)
+            print(f"[voice_lab] UniverSR is reducing its {seconds} s inference window.", file=sys.stderr)
 
     return enhance
 

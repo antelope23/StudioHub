@@ -26,7 +26,9 @@ public enum CampLyricsSharingState {
     public private(set) var sharing: CampLyricsSharingState = .stopped
     public private(set) var saveError: String?
     private var draft: CampLyricsDraft
-    @ObservationIgnored private var needsSave = false
+    private var needsSave = false
+    @ObservationIgnored private var projectID = UUID()
+    @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var autosaveID: UUID?
     @ObservationIgnored private var autosave: Task<Void, Never>?
     @ObservationIgnored private let server = CampLyricsServer()
@@ -36,13 +38,16 @@ public enum CampLyricsSharingState {
         draft = try CampLyricsDraft.load(for: project)
         server.publish(snapshot)
         server.onShare = { [weak self] event in self?.didUpdateShare(event) }
+        server.onEdit = { [weak self] edit in self?.receive(edit) }
     }
 
     public var text: String { draft.text }
     public var lines: [String] { draft.lines }
 
-    /// The zero-based line highlighted on the teleprompter.
+    /// The zero-based cue retained in existing project drafts.
     public var punchInLine: Int? { draft.punchInLine }
+
+    public var isSaving: Bool { needsSave && saveError == nil }
 
     public var share: CampLyricsShare? {
         if case .live(let share) = sharing { return share }
@@ -55,7 +60,7 @@ public enum CampLyricsSharingState {
         let nextDraft = try CampLyricsDraft.load(for: project)
         self.project = project
         draft = nextDraft
-        server.publish(snapshot)
+        publishNewProject()
     }
 
     /// Keep the draft in memory while its project volume is disconnected.
@@ -76,7 +81,7 @@ public enum CampLyricsSharingState {
         if !needsSave { draft = try CampLyricsDraft.load(for: restored) }
         project = restored
         try save()
-        server.publish(snapshot)
+        publishNewProject()
     }
 
     public func setText(_ text: String) {
@@ -111,6 +116,7 @@ public enum CampLyricsSharingState {
         case .failure(let error):
             saveError = error.localizedDescription
         }
+        server.publish(snapshot)
     }
 
     public func startSharing() throws {
@@ -140,15 +146,36 @@ public enum CampLyricsSharingState {
     }
 
     private var snapshot: CampLyricsSnapshot {
-        CampLyricsSnapshot(projectTitle: project.title, beatTitle: project.beatTitle, text: text, punchInLine: punchInLine)
+        CampLyricsSnapshot(projectID: projectID, revision: revision, projectTitle: project.title,
+                           text: text, saveState: saveError != nil ? .failed : isSaving ? .saving : .saved)
+    }
+
+    private func publishNewProject() {
+        projectID = UUID()
+        revision = UUID()
+        server.publish(snapshot)
+    }
+
+    private func receive(_ edit: CampLyricsEdit) -> CampLyricsUpdate {
+        guard edit.revision == revision else { return CampLyricsUpdate(snapshot: snapshot, accepted: false) }
+        setText(edit.text)
+        if saveError != nil { scheduleSave() }
+        return CampLyricsUpdate(snapshot: snapshot, accepted: true)
     }
 
     private func apply(_ draft: CampLyricsDraft) {
         self.draft = draft
-        server.publish(snapshot)
+        revision = UUID()
+        scheduleSave()
+    }
+
+    private func scheduleSave() {
         needsSave = true
+        saveError = nil
+        server.publish(snapshot)
         autosave?.cancel()
         let id = UUID()
+        let draft = draft
         let project = project
         autosaveID = id
         autosave = Task { @MainActor [weak self] in
@@ -196,20 +223,33 @@ enum CampLyricsError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .projectFolderUnavailable: "The project folder is unavailable."
-        case .localHostnameUnavailable: "The Mac has no Bonjour hostname."
-        case .teleprompterPageUnavailable: "The teleprompter page could not be loaded."
-        case .invalidShareURL: "The teleprompter link could not be created."
-        case .qrCodeUnavailable: "The teleprompter QR code could not be created."
+        case .projectFolderUnavailable: "Папка проекта недоступна."
+        case .localHostnameUnavailable: "У Mac не задано имя в локальной сети."
+        case .teleprompterPageUnavailable: "Не удалось загрузить страницу телесуфлёра."
+        case .invalidShareURL: "Не удалось создать ссылку на телесуфлёр."
+        case .qrCodeUnavailable: "Не удалось создать QR-код телесуфлёра."
         }
     }
 }
 
 struct CampLyricsSnapshot: Codable, Equatable, Sendable {
+    enum SaveState: String, Codable, Sendable { case saving, saved, failed }
+
+    let projectID: UUID
+    let revision: UUID
     let projectTitle: String
-    let beatTitle: String?
     let text: String
-    let punchInLine: Int?
+    let saveState: SaveState
+}
+
+struct CampLyricsEdit: Codable, Sendable {
+    let revision: UUID
+    let text: String
+}
+
+struct CampLyricsUpdate: Codable, Sendable {
+    let snapshot: CampLyricsSnapshot
+    var accepted: Bool? = nil
 }
 
 private enum CampLyricsQRCode {

@@ -79,7 +79,7 @@ def _decode(source, output, check):
 
 def overlap_add(source, destination, seconds, overlap_seconds, predict, on_chunk):
     """Crossfade neighboring predictions with complementary half-Hann weights."""
-    if not 10 <= seconds <= 15 or overlap_seconds not in (2, 4):
+    if not 4 <= seconds <= 15 or overlap_seconds not in (2, 4) or 2 * overlap_seconds > seconds:
         raise ValueError("Invalid Suno Rescue chunk size or overlap.")
     with sf.SoundFile(source) as wav, sf.SoundFile(
         destination, "w", samplerate=wav.samplerate, channels=wav.channels, subtype="FLOAT",

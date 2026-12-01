@@ -404,15 +404,27 @@ def test_worker_cancel_before_terminal_publication_removes_completed_kit(ssd, tm
     assert not list((ssd.root / "outputs/daw_remake").iterdir())
 
 
-def test_child_does_not_finish_after_crossing_combined_memory_limit(ssd, monkeypatch):
-    from studio_worker.daw_remake.runtime import RemakeError, StageRunner
+def test_stage_admits_warning_pressure_and_rejects_critical(ssd, monkeypatch):
+    from studio_worker.daw_remake import runtime
 
-    runner = StageRunner(ssd, check=lambda: None)
+    runner = runtime.StageRunner(ssd, check=lambda: None)
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    runner.call([sys.executable, "-c", "pass"], ssd.root)
+    monkeypatch.setattr(runtime, "pressure", lambda: 4)
+    with pytest.raises(runtime.RemakeError, match="critical memory pressure"):
+        runner.call([sys.executable, "-c", "pass"], ssd.root)
+
+
+def test_child_does_not_finish_after_crossing_combined_memory_limit(ssd, monkeypatch):
+    from studio_worker.daw_remake import runtime
+
+    runner = runtime.StageRunner(ssd, check=lambda: None)
     worker_pid = os.getpid()
-    monkeypatch.setattr("studio_worker.daw_remake.runtime.peak_bytes",
-                        lambda pid: 80_000_000 if pid == worker_pid else 2_450_000_000)
-    with pytest.raises(RemakeError) as failure:
-        runner.call([sys.executable, "-c", "import time; time.sleep(10)"], ssd.root)
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    monkeypatch.setattr(runtime, "stage_footprint",
+                        lambda pid: (80_000_000,) * 2 if pid == worker_pid else (8_600_000_000,) * 2)
+    with pytest.raises(runtime.RemakeError) as failure:
+        runner.call([sys.executable, "-c", "import time; time.sleep(2)"], ssd.root)
     assert failure.value.code == "memory_budget_exceeded"
 
 

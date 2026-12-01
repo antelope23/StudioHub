@@ -2,9 +2,9 @@
 
 import math
 import os
-import resource
-import subprocess
-import sys
+import gc
+
+from ..release3.runtime import CRITICAL_PRESSURE, physical_bytes, pressure
 
 
 MEMORY_BUDGET = 2_500_000_000
@@ -16,14 +16,14 @@ class MatcherError(ValueError):
         self.code = code
 
 
-def peak_rss_bytes():
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return rss if sys.platform == "darwin" else rss * 1024
-
-
 def check_budget(mps=None):
-    driver = mps.driver_allocated_memory() if mps is not None else 0
-    if peak_rss_bytes() + driver >= MEMORY_BUDGET:
+    # Metal mappings already contribute to the macOS physical footprint.
+    if physical_bytes() < MEMORY_BUDGET:
+        return
+    gc.collect()
+    if mps is not None:
+        mps.empty_cache()
+    if physical_bytes() >= MEMORY_BUDGET:
         raise MatcherError("memory_budget_exceeded", "Matcher reached its 2.5 GB memory budget")
 
 
@@ -39,15 +39,5 @@ def check_watermark():
 
 
 def check_pressure():
-    if sys.platform != "darwin":
-        return
-    try:
-        query = subprocess.run(["/usr/bin/memory_pressure", "-Q"], capture_output=True, text=True,
-                               check=False, timeout=2)
-    except (OSError, subprocess.TimeoutExpired):
-        return
-    for line in query.stdout.splitlines():
-        if line.startswith("System-wide memory free percentage:"):
-            free = line.split()[-1].removesuffix("%")
-            if free.isdecimal() and int(free) < 5:
-                raise MatcherError("memory_budget_exceeded", "macOS is under memory pressure")
+    if pressure() >= CRITICAL_PRESSURE:
+        raise MatcherError("memory_budget_exceeded", "macOS reports critical memory pressure.")

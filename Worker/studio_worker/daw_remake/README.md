@@ -68,8 +68,9 @@ multiple hook selections. A cache miss for a hook separates the selected bars
 with 350 ms of context on each available side.
 
 The whole job holds the shared StudioHub model lock through publication.
-Each model stage runs in a fresh process with a combined parent/child memory
-watchdog and MLX cache clearing. NDJSON progress includes an estimated
+Each model stage runs in a fresh process and clears MLX caches near the 7 GB
+memory target. The parent watches for critical macOS pressure and sustained
+combined physical footprint above 8.5 GB. NDJSON progress includes an estimated
 `eta_sec` and the measured `peak_bytes` of finished stages. The native stretch
 CLI is required for nonidentity maps.
 Basic Pitch runs the pinned ONNX graph directly in ONNX Runtime. [Spotify Basic Pitch](https://github.com/spotify/basic-pitch/tree/9991303bba609a3b93089d13ec80d1d495083596)

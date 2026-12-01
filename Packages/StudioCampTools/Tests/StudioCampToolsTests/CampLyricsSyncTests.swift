@@ -103,6 +103,7 @@ import Vision
     let session = try CampLyricsSession(project: project)
     session.setText("Intro\nPunch in here")
     session.setPunchInLine(1)
+    try session.save()
     try session.startSharing(using: loopback)
     defer { session.stopSharing() }
     let share = try await waitForShare(session)
@@ -129,24 +130,24 @@ import Vision
         second.cancel(with: .normalClosure, reason: nil)
     }
 
-    let initial = CampLyricsSnapshot(
-        projectTitle: "Writing Camp", beatTitle: "East Room", text: "Intro\nPunch in here", punchInLine: 1
-    )
-    #expect(try await nextLyrics(from: first) == initial)
+    let initial = try await nextLyrics(from: first)
+    #expect(initial.projectTitle == "Writing Camp")
+    #expect(initial.text == "Intro\nPunch in here")
+    #expect(initial.saveState == .saved)
     #expect(try await nextLyrics(from: second) == initial)
 
     session.setText("Intro\nНовая строка 🎙️")
     let firstEdit = try await nextLyrics(from: first)
     #expect(firstEdit.text == "Intro\nНовая строка 🎙️")
-    #expect(firstEdit.punchInLine == 1)
-    #expect(try await nextLyrics(from: second) == firstEdit)
+    #expect(firstEdit.revision != initial.revision)
+    #expect(firstEdit.projectID == initial.projectID)
+    #expect(try await nextLyrics(from: second).revision == firstEdit.revision)
 
     try session.openProject(CampLyricsProject(folder: directory, title: "Next Session"))
-    let switched = try await nextLyrics(from: first)
+    let switched = try await nextLyrics(from: first) { $0.projectID != initial.projectID }
     #expect(switched.projectTitle == "Next Session")
     #expect(switched.text.isEmpty)
-    #expect(switched.punchInLine == nil)
-    #expect(try await nextLyrics(from: second) == switched)
+    #expect(try await nextLyrics(from: second) { $0.projectID != initial.projectID } == switched)
 
     let detector = VNDetectBarcodesRequest()
     detector.symbologies = [.qr]
@@ -180,6 +181,58 @@ import Vision
     let port = try websocketPort(in: page)
     let statusLine = try await webSocketUpgradeStatus(port: port, token: previous.url.lastPathComponent)
     #expect(statusLine == "HTTP/1.1 400 Bad Request")
+}
+
+@Test @MainActor func phoneEditsAreSavedAndStaleRevisionsCannotReplaceNewerLyrics() async throws {
+    let directory = try makeCampTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let project = CampLyricsProject(folder: directory, title: "Кэмп")
+    let session = try CampLyricsSession(project: project)
+    let client = makeLyricsClient()
+    defer { client.invalidateAndCancel() }
+    try session.startSharing(using: loopback)
+    defer { session.stopSharing() }
+
+    let share = try await waitForShare(session)
+    let (page, _) = try await client.data(from: share.url)
+    let port = try websocketPort(in: String(decoding: page, as: UTF8.self))
+    let endpoint = try #require(URL(string: "ws://127.0.0.1:\(port)/"))
+    let socket = client.webSocketTask(with: endpoint, protocols: ["studiohub-\(share.url.lastPathComponent)"])
+    socket.resume()
+    defer { socket.cancel(with: .normalClosure, reason: nil) }
+
+    let initial = try await nextLyrics(from: socket)
+    let lyrics = "[Куплет]\n" + String(repeating: "Строка для дубля 🎙️\n", count: 300)
+    try await sendLyrics(lyrics, at: initial.revision, to: socket)
+    let reply = try await nextEditReply(from: socket)
+    #expect(reply.accepted == true)
+    #expect(session.text == lyrics)
+
+    let saved = try await nextLyrics(from: socket) { $0.revision == reply.snapshot.revision && $0.saveState == .saved }
+    #expect(saved.text == lyrics)
+    #expect(try CampLyricsDraft.load(for: project).text == lyrics)
+    session.setText("[Припев]\nНовый вариант с Mac")
+    try await sendLyrics("Правка из устаревшей вкладки", at: initial.revision, to: socket)
+    let conflict = try await nextEditReply(from: socket)
+    #expect(conflict.accepted == false)
+    #expect(conflict.snapshot.text == "[Припев]\nНовый вариант с Mac")
+    #expect(session.text == "[Припев]\nНовый вариант с Mac")
+
+    try session.openProject(.init(folder: directory, title: "Следующая сессия", beatID: "next"))
+    try await sendLyrics("Текст из предыдущей сессии", at: conflict.snapshot.revision, to: socket)
+    let switched = try await nextEditReply(from: socket)
+    #expect(switched.accepted == false)
+    #expect(session.text.isEmpty)
+    #expect(try CampLyricsDraft.load(for: project).text == "[Припев]\nНовый вариант с Mac")
+}
+
+private func sendLyrics(_ text: String, at revision: UUID, to socket: URLSessionWebSocketTask) async throws {
+    let data = try JSONEncoder().encode(CampLyricsEdit(revision: revision, text: text))
+    try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+}
+
+private func nextEditReply(from socket: URLSessionWebSocketTask) async throws -> CampLyricsUpdate {
+    try await nextUpdate(from: socket) { $0.accepted != nil }
 }
 
 private let loopback = CampLyricsNetworkConfiguration(host: "127.0.0.1", interfaceType: .loopback, advertisesBonjour: false)
@@ -243,11 +296,27 @@ private func webSocketUpgradeStatus(port: String, token: String) async throws ->
     }
 }
 
-private func nextLyrics(from socket: URLSessionWebSocketTask) async throws -> CampLyricsSnapshot {
-    try await withThrowingTaskGroup(of: CampLyricsSnapshot.self) { group in
+private func nextLyrics(
+    from socket: URLSessionWebSocketTask, where matches: @Sendable (CampLyricsSnapshot) -> Bool = { _ in true }
+) async throws -> CampLyricsSnapshot {
+    try await nextUpdate(from: socket) { matches($0.snapshot) }.snapshot
+}
+
+private func nextUpdate(
+    from socket: URLSessionWebSocketTask, where matches: @Sendable (CampLyricsUpdate) -> Bool
+) async throws -> CampLyricsUpdate {
+    for _ in 0..<8 {
+        let update = try await readUpdate(from: socket)
+        if matches(update) { return update }
+    }
+    throw LyricsTestError.unexpectedMessage
+}
+
+private func readUpdate(from socket: URLSessionWebSocketTask) async throws -> CampLyricsUpdate {
+    try await withThrowingTaskGroup(of: CampLyricsUpdate.self) { group in
         group.addTask {
             guard case .string(let text) = try await socket.receive() else { throw LyricsTestError.unexpectedMessage }
-            return try JSONDecoder().decode(CampLyricsSnapshot.self, from: Data(text.utf8))
+            return try JSONDecoder().decode(CampLyricsUpdate.self, from: Data(text.utf8))
         }
         group.addTask {
             try await Task.sleep(for: .seconds(5))
