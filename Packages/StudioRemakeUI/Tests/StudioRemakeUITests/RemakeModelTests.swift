@@ -50,6 +50,17 @@ func loadManifestFixture() throws -> RemakeManifest {
     #expect(manifest.summaryText == "140 BPM · G# minor · 8 тактов")
 }
 
+@Test func sparseChordTextKeepsTheOriginalBarNumbers() throws {
+    let data = try JSONEncoder().encode(loadManifestFixture())
+    var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    json["chord_progression"] = [
+        ["bar": 1, "beat": 1, "chord": "G#m", "duration_beats": 4.0],
+        ["bar": 4, "beat": 1, "chord": "F#", "duration_beats": 4.0],
+    ]
+    let manifest = try JSONDecoder().decode(RemakeManifest.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect(manifest.chordProgressionText == "| 1: G#m | 4: F# |")
+}
+
 @Test func dawPriorityFiltersHintsAndKeepsSharedFiles() throws {
     let manifest = try loadManifestFixture()
     let logic = manifest.chipGroups(for: .logicPro)

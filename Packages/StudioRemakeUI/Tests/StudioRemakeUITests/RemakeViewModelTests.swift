@@ -3,6 +3,25 @@ import Testing
 @testable import StudioRemakeUI
 
 @MainActor
+@Test func selectingAudioRequiresARegularLocalFile() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let audio = directory.appendingPathComponent("Вокал.wav")
+    let model = RemakeViewModel { _, _ in try loadManifestFixture() }
+
+    model.selectSource(directory)
+    #expect(!model.canBuild)
+    model.selectSource(audio)
+    #expect(!model.canBuild)
+    try Data().write(to: audio)
+    model.selectSource(audio)
+    #expect(model.canBuild)
+    #expect(model.sourceURL == audio)
+    #expect(model.errorMessage == nil)
+}
+
+@MainActor
 @Test func buildReportsProgressThenPublishesManifest() async throws {
     let manifest = try loadManifestFixture()
     let finish = AsyncStream<Void>.makeStream()

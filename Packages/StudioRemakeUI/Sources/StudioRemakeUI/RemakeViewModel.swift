@@ -77,10 +77,11 @@ public final class RemakeViewModel: ObservableObject {
 
     public func selectSource(_ url: URL) {
         guard !isBuilding else { return }
-        let type = UTType(filenameExtension: url.pathExtension)
-            ?? (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
-        guard url.isFileURL, type?.conforms(to: .audio) == true else {
-            errorMessage = "Выберите локальный аудиофайл."
+        guard url.isFileURL,
+              let values = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey]),
+              values.isRegularFile == true,
+              (values.contentType ?? UTType(filenameExtension: url.pathExtension))?.conforms(to: .audio) == true else {
+            errorMessage = "Выберите доступный локальный аудиофайл."
             return
         }
         sourceURL = url

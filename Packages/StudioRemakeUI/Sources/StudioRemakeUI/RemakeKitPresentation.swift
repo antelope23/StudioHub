@@ -10,8 +10,11 @@ public struct RemakeChipGroup: Identifiable, Equatable, Sendable {
 
 extension RemakeManifest {
     public var chordProgressionText: String {
-        let chords = chordBars.map(\.chords)
-        return chords.isEmpty ? "" : "| " + chords.joined(separator: " | ") + " |"
+        let bars = chordBars
+        guard !bars.isEmpty else { return "" }
+        let contiguous = bars.enumerated().allSatisfy { $0.offset + 1 == $0.element.bar }
+        let chords = bars.map { contiguous ? $0.chords : "\($0.bar): \($0.chords)" }
+        return "| " + chords.joined(separator: " | ") + " |"
     }
 
     public var tempoAndKeyText: String {
