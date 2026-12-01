@@ -30,6 +30,23 @@ ssd_export_dir() {
     ssd_env_names+=("$1")
 }
 
+ssd_lock_temp_workspace() {
+    local lock="$STUDIOHUB_SSD_ROOT/.studiohub-temp.lock"
+    if [[ -L "$lock" || ( -e "$lock" && ! -f "$lock" ) ]]; then
+        ssd_error "Invalid SSD workspace lock: $lock"
+        return 1
+    fi
+    exec 9>>"$lock" || return 1
+    # The lock stays with the open descriptor in this shell after Python exits.
+    "$STUDIOHUB_SSD_ROOT/.venv/bin/python" -B -c '
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("Wait for StudioHub SSD cache cleanup to finish.")
+'
+}
+
 ssd_prepare() {
     if [[ ${STUDIOHUB_SSD_ROOT:-} != /* ]]; then
         ssd_error 'Set STUDIOHUB_SSD_ROOT to an absolute path on the mounted external SSD.'

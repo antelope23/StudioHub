@@ -1,3 +1,4 @@
+import StudioQuickHelp
 import SwiftUI
 
 @MainActor public struct CampLyricsEditor: View {
@@ -33,6 +34,8 @@ import SwiftUI
                         Text("Connect both devices to the same Wi-Fi network.")
                             .foregroundStyle(.secondary)
                         Link("Open teleprompter", destination: share.url)
+                            .quickHelp("Открывает страницу телесуфлёра.",
+                                       "На iPhone отсканируйте QR-код из той же Wi-Fi сети.")
                     }
                 }
             } else if case .failed(let message) = session.sharing {
@@ -47,6 +50,8 @@ import SwiftUI
                 .accessibilityLabel("Lyrics")
                 .frame(minHeight: 180)
                 .border(.quaternary)
+                .quickHelp("Редактирует текст сессии и обновляет его на телефоне.",
+                           "Делите текст на короткие строки, чтобы удобно выбрать место для панча.")
 
             punchInPicker
 
@@ -55,6 +60,7 @@ import SwiftUI
                     Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
                     Spacer()
                     Button("Retry Save") { try? session.save() }
+                        .quickHelp("Повторяет сохранение текста.", "Проверьте доступность папки проекта на SSD.")
                 }
             }
         }
@@ -67,11 +73,14 @@ import SwiftUI
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small).accessibilityLabel("Starting teleprompter")
                 Button("Cancel") { session.stopSharing() }
+                    .quickHelp("Отменяет запуск телесуфлёра.", "Проверьте подключение к Wi-Fi перед повторной попыткой.")
             }
         case .live:
             Button("Stop Sharing") { session.stopSharing() }
+                .quickHelp("Закрывает страницу телесуфлёра для устройств в сети.", "Остановите показ по окончании сессии.")
         case .stopped, .failed:
             Button("Share Teleprompter", systemImage: "qrcode") { try? session.startSharing() }
+                .quickHelp("Показывает QR-код с текстом для iPhone.", "Подключите Mac и телефон к одной сети Wi-Fi.")
                 .buttonStyle(.borderedProminent)
         }
     }
@@ -90,5 +99,7 @@ import SwiftUI
         }
         .pickerStyle(.menu)
         .disabled(lines.isEmpty)
+        .quickHelp("Выбирает строку, с которой артист начнёт дубль.",
+                   "Выделите первую строку нужной фразы перед записью.")
     }
 }

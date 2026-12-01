@@ -123,6 +123,11 @@ def _remove(ssd, directory):
 def run_job(raw_request, ssd, emit, check_cancelled, *, supervise_disk=False):
     request = _parse(raw_request)
     check_cancelled()
+    with ssd.temporary_workspace():
+        return _run_job(request, ssd, emit, check_cancelled, supervise_disk=supervise_disk)
+
+
+def _run_job(request, ssd, emit, check_cancelled, *, supervise_disk):
     try:
         jobs, outputs = (ssd.path(relative) for relative in ("tmp/v3", "outputs/v3"))
         for directory in (jobs, outputs):

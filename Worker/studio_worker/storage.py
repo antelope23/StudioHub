@@ -10,6 +10,7 @@ from time import sleep
 SCRIPTS = Path(__file__).resolve().parents[2] / "Scripts"
 _MODEL_LOCK = "tmp/studiohub-model.lock"
 _LEGACY_LOCK = ".studiohub-inference.lock"
+_TEMP_LOCK = ".studiohub-temp.lock"
 _inherited_locks = ContextVar("studiohub_inference_locks", default=())
 
 
@@ -53,6 +54,16 @@ class SSD:
             if candidate.exists() and candidate.stat().st_dev != self.device:
                 raise ValueError(f"Managed path crosses to a different volume: {candidate}")
         return path
+
+    @contextmanager
+    def temporary_workspace(self):
+        """Keep scratch files live across stages while Settings can clear idle caches."""
+        with self.path(_TEMP_LOCK).open("ab") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError("Wait for StudioHub SSD cache cleanup to finish.") from exc
+            yield
 
     @contextmanager
     def inference_lock(self):

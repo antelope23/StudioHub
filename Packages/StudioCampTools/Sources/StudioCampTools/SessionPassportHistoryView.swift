@@ -1,4 +1,5 @@
 import ImageIO
+import StudioQuickHelp
 import SwiftUI
 
 @MainActor struct SessionPassportHistoryView: View {
@@ -18,6 +19,7 @@ import SwiftUI
                     Button("Back to History", systemImage: "chevron.left") { self.selected = nil }
                         .padding(.horizontal, 20)
                         .padding(.vertical, 8)
+                        .quickHelp("Возвращает к списку паспортов.", "Используйте поиск для другой версии трека.")
                     SessionPassportDetailView(passport: selected, ssdRoot: ssdRoot)
                 }
             } else {
@@ -27,9 +29,12 @@ import SwiftUI
                         TextField("Search track titles", text: $query, prompt: Text("Search track titles"))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
+                            .quickHelp("Ищет сохранённые паспорта по названию трека.",
+                                       "Введите часть названия, чтобы найти все версии.")
                         Button("Refresh History", systemImage: "arrow.clockwise") { refresh += 1 }
                             .labelStyle(.iconOnly)
-                            .help("Refresh history")
+                            .quickHelp("Обновляет список паспортов на SSD.",
+                                       "Обновите после возвращения с другого компьютера или копирования сессии.")
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 8)
@@ -84,9 +89,12 @@ import SwiftUI
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .quickHelp("Открывает параметры и материалы сохранённой сессии.",
+                               "Сверьте дату, если в истории несколько версий трека.")
                 }
                 if hasMore {
                     Button("Load More Passports") { limit += Self.pageSize }
+                        .quickHelp("Показывает более ранние паспорта.", "Для конкретного трека воспользуйтесь поиском.")
                 }
             }
             .listStyle(.inset)
@@ -181,6 +189,7 @@ import SwiftUI
             }
             Button(showFullSize ? "Fit Preview" : "View Full Size") { showFullSize.toggle() }
                 .task(id: showFullSize) { await loadFullSize() }
+                .quickHelp("Переключает размер снимка цепочки.", "Откройте полный размер, чтобы прочитать значения плагинов.")
         } else if let loadError {
             Label(loadError, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
         } else if let assets {

@@ -4,6 +4,7 @@ public enum StudioMLBridgeError: Error, Equatable, Sendable {
     case busy
     case ssdOffline
     case invalidSSDLocation(String)
+    case tempContainsSessionPassport
     case diskArbitrationUnavailable
     case mountInProgress
     case mountFailed(status: Int32, message: String?)
@@ -24,6 +25,7 @@ extension StudioMLBridgeError: LocalizedError {
         case .busy: "The worker already has an active job."
         case .ssdOffline: "SSD Offline"
         case .invalidSSDLocation(let path): "Invalid external SSD location: \(path)"
+        case .tempContainsSessionPassport: "Move the Session Passport out of tmp/ before clearing the cache."
         case .diskArbitrationUnavailable: "Disk Arbitration is unavailable."
         case .mountInProgress: "An SSD mount request is already in progress."
         case .mountFailed(let status, let message): message ?? "Mount failed with status \(status)."

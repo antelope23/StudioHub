@@ -1,4 +1,5 @@
 import AppKit
+import StudioQuickHelp
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -39,13 +40,12 @@ import UniformTypeIdentifiers
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Picker("Session Passport", selection: $page) {
-                Text("New Passport").tag(Page.newPassport)
-                Text("History").tag(Page.history)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 260)
+            QuickHelpSegments("Session Passport", selection: $page, choices: [
+                .init("New Passport", .newPassport, tip: .init("Открывает форму паспорта сессии.",
+                                                              "Сохраните темп, частоту и тракт перед завершением записи.")),
+                .init("History", .history, tip: .init("Открывает паспорта с подключённого SSD.",
+                                                      "Ищите по названию трека, чтобы восстановить настройки прошлой сессии."))
+            ])
             .padding(.horizontal, 20)
             .padding(.top, 12)
             .padding(.bottom, 8)
@@ -84,8 +84,12 @@ import UniformTypeIdentifiers
                 captureFields
                 Section("Recall notes") {
                     TextField("UAD chain", text: $draft.uadNotes, axis: .vertical).lineLimit(1...4)
+                        .quickHelp("Записывает цепочку мониторинга для истории сессии.",
+                                   "Укажите названия и порядок плагинов, которые использовали в записи.")
                     TextField("DAW chain", text: $draft.dawNotes, axis: .vertical).lineLimit(1...4)
+                        .quickHelp("Сохраняет заметки о цепочке в Logic.", "Укажите ключевые настройки, которые нужно восстановить.")
                     TextField("Delivery notes", text: $draft.deliveryNotes, axis: .vertical).lineLimit(1...4)
+                        .quickHelp("Хранит договорённости по сдаче.", "Запишите формат стемов, версию и что требуется проверить.")
                 }
                 if let lyrics = lyricsSession?.text, !lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
@@ -98,6 +102,8 @@ import UniformTypeIdentifiers
                             .frame(maxHeight: 152)
                             .padding(.vertical, 4)
                         }
+                        .quickHelp("Показывает текст из Camp Lyrics, который попадёт в паспорт.",
+                                   "Сверьте черновик с версией, записанной в этой сессии.")
                     }
                 }
             }
@@ -121,6 +127,7 @@ import UniformTypeIdentifiers
     private var projectFields: some View {
         Section("Project") {
             TextField("Track title", text: autofill($draft.title, with: suggestedTitle))
+                .quickHelp("Задаёт имя паспорта в истории.", "Добавьте имя проекта или версию, чтобы потом легко найти дубль.")
             LabeledContent("Project folder") {
                 HStack {
                     if let projectFolder {
@@ -132,6 +139,7 @@ import UniformTypeIdentifiers
                     Button(projectFolder == nil ? "Choose Folder…" : "Change Folder…") {
                         choosingFolder = true
                     }
+                    .quickHelp("Указывает, куда сохранить паспорт.", "Выберите папку с проектом Logic, к которому относится запись.")
                 }
             }
         }
@@ -140,12 +148,17 @@ import UniformTypeIdentifiers
     private var recordingFields: some View {
         Section("Recording") {
             TextField("Key", text: autofill($draft.key, with: key ?? ""), prompt: Text("e.g. F♯ minor"))
+                .quickHelp("Записывает тональность сессии.", "Сверьте её с битом, если детектор слушал только вокал.")
             TextField("Tempo (BPM)", text: autofill($draft.bpm, with: bpm.map { $0.formatted(Self.numberFormat) } ?? ""))
+                .quickHelp("Записывает темп сессии.", "Используйте BPM проекта Logic, особенно если счёт в половинном темпе.")
             TextField("Sample rate (Hz)", text: autofill(
                 $draft.sampleRate, with: sampleRate.map { $0.formatted(Self.numberFormat) } ?? ""
             ))
+            .quickHelp("Записывает частоту дискретизации сессии.", "Возьмите значение из проекта для экспорта в той же частоте.")
             TextField("Microphone", text: $draft.micModel)
+                .quickHelp("Сохраняет модель микрофона.", "Укажите также позицию или расстояние в заметках, если важно повторить звук.")
             TextField("Preamp gain", text: $draft.preampGain, prompt: Text("e.g. +34 dB"))
+                .quickHelp("Сохраняет гейн предусилителя.", "Запишите фактическое значение в дБ для следующего дубля.")
         }
     }
 
@@ -162,6 +175,8 @@ import UniformTypeIdentifiers
                 }
             }
             .pickerStyle(.menu)
+            .quickHelp("Выбирает окно для снимка в паспорте.",
+                       "Откройте видимую цепочку плагинов и обновите список окон.")
 
             if let windowError {
                 Label(windowError.localizedDescription, systemImage: "exclamationmark.circle")
@@ -177,10 +192,13 @@ import UniformTypeIdentifiers
                         _ = captureService.requestPermission()
                         Task { await refreshWindowList() }
                     }
+                    .quickHelp("Запрашивает у macOS доступ к снимку окна.",
+                               "Разрешите запись экрана для StudioHub, затем обновите список.")
                 }
                 Button("Refresh Windows", systemImage: "arrow.clockwise") {
                     Task { await refreshWindowList() }
                 }
+                .quickHelp("Перечитывает список доступных окон.", "Откройте нужное окно перед обновлением списка.")
                 if refreshingWindows {
                     ProgressView().controlSize(.small).accessibilityLabel("Refreshing windows")
                 }
@@ -209,6 +227,8 @@ import UniformTypeIdentifiers
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(isSaving || refreshingWindows || ssdRoot == nil || projectFolder == nil || trackTitle.isEmpty)
+            .quickHelp("Сохраняет параметры, заметки и доступные материалы сессии.",
+                       "Перед сохранением сверьте название трека и папку проекта.")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)

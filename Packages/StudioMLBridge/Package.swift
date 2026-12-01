@@ -7,8 +7,9 @@ let package = Package(
     products: [
         .library(name: "StudioMLBridge", targets: ["StudioMLBridge"]),
     ],
+    dependencies: [.package(path: "../StudioQuickHelp")],
     targets: [
-        .target(name: "StudioMLBridge"),
+        .target(name: "StudioMLBridge", dependencies: [.product(name: "StudioQuickHelp", package: "StudioQuickHelp")]),
         .testTarget(name: "StudioMLBridgeTests", dependencies: ["StudioMLBridge"]),
     ]
 )

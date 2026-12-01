@@ -50,6 +50,15 @@ public struct SSDConfiguration: Sendable {
         }
         return resolved
     }
+
+    func matchesCacheRoot(_ root: URL) throws -> Bool {
+        let fresh = URL(filePath: root.path(percentEncoded: false), directoryHint: .isDirectory)
+        let values = try fresh.resourceValues(forKeys: [.volumeURLKey, .volumeUUIDStringKey])
+        guard values.volumeUUIDString.flatMap(UUID.init(uuidString:)) == volumeUUID,
+              let mount = values.volume?.resolvingSymlinksInPath().standardizedFileURL else { return false }
+        let expected = relativeRootPath.isEmpty ? mount : mount.appending(path: relativeRootPath, directoryHint: .isDirectory)
+        return fresh.pathComponents == expected.pathComponents
+    }
 }
 
 // DiskArbitration delivers every callback on the bridge's serial queue.
@@ -60,7 +69,7 @@ final class SSDArbitration {
 
     private let session: DASession
     private let queue: DispatchQueue
-    private let configuration: SSDConfiguration
+    let configuration: SSDConfiguration
     private let context = CallbackContext()
     private weak var bridge: StudioMLBridge?
     private var mountContinuation: CheckedContinuation<Void, any Error>?

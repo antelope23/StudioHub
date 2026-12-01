@@ -5,6 +5,7 @@ import Darwin
 import Observation
 import StudioDSPCore
 import StudioMLBridge
+import StudioQuickHelp
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -116,6 +117,26 @@ final class VocalStripSettings {
             return Preset(name: name, url: file)
         }
         return presets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    nonisolated static func savedNAMProfiles() throws -> [URL] {
+        let group = try StudioHubSharedStore.appGroupContainerURL()
+        let folder = group.appending(path: "nam_profiles", directoryHint: .isDirectory)
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        do {
+            let values = try folder.resourceValues(forKeys: keys)
+            guard values.isDirectory == true, values.isSymbolicLink == false else {
+                throw VocalStripAssetError.invalid("Invalid App Group folder.")
+            }
+            return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys),
+                                                               options: .skipsHiddenFiles)
+                .filter { $0.pathExtension.lowercased() == "nam" &&
+                    (try? $0.resourceValues(forKeys: keys).isRegularFile) == true
+                }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
     }
 
     private nonisolated static func installNAM(_ source: URL) throws -> URL {
@@ -244,19 +265,24 @@ struct VocalStripSettingsSection: View {
                 Label(registered.map { $0 ? "Registered" : "Awaiting registration" } ?? "Checking…",
                       systemImage: registered == true ? "checkmark.circle" : "circle.dotted")
                     .foregroundStyle(registered == true ? Color.green : Color.secondary)
+                .quickHelp("Показывает, зарегистрирован ли StudioHub Vocal Strip.",
+                           "В Logic ищите Audio Units → StudioHub → Vocal Strip.")
                 Button("Refresh Status", systemImage: "arrow.clockwise") {
                     Task { await plugin.refresh(ssdRoot: model.ssdRoot) }
                 }
+                .quickHelp("Обновляет регистрацию плагина, пресеты и инструменты на SSD.",
+                           "Обновите после установки CLI или после первой загрузки плагина.")
             }
             Button("Import .nam…", systemImage: "square.and.arrow.down") {
                 importerNotice = nil
                 choosingNAM = true
             }
             .disabled(plugin.isImporting)
-            .help("Import an A1 or A2 WaveNet capture into nam_profiles.")
+            .quickHelp("Импортирует модель насыщения WaveNet A1/A2 в Vocal Strip.",
+                       "Возьмите моно .nam до 16 МиБ. Сравняйте громкость входа и выхода при проверке.")
             if plugin.isImporting { ProgressView("Validating NAM profile…").controlSize(.small) }
             if let notice = importerNotice ?? plugin.notice { NoticeLabel(notice: notice) }
-            DisclosureGroup("Vocal Presets (\(plugin.presets.count))") {
+            DisclosureGroup {
                 if plugin.presets.isEmpty {
                     Text("Save a Vocal Chain from Mix & Vocal Matcher to add a preset.")
                         .foregroundStyle(.secondary)
@@ -267,9 +293,15 @@ struct VocalStripSettingsSection: View {
                             NSWorkspace.shared.activateFileViewerSelecting([preset.url])
                         }
                         .labelStyle(.iconOnly)
-                        .help("Reveal \(preset.url.lastPathComponent) in Finder")
+                        .quickHelp("Показывает файл сохранённого пресета.",
+                                   "В Logic заново вставьте Vocal Strip и выберите пресет из White-Box Preset.",
+                                   detail: preset.url.lastPathComponent)
                     }
                 }
+            } label: {
+                Text("Vocal Presets (\(plugin.presets.count))")
+                    .quickHelp("Раскрывает сохранённые пресеты вокальной цепочки.",
+                               "Сохраните Vocal Chain из Mix & Vocal Matcher, чтобы он появился в AUv3.")
             }
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                 if let peak = plugin.peakSnapshot() {
@@ -302,6 +334,8 @@ struct VocalStripSettingsSection: View {
                   systemImage: installed ? "checkmark.circle" : "circle.dotted")
                 .foregroundStyle(installed ? Color.green : Color.secondary)
         }
+        .quickHelp("Проверяет, установлен ли \(title) на текущем SSD.",
+                   "Подготовьте SSD скриптом из руководства перед рендером, который использует этот инструмент.")
     }
 
     private func decibels(_ value: Float) -> String {
@@ -336,6 +370,8 @@ struct MatcherPresetView: View {
             }
         }
         .disabled(saving || details == nil)
+        .quickHelp("Копирует проверенный JSON-пресет в общую папку AUv3.",
+                   "Заново вставьте плагин в Logic, чтобы обновить список пресетов.")
         .task(id: preset) {
             do {
                 details = try await Self.formattedPreset(preset)
@@ -356,6 +392,8 @@ struct MatcherPresetView: View {
             }
             .frame(height: 230)
         }
+        .quickHelp("Показывает параметры цепочки и данные подгонки.",
+                   "Проверьте LUFS и true peak в замерах перед сохранением пресета.")
     }
 
     private static func formattedPreset(_ file: URL) async throws -> String {

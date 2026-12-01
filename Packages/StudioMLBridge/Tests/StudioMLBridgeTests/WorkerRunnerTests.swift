@@ -154,6 +154,19 @@ import Testing
     #expect(try await updates.next() == nil)
 }
 
+@Test func cacheCleanupCannotRunWithADeferredRender() async throws {
+    let fixture = try WorkerFixture()
+    defer { fixture.remove() }
+    let bridge = fixture.bridge(script: "exit 1")
+    bridge.setDAWRecordingActive(true)
+    let job = try await bridge.start(fixture.renderRequest)
+    defer { job.cancel() }
+    var updates = job.updates.makeAsyncIterator()
+    #expect(try await updates.next() == .pausedForRecording)
+
+    await #expect(throws: StudioMLBridgeError.busy) { try await bridge.cleanTempCache() }
+}
+
 @Test(.timeLimit(.minutes(1))) func recordingPausesAndResumesChildProcessesDuringRender() async throws {
     let fixture = try WorkerFixture()
     defer { fixture.remove() }

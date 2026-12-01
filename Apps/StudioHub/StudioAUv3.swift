@@ -2,6 +2,7 @@ import AudioToolbox
 import AVFAudio
 import Observation
 import StudioDSPCore
+import StudioQuickHelp
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -25,6 +26,18 @@ final class StudioAUv3 {
             case .clubSub: "Club Sub"
             case .monoCube: "Mono Cube"
             }
+        }
+
+        var quickHelpChoice: QuickHelpChoice<Self> {
+            let advice: String
+            switch self {
+            case .carCabin: advice = "Загрузите отклик салона для проверки баса и разборчивости вокала."
+            case .iPhoneSpeaker: advice = "Проверьте, как читаются лид и снейр на небольшом динамике телефона."
+            case .airPods: advice = "Проверьте шипящие, панораму и громкость вокала в наушниках."
+            case .clubSub: advice = "Сравните баланс бочки и 808 при клубной проверке низа."
+            case .monoCube: advice = "Сверьте разборчивость и уровень лида на небольшом моно-мониторе."
+            }
+            return .init(title, self, tip: .init("Выбирает слот \(title) для своего WAV IR.", advice))
         }
     }
 
@@ -183,36 +196,41 @@ struct AUv3SettingsSection: View {
                     Task { await plugin.refresh() }
                 }
                 .disabled(plugin.isBusy)
+                .quickHelp("Проверяет, видит ли macOS StudioHub Meter.",
+                           "После запуска подписанного StudioHub проверьте статус перед открытием Meter в Logic.")
             }
 
             if plugin.references.isEmpty, plugin.storeNotice == nil {
                 Text("No A/B references").foregroundStyle(.secondary)
             } else if !plugin.references.isEmpty {
-                DisclosureGroup("A/B References (\(plugin.references.count))", isExpanded: $showingReferences) {
+                DisclosureGroup(isExpanded: $showingReferences) {
                     ForEach(plugin.references) { reference in
                         LabeledContent {
                             Text(StudioReadout.level(reference.integratedLUFS, unit: "LUFS"))
                                 .monospacedDigit()
-                                .help("Integrated loudness")
+                                .quickHelp("Показывает среднюю громкость всего референса.",
+                                           "В Meter включите Loudness Match перед сравнением A/B.")
                         } label: {
                             Text(reference.name).lineLimit(1).truncationMode(.middle).help(reference.name)
                         }
                     }
+                } label: {
+                    Text("A/B References (\(plugin.references.count))")
+                        .quickHelp("Раскрывает библиотеку треков для сравнения в Meter.",
+                                   "Добавьте референс с похожим жанром и плотностью аранжировки.")
                 }
             }
             Button("Add Reference…", systemImage: "plus") { choose(.reference) }
-                .help("Copy and measure a WAV, MP3, or FLAC reference.")
                 .disabled(plugin.isBusy)
+                .quickHelp("Копирует WAV, MP3 или FLAC в библиотеку A/B и измеряет его громкость.",
+                           "Возьмите короткий эталонный отрывок, чтобы он помещался в буфер Meter.")
 
-            Picker("IR profile", selection: $slot) {
-                ForEach(StudioAUv3.IRSlot.allCases) { slot in
-                    Text(slot.title).tag(slot)
-                }
-            }
+            QuickHelpPicker("IR profile", selection: $slot, choices: StudioAUv3.IRSlot.allCases.map(\.quickHelpChoice))
             Button(plugin.customIRs.contains(slot) ? "Replace WAV IR…" : "Import WAV IR…",
                    systemImage: "waveform.badge.plus") { choose(.impulseResponse(slot)) }
-                .help("Use a WAV impulse response up to 250 ms in the selected profile.")
                 .disabled(plugin.isBusy)
+                .quickHelp("Загружает WAV-отклик в выбранный профиль Meter.",
+                           "Возьмите моно или стерео WAV до 250 мс и заново вставьте Meter в Logic.")
             if plugin.isImporting { ProgressView("Importing audio…").controlSize(.small) }
             if let notice = plugin.storeNotice { NoticeLabel(notice: notice) }
             if let notice { NoticeLabel(notice: notice) }
@@ -236,6 +254,8 @@ struct AUv3SettingsSection: View {
         return Label(registered.map { $0 ? "Registered with macOS" : "Awaiting registration" } ?? "Checking registration…",
                      systemImage: registered == true ? "checkmark.circle" : "circle.dotted")
             .foregroundStyle(registered == true ? Color.green : Color.secondary)
+            .quickHelp("Отображает регистрацию AUv3 Meter в macOS.",
+                       "При сбое выберите StudioHub: Meter в Plug-In Manager и повторите проверку выбранного плагина.")
     }
 
     private func choose(_ target: StudioAUv3.ImportTarget) {

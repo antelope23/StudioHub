@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import StudioMLBridge
 
 /// The staged input artifacts and the V3 worker request for a prepared bounce.
 public struct NeuralPitchBounceRequest: Encodable, Sendable {
@@ -9,6 +11,9 @@ public struct NeuralPitchBounceRequest: Encodable, Sendable {
     public let warpMap: URL
     public let key: String?
     public let commercialSafeOnly: Bool
+    fileprivate let workspaceLease: SSDWorkspaceLease
+    fileprivate let stagingDevice: dev_t
+    fileprivate let stagingInode: ino_t
 
     private enum CodingKeys: String, CodingKey {
         case id, action, module, input, options
@@ -38,6 +43,16 @@ public struct NeuralPitchBounceRequest: Encodable, Sendable {
         line.append(0x0A)
         return line
     }
+
+    public func discardStaging() {
+        withExtendedLifetime(workspaceLease) {
+            let directory = inputWAV.deletingLastPathComponent()
+            var attributes = stat()
+            guard lstat(directory.path, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFDIR,
+                  attributes.st_dev == stagingDevice, attributes.st_ino == stagingInode else { return }
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
 }
 
 extension PitchRenderEngine {
@@ -50,21 +65,25 @@ extension PitchRenderEngine {
         guard let source = snapshot.document.source else { throw PitchEditorError.missingSourceWAV }
         let plan = try makePlan(snapshot, warpMap: warpMap)
         try source.verifyUnchanged()
+        let lease = try SSDWorkspaceLease(root: ssdRoot.resolvingSymlinksInPath())
         let root = try stagingRoot(on: ssdRoot)
         let id = UUID().uuidString.lowercased()
         let staging = root.appendingPathComponent("." + id, isDirectory: true)
         let published = root.appendingPathComponent(id, isDirectory: true)
+        let manager = FileManager.default
+        try manager.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: staging) }
+        var attributes = stat()
+        guard lstat(staging.path, &attributes) == 0 else { throw PitchEditorError.invalidBounceLocation }
         let request = NeuralPitchBounceRequest(
             id: id, inputWAV: published.appendingPathComponent("source.wav"),
             modifiedF0: published.appendingPathComponent("modified-f0.json"),
             pitchCurve: published.appendingPathComponent("pitch-curve.json"),
             warpMap: published.appendingPathComponent("warp-map.json"),
             key: snapshot.key.workerName,
-            commercialSafeOnly: commercialSafeOnly
+            commercialSafeOnly: commercialSafeOnly,
+            workspaceLease: lease, stagingDevice: attributes.st_dev, stagingInode: attributes.st_ino
         )
-        let manager = FileManager.default
-        try manager.createDirectory(at: staging, withIntermediateDirectories: false)
-        defer { try? manager.removeItem(at: staging) }
         try Task.checkCancellation()
         try manager.copyItem(at: source.url, to: staging.appendingPathComponent(request.inputWAV.lastPathComponent))
         try source.verifyUnchanged()

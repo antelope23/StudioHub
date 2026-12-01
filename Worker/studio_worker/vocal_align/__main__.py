@@ -16,6 +16,11 @@ from .warp import AlignmentError
 def _publish(request, emit, check_signal):
     check_signal()
     ssd = _root(os.getenv("STUDIOHUB_SSD_ROOT"))
+    with ssd.temporary_workspace():
+        return _run_and_publish(request, emit, check_signal, ssd)
+
+
+def _run_and_publish(request, emit, check_signal, ssd):
     jobs = ssd.path("tmp/v3")
     job_id = str(uuid.uuid4())
     ready = ssd.path(f"outputs/v3/{job_id}")

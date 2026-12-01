@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import StudioMLBridge
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -51,6 +52,11 @@ public actor SessionPassportStore {
         guard passport.projectFolderPath.hasPrefix("/"), Self.isDirectory(project) else {
             throw SessionPassportStoreError.projectFolderUnavailable
         }
+        let temp = ssdRoot.appending(path: "tmp", directoryHint: .isDirectory)
+        var relationship = FileManager.URLRelationship.other
+        try? FileManager.default.getRelationship(&relationship, ofDirectoryAt: temp, toItemAt: project)
+        let lease = relationship == .other ? nil : try SSDWorkspaceLease(root: ssdRoot)
+        defer { withExtendedLifetime(lease) {} }
         if let png = assets.screenshotPNG {
             guard let source = CGImageSourceCreateWithData(png as CFData, nil),
                   CGImageSourceGetType(source) as String? == UTType.png.identifier,

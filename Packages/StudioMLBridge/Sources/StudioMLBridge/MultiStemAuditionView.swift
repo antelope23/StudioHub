@@ -1,3 +1,4 @@
+import StudioQuickHelp
 import SwiftUI
 
 /// Audition controls for a player loaded with `load(directory:)`.
@@ -48,11 +49,15 @@ public struct MultiStemAuditionView: View {
                     Label(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill")
                         .labelStyle(.iconOnly)
                 }
+                .quickHelp("Запускает или останавливает все стемы на общей шкале.",
+                           "Слушайте партии вместе, чтобы проверить синхронность.")
                 Text(clock(scrubPosition ?? player.position))
                     .monospacedDigit()
                 Slider(value: seek, in: 0...max(player.duration, .ulpOfOne), onEditingChanged: editingSeek)
                     .accessibilityLabel("Playback position")
                     .accessibilityValue(clock(scrubPosition ?? player.position))
+                    .quickHelp("Перематывает все партии на одну позицию.",
+                               "Найдите переход или атаку и послушайте, как сошлись слои.")
                 Text(clock(player.duration))
                     .monospacedDigit()
             }
@@ -63,6 +68,8 @@ public struct MultiStemAuditionView: View {
                     .frame(maxWidth: 140)
                     .accessibilityLabel("Master volume")
                     .accessibilityValue(percent(player.volume))
+                    .quickHelp("Меняет общий уровень предпрослушивания.",
+                               "Сравнивайте при одинаковой громкости, прежде чем выбрать лучший рендер.")
             }
             .controlSize(.small)
         }
@@ -77,14 +84,17 @@ public struct MultiStemAuditionView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Toggle("Solo", isOn: Binding(get: { stem.isSoloed }, set: { player.setSolo($0, for: stem.id) }))
                 .accessibilityLabel("Solo \(stem.name)")
+                .quickHelp("Оставляет слышимыми выбранные соло-партии.", "Проверьте стем отдельно на шум, остатки бита и артефакты.")
             Toggle("Mute", isOn: Binding(get: { stem.isMuted }, set: { player.setMute($0, for: stem.id) }))
                 .accessibilityLabel("Mute \(stem.name)")
+                .quickHelp("Выключает стем в предпрослушивании.", "Уберите одну партию и оцените её вклад в общий звук.")
             Slider(value: Binding(get: { stem.gain }, set: { player.setGain($0, for: stem.id) }), in: 0...1) {
                 Text("Gain")
             }
             .frame(maxWidth: 120)
             .accessibilityLabel("Gain for \(stem.name)")
             .accessibilityValue(percent(stem.gain))
+            .quickHelp("Меняет уровень одного стема для прослушивания.", "Подстройте баланс перед сведением в Logic.")
         }
         .toggleStyle(.button)
         .controlSize(.small)

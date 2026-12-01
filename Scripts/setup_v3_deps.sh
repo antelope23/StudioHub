@@ -18,6 +18,7 @@ if [[ "$python_only" == true ]]; then
     exit 0
 fi
 
+ssd_lock_temp_workspace
 ssd_dir bin
 ssd_dir .cache/swiftpm
 ssd_dir .cache/swiftpm-config

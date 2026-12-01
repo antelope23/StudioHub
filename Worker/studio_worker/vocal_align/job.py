@@ -200,5 +200,5 @@ def align_pair(reference, backing, *, options=None, ssd_root=None):
     settings = Settings.from_options(options or {})
     transcript, language = _request_text(options or {})
     ctx = SimpleNamespace(emit=lambda event: None, check_cancelled=lambda: None)
-    with tempfile.TemporaryDirectory(prefix="vocal-align-", dir=workspace) as private:
+    with ssd.temporary_workspace(), tempfile.TemporaryDirectory(prefix="vocal-align-", dir=workspace) as private:
         return next(_maps(reference, [backing], [info], settings, transcript, language, False, ssd, Path(private), ctx))

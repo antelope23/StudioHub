@@ -1,4 +1,5 @@
 import StudioLibrary
+import StudioQuickHelp
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -71,6 +72,7 @@ struct BeatFinderView: View {
                     Label("Connect the StudioHub SSD", systemImage: "externaldrive.badge.xmark")
                 } actions: {
                     Button("Open Settings") { model.tab = .settings }
+                        .quickHelp("Открывает настройки хранилища.", "Подключите SSD и укажите папку StudioHub в Storage.")
                 }
             } else {
                 HSplitView {
@@ -123,6 +125,7 @@ struct BeatFinderView: View {
             TextField("Search title, artist or tags", text: $search)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Search beats")
+                .quickHelp("Ищет по названию, артисту и тегам.", "Начните с одного слова, затем сузьте поиск по BPM и тональности.")
             Picker("Key / Camelot", selection: $key) {
                 Text("Any key").tag(nil as BeatKey?)
                 Divider()
@@ -131,10 +134,14 @@ struct BeatFinderView: View {
                 }
             }
             .frame(width: 245)
+            .quickHelp("Оставляет биты в выбранной тональности.",
+                       "Сверьте тональность с вокалом и используйте Camelot для поиска совместимых битов.")
             HStack(spacing: 6) {
                 Text("BPM").foregroundStyle(.secondary)
                 TextField("Min", text: $minBPM).accessibilityLabel("Minimum BPM")
+                    .quickHelp("Задаёт нижнюю границу темпа.", "Начните с диапазона около темпа проекта.")
                 TextField("Max", text: $maxBPM).accessibilityLabel("Maximum BPM")
+                    .quickHelp("Задаёт верхнюю границу темпа.", "Проверьте половинный темп для трэпа, например 70 и 140 BPM.")
             }
             .textFieldStyle(.roundedBorder)
             .frame(width: 150)
@@ -164,6 +171,8 @@ struct BeatFinderView: View {
                                 .onTapGesture { play(track) }
                                 .listRowInsets(EdgeInsets())
                                 .onHover { if $0 { model.beats.promote(track) } }
+                                .quickHelp("Выбирает бит и запускает прослушивание.",
+                                           "Используйте ↑/↓ для выбора и пробел для Play/Pause. Бит можно перетащить в Logic.")
                                 .id(track.path)
                                 .tag(track.path)
                         }
@@ -175,7 +184,9 @@ struct BeatFinderView: View {
                 }
                 if more {
                     Divider()
-                    Button("Load More Beats") { limit += 150 }.padding(10)
+                    Button("Load More Beats") { limit += 150 }
+                        .padding(10)
+                        .quickHelp("Загружает следующую страницу результатов.", "Сузьте фильтры, чтобы быстрее найти подходящий бит.")
                 }
             }
         }
@@ -253,12 +264,15 @@ struct BeatFinderView: View {
             HStack {
                 Label("Telegram Channel Sync", systemImage: "arrow.triangle.2.circlepath")
                     .fontWeight(.medium)
+                    .quickHelp("Отслеживает импорт новых битов из канала.",
+                               "Для старых постов или больших WAV используйте папку Telegram Downloads.")
                 Text(model.beats.telegramStatus)
                     .foregroundStyle(model.beats.telegramHasError ? Color.orange : Color.secondary)
                     .lineLimit(1)
                     .help(model.beats.telegramStatus)
                 Spacer()
                 Text(model.ssdTitle).foregroundStyle(.secondary)
+                    .quickHelp("Показывает доступность библиотеки на SSD.", "Изменить путь можно в Settings → Storage.")
             }
             .font(.callout)
         }
@@ -430,16 +444,20 @@ private struct BeatDetail: View {
                 HStack {
                     Button("Send to Stem Studio", systemImage: "arrow.right", action: { model.sendToStemStudio(track) })
                         .disabled(model.stem.isBusy)
+                        .quickHelp("Добавляет бит в очередь Stem Studio.", "Для первой проверки выберите Fast Preview или Balanced.")
                     Spacer()
                     Label("Drag to Logic", systemImage: "arrow.up.right.square")
                         .padding(6)
                         .contentShape(Rectangle())
                         .onDrag { beatFileProvider(track) }
-                        .help("Drag this audio file into a Logic Pro track.")
+                        .quickHelp("Переносит исходный аудиофайл в Logic.",
+                                   "Перетащите на аудиодорожку и проверьте темп проекта перед записью.")
                 }
                 HStack {
                     Button("Send to AUv3 A/B Reference", systemImage: "waveform.badge.plus", action: sendReference)
                         .disabled(model.auv3.isBusy || sendingReference)
+                        .quickHelp("Копирует бит в библиотеку референсов Meter.",
+                                   "В Logic обновите список Reference и включите Loudness Match перед A/B.")
                     if sendingReference {
                         ProgressView().controlSize(.small).accessibilityLabel("Importing A/B reference")
                     }
@@ -511,7 +529,7 @@ private struct BeatDetail: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(!audition.isReady)
-            .help("Play or pause (Space)")
+            .quickHelp("Запускает или ставит на паузу прослушивание.", "Нажимайте пробел, чтобы сравнивать биты без мыши.")
 
             HStack(spacing: 5) {
                 Button {
@@ -521,11 +539,12 @@ private struct BeatDetail: View {
                         .frame(width: 16)
                 }
                 .accessibilityLabel(audition.isMuted ? "Unmute" : "Mute")
-                .help(audition.isMuted ? "Unmute" : "Mute")
+                .quickHelp("Включает или выключает звук предпрослушивания.", "Приглушите бит на время прослушивания проекта в Logic.")
 
                 Slider(value: $audition.volume, in: 0...1) { Text("Volume") }
                     .labelsHidden()
                     .frame(minWidth: 56, idealWidth: 84, maxWidth: 100)
+                    .quickHelp("Меняет уровень прослушивания в Beat Finder.", "Сравнивайте биты при комфортной одинаковой громкости.")
                 Text("\((audition.volume * 100).formatted(.number.precision(.fractionLength(0))))%")
                     .font(.caption)
                     .monospacedDigit()
@@ -542,9 +561,10 @@ private struct BeatDetail: View {
             .toggleStyle(.switch)
             .fixedSize()
             .accessibilityLabel("Auto-Gain at −14 LUFS")
-            .help(preview != nil && preview?.autoGainDB == nil
-                  ? "Integrated loudness is unavailable for this beat."
-                  : "Match preview loudness to −14 LUFS within the file’s true-peak headroom.")
+            .quickHelp("Выравнивает громкость предпрослушивания к −14 LUFS с запасом по пикам.",
+                       preview != nil && preview?.autoGainDB == nil
+                           ? "Громкость этого бита пока недоступна. Сравните уровень вручную."
+                           : "Включите, чтобы сравнить биты без преимущества более громкого мастера.")
         }
         .controlSize(.small)
     }
@@ -562,7 +582,8 @@ private struct BeatDetail: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
         .disabled(changingTempo)
-        .help("Switch catalog tempo to \(target)")
+        .quickHelp("Переключает счёт темпа в каталоге на \(target).",
+                   "Выберите тот счёт, под который читаете или ведёте сетку. Скорость аудио сохранится.")
         .accessibilityLabel("Switch tempo to \(target)")
     }
 }
@@ -593,7 +614,7 @@ private struct WaveformView: View {
                     .buttonStyle(.borderless)
                     .foregroundStyle(.orange)
                     .disabled(!audition.isReady)
-                    .help("Play from Drop (D)")
+                    .quickHelp("Запускает бит с момента дропа.", "Нажмите D, чтобы быстро проверить вход ударных и 808.")
                 }
                 Spacer()
                 Text("\(StudioReadout.clock(playhead)) / \(StudioReadout.clock(duration))")
@@ -648,7 +669,8 @@ private struct WaveformView: View {
         .onChange(of: scrubTime == nil) { _, ended in
             if ended { lastScrub = nil }
         }
-        .help("Click or drag to seek")
+        .quickHelp("Перематывает бит щелчком или перетаскиванием.",
+                   "На паузе найдите нужную атаку, затем включите Play с выбранной позиции.")
         .accessibilityElement()
         .accessibilityLabel("Playback position")
         .accessibilityValue("\(StudioReadout.clock(playhead)) of \(StudioReadout.clock(duration))")
@@ -741,7 +763,8 @@ private struct WaveformView: View {
         }
         .buttonStyle(.plain)
         .disabled(!audition.isReady)
-        .help("Play \(section.title) at \(StudioReadout.clock(position))")
+        .quickHelp("Запускает \(section.title) с \(StudioReadout.clock(position)).",
+                   "Щёлкните по припеву или куплету, чтобы проверить место для вокала.")
         .accessibilityLabel("\(section.title), \(StudioReadout.clock(position))")
         .accessibilityAddTraits(active ? .isSelected : [])
     }

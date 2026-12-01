@@ -28,6 +28,9 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     private(set) var settingsNotice: StudioNotice?
     private(set) var exportingDiagnostics = false
     private(set) var isHUDVisible = false
+    private(set) var isCleaningSSDCache = false
+    private(set) var cacheNotice: StudioNotice?
+    private var pitchBouncesPreparing = 0
 
     @ObservationIgnored private let tokenStore = TelegramBotTokenStore()
     @ObservationIgnored private let recordingRoute = RecordingRoute()
@@ -37,8 +40,22 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     @ObservationIgnored private var ssdTask: Task<Void, Never>?
     @ObservationIgnored private var hudPanel: NSPanel?
     @ObservationIgnored private var isQuitting = false
+    @ObservationIgnored private var cacheCleanupTask: Task<Void, Never>?
 
     var commercialSafeOnly: Bool { preferences.commercialSafeOnly ?? false }
+    var renderInProgress: Bool { stem.isBusy || vocalMixLab.isBusy || pitchBouncesPreparing > 0 }
+
+    var hasConfiguredFolderInTemp: Bool {
+        guard let ssdRoot else { return false }
+        let temp = ssdRoot.appending(path: "tmp", directoryHint: .isDirectory)
+        return [beatsFolder, resolve(preferences.bounces), resolve(preferences.downloads), resolve(preferences.lyrics)]
+            .compactMap { $0 }
+            .contains { folder in
+                var relationship = FileManager.URLRelationship.other
+                try? FileManager.default.getRelationship(&relationship, ofDirectoryAt: temp, toItemAt: folder)
+                return relationship != .other
+            }
+    }
 
     var ssdRoot: URL? {
         if case .online(let root) = ssdStatus { return root }
@@ -89,6 +106,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         await beats.waitForConnection()
         await stem.waitForRender()
         await stem.waitForInspection()
+        await cacheCleanupTask?.value
         await auv3.cancelImportAndWait()
         vocalStrip.stopMeterBroker()
         await monitor?.stop()
@@ -97,7 +115,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     func chooseSSD() {
         chooseFolder(title: "Choose the StudioHub SSD root", startingAt: ssdRoot) { [weak self] folder in
-            guard let self, !stem.isBusy, !vocalMixLab.isBusy else { return }
+            guard let self, !renderInProgress, !isCleaningSSDCache else { return }
             do {
                 let location = try SSDBookmark(root: folder)
                 if preferences.ssd?.identity != location.identity { preferences.beatsRelativePath = "Beats" }
@@ -114,7 +132,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     func chooseBeats() {
         guard let root = ssdRoot else { return }
         chooseFolder(title: "Choose the Beats folder on the SSD", startingAt: beatsFolder) { [weak self] folder in
-            guard let self, ssdRoot == root, !stem.isBusy else { return }
+            guard let self, ssdRoot == root, !stem.isBusy, !isCleaningSSDCache else { return }
             guard let relative = StudioFolder.relativePath(of: folder, in: root), !relative.isEmpty,
                   (try? SSDBookmark(root: folder).volumeUUID) == preferences.ssd?.volumeUUID else {
                 settingsNotice = StudioNotice(text: "Choose a folder inside the StudioHub SSD root.", isError: true)
@@ -133,7 +151,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     func chooseDownloads() {
         chooseFolder(title: "Choose Telegram Downloads", startingAt: resolve(preferences.downloads)) { [weak self] folder in
-            guard let self, !stem.isBusy else { return }
+            guard let self, !stem.isBusy, !isCleaningSSDCache else { return }
             preferences.downloads = remember(folder)
             preferences.save()
             settingsNotice = nil
@@ -143,7 +161,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     func chooseBounces() {
         chooseFolder(title: "Choose the Logic Bounces folder", startingAt: resolve(preferences.bounces)) { [weak self] folder in
-            guard let self else { return }
+            guard let self, !isCleaningSSDCache else { return }
             preferences.bounces = remember(folder)
             preferences.save()
             configureBounce()
@@ -189,7 +207,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     func chooseLyricsProject() {
         chooseFolder(title: "Choose the Lyrics project folder", startingAt: camp.lyrics?.project.folder) { [weak self] folder in
-            guard let self, camp.setProjectFolder(folder) else { return }
+            guard let self, !isCleaningSSDCache, camp.setProjectFolder(folder) else { return }
             preferences.lyrics = remember(folder)
             preferences.save()
         }
@@ -249,7 +267,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func renderStems() {
-        guard !vocalMixLab.isBusy, let bridge, ssdRoot != nil,
+        guard !isQuitting, !isCleaningSSDCache, !vocalMixLab.isBusy, let bridge, ssdRoot != nil,
               let identity = preferences.ssd?.identity else { return }
         stem.render(using: bridge, catalog: beats, ssdIdentity: identity,
                     keepIntermediateStems: preferences.keepIntermediateStems ?? false)
@@ -261,6 +279,38 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         bridge?.setCommercialSafeOnly(enabled)
     }
 
+    func pitchBouncePreparationChanged(_ preparing: Bool) {
+        pitchBouncesPreparing += preparing ? 1 : -1
+    }
+
+    func cleanSSDTempCache() {
+        guard !isQuitting, !renderInProgress, !isCleaningSSDCache, !hasConfiguredFolderInTemp,
+              let bridge, let root = ssdRoot else { return }
+        isCleaningSSDCache = true
+        cacheNotice = nil
+        stem.connectInspector(nil)
+        cacheCleanupTask = Task {
+            defer {
+                isCleaningSSDCache = false
+                cacheCleanupTask = nil
+                if !isQuitting, self.bridge === bridge, ssdRoot != nil { stem.connectInspector(bridge) }
+            }
+            await stem.waitForInspection()
+            do {
+                guard self.bridge === bridge, ssdRoot == root else { throw StudioMLBridgeError.ssdOffline }
+                try await bridge.cleanTempCache()
+                cacheNotice = StudioNotice(text: "Временные файлы очищены.")
+            } catch StudioMLBridgeError.busy {
+                cacheNotice = StudioNotice(text: "На SSD уже идёт обработка. Повторите после её завершения.", isError: true)
+            } catch StudioMLBridgeError.tempContainsSessionPassport {
+                cacheNotice = StudioNotice(text: "В tmp/ сохранён паспорт сессии. Перенесите его перед очисткой.",
+                                           isError: true)
+            } catch {
+                cacheNotice = StudioNotice(text: "Не удалось очистить tmp/. \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
     func renderV3(_ request: WorkerV3Request, tool: VocalMixLab.Tool,
                   cleanup: @escaping @MainActor () -> Void = {}) {
         guard !isQuitting, let bridge, ssdRoot != nil else {
@@ -268,7 +318,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
             cleanup()
             return
         }
-        guard !vocalMixLab.isBusy, !stem.isBusy else {
+        guard !vocalMixLab.isBusy, !stem.isBusy, !isCleaningSSDCache else {
             vocalMixLab.report(StudioMLBridgeError.busy.localizedDescription, for: tool)
             cleanup()
             return
@@ -286,20 +336,12 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func renderPitchBounce(_ bounce: NeuralPitchBounceRequest) {
-        let staging = bounce.inputWAV.deletingLastPathComponent()
-        let volume = try? staging.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier as? NSObject
         renderV3(.init(
             input: bounce.inputWAV,
             operation: .pitchEditor(.init(pitchCurve: bounce.pitchCurve, modifiedF0: bounce.modifiedF0,
                                           warpMap: bounce.warpMap, key: bounce.key)),
             commercialSafeOnly: commercialSafeOnly, id: bounce.id
-        ), tool: .pitch) {
-            guard let volume, staging.lastPathComponent == bounce.id,
-                  staging.deletingLastPathComponent().lastPathComponent == "pitch_editor",
-                  let current = try? staging.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier,
-                  volume.isEqual(current) else { return }
-            try? FileManager.default.removeItem(at: staging)
-        }
+        ), tool: .pitch, cleanup: bounce.discardStaging)
     }
 
     func openUserGuide() {
@@ -354,9 +396,12 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     private func updateSSD(_ status: SSDStatus) {
-        if status != ssdStatus { vocalMixLab.clearSSDResults() }
+        if status != ssdStatus {
+            vocalMixLab.clearSSDResults()
+            cacheNotice = nil
+        }
         ssdStatus = status
-        stem.connectInspector(ssdRoot == nil || vocalMixLab.isBusy ? nil : bridge)
+        stem.connectInspector(ssdRoot == nil || vocalMixLab.isBusy || isCleaningSSDCache ? nil : bridge)
         capture.ssdRoot = ssdRoot
         configureBeats()
         configureBounce()

@@ -13,6 +13,9 @@
 		A50000000000000000000043 /* StudioPitchEditor in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000007 /* StudioPitchEditor */; };
 		A50000000000000000000044 /* StudioVocalDSP in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000006 /* StudioVocalDSP */; };
 		A50000000000000000000045 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000045 /* THIRD_PARTY_NOTICES.md */; };
+		A50000000000000000000046 /* StudioQuickHelp in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000008 /* StudioQuickHelp */; };
+		A50000000000000000000047 /* SSDManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000047 /* SSDManagerView.swift */; };
+		A50000000000000000000048 /* VocalMixHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000048 /* VocalMixHelp.swift */; };
 		A50000000000000000000001 /* StudioHubApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* StudioHubApp.swift */; };
 		A50000000000000000000002 /* StudioHubMeterAUFactory.mm in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* StudioHubMeterAUFactory.mm */; };
 		A50000000000000000000003 /* StudioHubMeterAU.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* StudioHubMeterAU.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -111,6 +114,8 @@
 		A20000000000000000000041 /* VocalMixLabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocalMixLabView.swift; sourceTree = "<group>"; };
 		A20000000000000000000042 /* VocalStripSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocalStripSettings.swift; sourceTree = "<group>"; };
 		A20000000000000000000045 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = text; path = THIRD_PARTY_NOTICES.md; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000047 /* SSDManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSDManagerView.swift; sourceTree = "<group>"; };
+		A20000000000000000000048 /* VocalMixHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocalMixHelp.swift; sourceTree = "<group>"; };
 		A20000000000000000000001 /* StudioHubApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioHubApp.swift; sourceTree = "<group>"; };
 		A20000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A20000000000000000000003 /* StudioHub.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = StudioHub.entitlements; sourceTree = "<group>"; };
@@ -162,6 +167,7 @@
 				A50000000000000000000007 /* StudioMLBridge in Frameworks */,
 				A50000000000000000000008 /* StudioCampTools in Frameworks */,
 				A50000000000000000000043 /* StudioPitchEditor in Frameworks */,
+				A50000000000000000000046 /* StudioQuickHelp in Frameworks */,
 				A50000000000000000000044 /* StudioVocalDSP in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -216,6 +222,7 @@
 				A20000000000000000000001 /* StudioHubApp.swift */,
 				A20000000000000000000009 /* StudioHubModel.swift */,
 				A2000000000000000000000A /* StudioSettings.swift */,
+				A20000000000000000000047 /* SSDManagerView.swift */,
 				A2000000000000000000000B /* LiveCapture.swift */,
 				A2000000000000000000000C /* BeatCatalog.swift */,
 				A2000000000000000000000D /* BeatFinderView.swift */,
@@ -224,6 +231,7 @@
 				A20000000000000000000019 /* StudioAUv3.swift */,
 				A20000000000000000000040 /* VocalMixLab.swift */,
 				A20000000000000000000041 /* VocalMixLabView.swift */,
+				A20000000000000000000048 /* VocalMixHelp.swift */,
 				A20000000000000000000042 /* VocalStripSettings.swift */,
 				A20000000000000000000002 /* Info.plist */,
 				A20000000000000000000003 /* StudioHub.entitlements */,
@@ -307,6 +315,7 @@
 				AA0000000000000000000005 /* StudioCampTools */,
 				AA0000000000000000000006 /* StudioVocalDSP */,
 				AA0000000000000000000007 /* StudioPitchEditor */,
+				AA0000000000000000000008 /* StudioQuickHelp */,
 			);
 			productName = StudioHub;
 			productReference = A20000000000000000000007 /* StudioHub.app */;
@@ -388,6 +397,7 @@
 				A90000000000000000000005 /* XCLocalSwiftPackageReference "Packages/StudioCampTools" */,
 				A90000000000000000000006 /* XCLocalSwiftPackageReference "Packages/StudioVocalDSP" */,
 				A90000000000000000000007 /* XCLocalSwiftPackageReference "Packages/StudioPitchEditor" */,
+				A90000000000000000000008 /* XCLocalSwiftPackageReference "Packages/StudioQuickHelp" */,
 			);
 			productRefGroup = A10000000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -435,6 +445,7 @@
 				A50000000000000000000001 /* StudioHubApp.swift in Sources */,
 				A50000000000000000000009 /* StudioHubModel.swift in Sources */,
 				A5000000000000000000000A /* StudioSettings.swift in Sources */,
+				A50000000000000000000047 /* SSDManagerView.swift in Sources */,
 				A5000000000000000000000B /* LiveCapture.swift in Sources */,
 				A5000000000000000000000C /* BeatCatalog.swift in Sources */,
 				A5000000000000000000000D /* BeatFinderView.swift in Sources */,
@@ -443,6 +454,7 @@
 				A50000000000000000000026 /* StudioAUv3.swift in Sources */,
 				A50000000000000000000040 /* VocalMixLab.swift in Sources */,
 				A50000000000000000000041 /* VocalMixLabView.swift in Sources */,
+				A50000000000000000000048 /* VocalMixHelp.swift in Sources */,
 				A50000000000000000000042 /* VocalStripSettings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -665,6 +677,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		A90000000000000000000008 /* XCLocalSwiftPackageReference "Packages/StudioQuickHelp" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/StudioQuickHelp;
+		};
 		A90000000000000000000007 /* XCLocalSwiftPackageReference "Packages/StudioPitchEditor" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/StudioPitchEditor;
@@ -696,6 +712,11 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		AA0000000000000000000008 /* StudioQuickHelp */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A90000000000000000000008 /* XCLocalSwiftPackageReference "Packages/StudioQuickHelp" */;
+			productName = StudioQuickHelp;
+		};
 		AA0000000000000000000007 /* StudioPitchEditor */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A90000000000000000000007 /* XCLocalSwiftPackageReference "Packages/StudioPitchEditor" */;

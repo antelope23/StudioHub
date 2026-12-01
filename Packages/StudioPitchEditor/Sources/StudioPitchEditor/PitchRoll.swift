@@ -1,4 +1,5 @@
 import AppKit
+import StudioQuickHelp
 import SwiftUI
 
 enum PitchEditorColors {
@@ -53,11 +54,13 @@ struct PitchRoll: View {
                         .accessibilityHidden(true)
                     ruler(viewport: viewport)
                         .frame(height: Self.rulerHeight)
+                        .quickHelp("Показывает время от начала дубля.", "Сверяйте атаку фразы с исходной позицией в Logic.")
                 }
                 .background(PitchEditorColors.panel)
                 HStack(spacing: 0) {
                     keyboard()
                         .frame(width: Self.keyboardWidth, height: height)
+                        .quickHelp("Показывает высоту нот на сетке.", "Сверяйте целевую ноту с тональностью бита.")
                         .accessibilityHidden(true)
                     ScrollView([.horizontal, .vertical]) {
                         ZStack(alignment: .topLeading) {
@@ -317,7 +320,8 @@ struct PitchRoll: View {
             }
             audition(note.id)
         }
-        .help("Drag vertically to transpose. Hold Option for cents. Drag either edge to resize.")
+        .quickHelp("Перетаскивание меняет высоту или длительность ноты.",
+                   "Удерживайте Option для плавной подстройки. Потяните за край для коррекции длины.")
     }
 
     private func dragNote(_ note: VocalNoteBlock, width: CGFloat, value: DragGesture.Value) {

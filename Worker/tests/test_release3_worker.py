@@ -80,6 +80,25 @@ def test_malformed_artifact_rolls_back_other_artifacts(take, monkeypatch):
     assert not list((ssd.root / "tmp/v3").iterdir())
 
 
+def test_v3_keeps_temp_cleanup_locked_outside_model_stages(take, monkeypatch):
+    from studio_worker import voice_lab
+
+    ssd, source = take
+    lock_path = ssd.root / ".studiohub-temp.lock"
+
+    def render(_request, ctx):
+        with lock_path.open("ab") as cleanup, pytest.raises(BlockingIOError):
+            fcntl.flock(cleanup, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        artifact = ctx.work_dir / "output.json"
+        artifact.write_text("{}")
+        return [SimpleNamespace(role="test", path=artifact, media_type="application/json")]
+
+    monkeypatch.setattr(voice_lab, "run", render)
+    assert serve(ssd, request(source, "voice_lab"))[-1]["event"] == "result"
+    with lock_path.open("ab") as cleanup:
+        fcntl.flock(cleanup, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def test_stage_rechecks_license_and_locks_out_legacy_inference(take, monkeypatch):
     from studio_worker import creative_ai
 

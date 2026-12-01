@@ -59,7 +59,7 @@ def download_gguf(ssd, model_id):
     if output.exists():
         _verify(output, digest)
         return output
-    with tempfile.TemporaryDirectory(dir=ssd_path(ssd, "tmp"), prefix="gguf-") as scratch:
+    with ssd.temporary_workspace(), tempfile.TemporaryDirectory(dir=ssd_path(ssd, "tmp"), prefix="gguf-") as scratch:
         downloaded = hf_hub_download(model["repo_id"], file, revision=model["revision"], local_dir=scratch)
         source = ssd_path(ssd, downloaded)
         _verify(source, digest)

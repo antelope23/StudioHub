@@ -1,6 +1,7 @@
 import SwiftUI
 import StudioLibrary
 import StudioMLBridge
+import StudioQuickHelp
 
 struct SSDBookmark: Codable {
     let volumeUUID: UUID
@@ -104,41 +105,62 @@ struct StudioSettingsView: View {
         Form {
             Section("Storage") {
                 folder("External SSD root", url: model.ssdRoot ?? model.preferences.ssd?.originalURL,
+                       tip: .init("Выбирает корень StudioHub на внешнем SSD.",
+                                  "Укажите папку StudioHub на диске с моделями, окружением и результатами."),
                        action: model.chooseSSD)
-                    .disabled(model.stem.isBusy || model.vocalMixLab.isBusy)
+                    .disabled(model.renderInProgress || model.isCleaningSSDCache)
                 Label(model.ssdTitle, systemImage: model.ssdRoot == nil ? "externaldrive.badge.xmark" : "externaldrive")
                     .foregroundStyle(model.ssdRoot == nil ? Color.secondary : Color.green)
+                    .quickHelp("Показывает, подключён ли настроенный SSD.",
+                               "Держите диск подключённым до завершения рендера и сохранения WAV.")
                 folder("Beats", url: model.beatsFolder ?? model.preferences.ssd?.originalURL
-                    .appending(path: model.preferences.beatsRelativePath), action: model.chooseBeats)
-                    .disabled(model.ssdRoot == nil || model.stem.isBusy)
+                    .appending(path: model.preferences.beatsRelativePath),
+                       tip: .init("Задаёт папку, которую сканирует Beat Finder.",
+                                  "Храните биты внутри корня StudioHub, чтобы каталог работал после переподключения SSD."),
+                       action: model.chooseBeats)
+                    .disabled(model.ssdRoot == nil || model.stem.isBusy || model.isCleaningSSDCache)
                 folder("Bounces", url: model.resolve(model.preferences.bounces) ?? model.preferences.bounces?.original,
+                       tip: .init("Задаёт папку WAV для Camp Bounce Bot.", "Выберите папку, куда Logic пишет готовые баунсы."),
                        action: model.chooseBounces)
+                    .disabled(model.isCleaningSSDCache)
                 folder("Telegram Downloads", url: model.resolve(model.preferences.downloads) ?? model.preferences.downloads?.original,
+                       tip: .init("Подхватывает аудио, скачанное через Telegram Desktop.",
+                                  "Выберите папку загрузок для старых постов, WAV и крупных файлов."),
                        action: model.chooseDownloads)
-                    .disabled(model.stem.isBusy)
-                Picker("Beat analysis", selection: Binding(
+                    .disabled(model.stem.isBusy || model.isCleaningSSDCache)
+                QuickHelpPicker("Beat analysis", selection: Binding(
                     get: { model.preferences.beatAnalysisMode ?? .balanced }, set: model.setBeatAnalysisMode
-                )) {
-                    Text("Balanced").tag(BeatAnalysisMode.balanced)
-                    Text("Ultra").tag(BeatAnalysisMode.ultra)
-                }
+                ), choices: [
+                    .init("Balanced", .balanced, tip: .init("Быстро находит основные BPM и тональность бита.",
+                                                             "Начните с Balanced для большой библиотеки.")),
+                    .init("Ultra", .ultra, tip: .init("Включает более подробный анализ бита.",
+                                                       "Выберите для структурных секций, когда есть время проиндексировать каталог."))
+                ])
                 .disabled(model.stem.isBusy)
             }
+
+            SSDManagerView(model: model)
 
             Section("Stem Studio") {
                 Toggle("Keep intermediate stems", isOn: Binding(
                     get: { model.preferences.keepIntermediateStems ?? false }, set: model.setKeepIntermediateStems
                 ))
                 .disabled(model.stem.isBusy)
+                .quickHelp("Оставляет промежуточные WAV стемов и восстановленного микса.",
+                           "Включите, если хотите сравнить этапы. На SSD потребуется больше места.")
             }
 
             Section("AI Models") {
-                Picker("License Mode", selection: Binding(
+                QuickHelpPicker("License Mode", selection: Binding(
                     get: { model.commercialSafeOnly }, set: model.setCommercialSafeOnly
-                )) {
-                    Text("Personal / Camp (Max Quality)").tag(false)
-                    Text("Commercial Safe Only").tag(true)
-                }
+                ), choices: [
+                    .init("Personal / Camp (Max Quality)", false,
+                          tip: .init("Открывает модели для личных проектов и кэмпа.",
+                                     "Для релизного проекта проверьте условия весов либо включите Commercial Safe Only.")),
+                    .init("Commercial Safe Only", true,
+                          tip: .init("Оставляет профили с подтверждёнными разрешительными условиями.",
+                                     "Перед релизом сверьте условия конкретных весов, голоса и референса."))
+                ])
             }
 
             VocalStripSettingsSection(model: model)
@@ -147,27 +169,35 @@ struct StudioSettingsView: View {
 
             Section("Telegram") {
                 TextField("Beats channel chat ID", text: $channel, prompt: Text("-100…"))
+                    .quickHelp("Указывает, откуда бот получает новые биты.", "Введите отрицательный числовой ID канала и добавьте бота админом.")
                 TextField("Camp chat ID", text: $campChat, prompt: Text("Chat ID or @username"))
+                    .quickHelp("Указывает чат для отправки баунсов.", "Для закрытого чата введите числовой ID и проверьте права бота.")
                 SecureField("Bot token", text: $token, prompt: Text("Token from BotFather"))
+                    .quickHelp("Сохраняет токен Telegram-бота в Связке ключей.",
+                               "При смене ID оставьте поле пустым, чтобы сохранить текущий токен.")
                 HStack {
                     Text("Leave the token field empty to keep the Keychain entry.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Save Telegram Settings", action: save)
                         .buttonStyle(.borderedProminent)
+                        .quickHelp("Применяет настройки канала и чата.", "Перед отправкой проверьте нужный чат и имя последнего WAV в Camp Tools.")
                 }
             }
             Section("Diagnostics") {
                 HStack {
                     Button("Export Diagnostics Log", systemImage: "square.and.arrow.up", action: model.exportDiagnostics)
                         .disabled(model.exportingDiagnostics)
+                        .quickHelp("Сохраняет журнал этой сессии StudioHub.",
+                                   "При сбое приложите журнал вместе с названием пресета и форматом файла.")
                     if model.exportingDiagnostics { ProgressView().controlSize(.small) }
                 }
             }
             if let notice = model.settingsNotice { NoticeLabel(notice: notice) }
             Section {
                 Button("Open User Guide (HTML)", systemImage: "book", action: model.openUserGuide)
-                    .help("Открыть руководство StudioHub на русском.")
+                    .quickHelp("Открывает руководство StudioHub на русском.",
+                               "Используйте оглавление, чтобы перейти к настройке SSD, Logic или Telegram.")
             }
         }
         .formStyle(.grouped)
@@ -188,7 +218,7 @@ struct StudioSettingsView: View {
         .onDisappear { token = "" }
     }
 
-    private func folder(_ title: String, url: URL?, action: @escaping () -> Void) -> some View {
+    private func folder(_ title: String, url: URL?, tip: QuickHelpTip, action: @escaping () -> Void) -> some View {
         HStack {
             Text(title).fixedSize(horizontal: true, vertical: false)
             Spacer()
@@ -197,11 +227,11 @@ struct StudioSettingsView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(url.path(percentEncoded: false))
             }
             Button("Choose…", action: action)
                 .accessibilityLabel("Choose \(title)")
         }
+        .quickHelp(tip, detail: url?.path(percentEncoded: false))
     }
 
     private func save() {

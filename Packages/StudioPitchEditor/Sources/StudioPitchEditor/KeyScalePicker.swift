@@ -1,4 +1,5 @@
 import StudioAudioCapture
+import StudioQuickHelp
 import SwiftUI
 
 public enum KeyScaleSelection: Equatable, Sendable {
@@ -57,6 +58,7 @@ public struct KeyScalePicker: View {
                     }
                     .labelsHidden()
                 }
+                .quickHelp("Задаёт основную ноту тональности.", "Возьмите тональность бита или проекта Logic.")
                 HStack(spacing: 4) {
                     Text("Scale").font(.callout).accessibilityHidden(true)
                     Picker("Scale", selection: Binding(
@@ -73,15 +75,17 @@ public struct KeyScalePicker: View {
                     }
                     .labelsHidden()
                 }
+                .quickHelp("Задаёт гамму для текущей задачи.", "Сверьте мажор или минор перед привязкой нот или построением хора.")
                 Button("From Beat/HUD") {
                     if let referenceKey { select(referenceKey) }
                 }
                 .disabled(referenceKey == nil)
-                .help("Use the selected beat’s key, or the key shown in Metering HUD.")
+                .quickHelp("Берёт тональность из Beat Finder или Metering HUD.",
+                           "Выберите проверенный бит, особенно если сухой голос трудно проанализировать.")
 
                 Button("Auto", action: startAnalysis)
                     .disabled(input == nil || analysisTask != nil)
-                    .help("Detect a key from the loaded WAV.")
+                    .quickHelp("Определяет тональность выбранного WAV.", "При уверенности ниже 65% сверьте результат с битом.")
             }
             .pickerStyle(.menu)
             .buttonStyle(.bordered)

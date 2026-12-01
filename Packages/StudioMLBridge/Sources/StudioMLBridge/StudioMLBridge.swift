@@ -78,6 +78,7 @@ public final class StudioMLBridge: @unchecked Sendable {
     private var disk = SSDStateMachine()
     private var diskObservers: [UUID: AsyncStream<SSDStatus>.Continuation] = [:]
     private var job: Job?
+    private var cacheCleanup: Task<Void, Never>?
     private var recording = false
     private var commercialSafeOnly: Bool?
 
@@ -161,6 +162,31 @@ public final class StudioMLBridge: @unchecked Sendable {
         }
     }
 
+    public func cleanTempCache() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                do {
+                    guard self.job == nil, self.cacheCleanup == nil else { throw StudioMLBridgeError.busy }
+                    guard let device = self.disk.volume?.deviceName else { throw StudioMLBridgeError.ssdOffline }
+                    let root = try self.disk.beginRender()
+                    let configuration = self.arbitration?.configuration
+                    self.cacheCleanup = Task.detached(priority: .utility) {
+                        let result = Result {
+                            try SSDTempCache.clean(root: root, expectedDeviceName: device, configuration: configuration)
+                        }
+                        self.queue.async {
+                            self.disk.endRender()
+                            self.cacheCleanup = nil
+                            continuation.resume(with: result)
+                        }
+                    }
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     /// Applies to V3 requests that have yet to reach the worker, including a job deferred for recording.
     public func setCommercialSafeOnly(_ enabled: Bool) {
         queue.async { self.commercialSafeOnly = enabled }
@@ -183,7 +209,7 @@ public final class StudioMLBridge: @unchecked Sendable {
         id: String, module: WorkerV3Module?, isInspection: Bool,
         encode: @escaping @Sendable (Bool?) throws -> Data
     ) throws -> WorkerJob {
-        guard job == nil else { throw StudioMLBridgeError.busy }
+        guard job == nil, cacheCleanup == nil else { throw StudioMLBridgeError.busy }
         guard isSSDOnline else { throw StudioMLBridgeError.ssdOffline }
         let (stream, updates) = AsyncThrowingStream<WorkerJobUpdate, Error>.makeStream()
         let job = Job(id: id, module: module, isInspection: isInspection, encodeRequest: encode, updates: updates)
@@ -246,6 +272,7 @@ public final class StudioMLBridge: @unchecked Sendable {
             for observer in diskObservers.values { observer.yield(disk.status) }
         }
         if interrupted || !isSSDOnline {
+            cacheCleanup?.cancel()
             stopJob(because: StudioMLBridgeError.ssdOffline, replaceFailure: true)
         }
     }

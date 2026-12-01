@@ -1,3 +1,4 @@
+import StudioQuickHelp
 import SwiftUI
 
 @MainActor
@@ -7,6 +8,7 @@ public struct PitchEditorView: View {
     private let ssdRoot: URL?
     private let commercialSafeOnly: Bool
     private let referenceKey: PitchKey?
+    private let onBouncePreparationChanged: ((Bool) -> Void)?
     private let onNeuralBounce: ((NeuralPitchBounceRequest) -> Void)?
 
     @State private var audition = PitchAudition()
@@ -20,6 +22,7 @@ public struct PitchEditorView: View {
     public init(
         session: PitchEditorSession, renderEngine: PitchRenderEngine = .init(), ssdRoot: URL? = nil,
         commercialSafeOnly: Bool = false, referenceKey: PitchKey? = nil,
+        onBouncePreparationChanged: ((Bool) -> Void)? = nil,
         onNeuralBounce: ((NeuralPitchBounceRequest) -> Void)? = nil
     ) {
         self.session = session
@@ -27,6 +30,7 @@ public struct PitchEditorView: View {
         self.ssdRoot = ssdRoot
         self.commercialSafeOnly = commercialSafeOnly
         self.referenceKey = referenceKey
+        self.onBouncePreparationChanged = onBouncePreparationChanged
         self.onNeuralBounce = onNeuralBounce
     }
 
@@ -106,7 +110,8 @@ public struct PitchEditorView: View {
                 Label(audition.isPlayingTake ? "Stop" : "Preview",
                       systemImage: audition.isPlayingTake ? "stop.fill" : "play.fill")
             }
-            .help(audition.isPlayingTake ? "Stop preview" : "Play the edited take")
+            .quickHelp("Прослушивает дубль с текущими правками.",
+                       "Сравните начало и конец фразы, особенно после сдвига нот по времени.")
             Button {
                 auditionOnEdit.toggle()
                 if !auditionOnEdit && !audition.isPlayingTake { audition.stop() }
@@ -115,7 +120,8 @@ public struct PitchEditorView: View {
                     .labelStyle(.iconOnly)
             }
             .accessibilityValue(auditionOnEdit ? "On" : "Off")
-            .help(auditionOnEdit ? "Mute note auditions" : "Hear note edits as you drag")
+            .quickHelp("Включает звук ноты при редактировании.",
+                       "Оставьте включённым, пока подбираете высоту. Выключите для тихой работы с сеткой.")
             Button {
                 session.undo()
                 auditionSelection()
@@ -124,7 +130,7 @@ public struct PitchEditorView: View {
             }
             .keyboardShortcut("z", modifiers: .command)
             .disabled(!session.canUndo)
-            .help("Undo the last edit (⌘Z)")
+            .quickHelp("Отменяет последнюю правку ноты (⌘Z).", "Сравните с предыдущим вариантом на слух.")
             Button {
                 session.redo()
                 auditionSelection()
@@ -133,7 +139,7 @@ public struct PitchEditorView: View {
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])
             .disabled(!session.canRedo)
-            .help("Redo the last edit (⇧⌘Z)")
+            .quickHelp("Возвращает отменённую правку (⇧⌘Z).", "Верните удачный вариант после сравнения.")
         }
         .buttonStyle(.bordered)
         .fixedSize()
@@ -154,7 +160,8 @@ public struct PitchEditorView: View {
             }
             .buttonStyle(.bordered)
             .disabled(session.selectedNote?.isLocked ?? !session.notes.contains { !$0.isLocked })
-            .help("Snap the selected note or all unlocked notes if nothing is selected")
+            .quickHelp("Привязывает ноту к ближайшей ступени выбранной гаммы.",
+                       "Выберите одну ноту для точечной правки. Без выделения меняются все незаблокированные ноты.")
         }
     }
 
@@ -171,15 +178,15 @@ public struct PitchEditorView: View {
         }
         .buttonStyle(.borderedProminent)
         .disabled(ssdRoot == nil || session.document.sourceWAV == nil || !session.requiresNeuralBounce || bounceTask != nil)
-        .help(bounceHelp)
+        .quickHelp("Пересинтезирует голос по правкам высоты и времени.", bounceHelp)
         .fixedSize()
     }
 
     private var bounceHelp: String {
-        if session.document.sourceWAV == nil { return "Open the original WAV to export a bounce." }
-        if ssdRoot == nil { return "Choose an export SSD in StudioHub to prepare the bounce." }
-        if !session.requiresNeuralBounce { return "Available for pitch shifts greater than two semitones." }
-        return "Prepare the original WAV, target F0 and warp map for neural resynthesis."
+        if session.document.sourceWAV == nil { return "Откройте исходный WAV перед экспортом." }
+        if ssdRoot == nil { return "Подключите SSD и дождитесь освобождения рендера." }
+        if !session.requiresNeuralBounce { return "Доступно при сдвиге больше двух полутонов. Меньшие правки проверьте через Preview." }
+        return "Используйте установленный SoulX-Singer Clean и сравните результат с Preview."
     }
 
     private var inspector: some View {
@@ -224,7 +231,8 @@ public struct PitchEditorView: View {
                         .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.bordered)
-                .help(note.isLocked ? "Unlock selected note" : "Protect selected note from edits")
+                .quickHelp(note.isLocked ? "Снимает защиту с ноты." : "Защищает ноту от правок.",
+                           "Зафиксируйте удачные ноты перед групповой привязкой к гамме.")
             } else {
                 Text("Select a note")
                     .font(.callout)
@@ -240,15 +248,18 @@ public struct PitchEditorView: View {
             slider("Pitch Center", keyPath: \.pitchCorrection, defaultValue: 0, range: 0...1,
                    step: 0.01, unit: "%", format: { String(Int(($0 * 100).rounded())) },
                    apply: session.setPitchCorrection)
-                .help("Correct detected center detuning while preserving pitch drift.")
+                .quickHelp("Подтягивает центр ноты к нужной высоте.",
+                           "Начните с умеренной коррекции, чтобы сохранить движение голоса.")
             slider("Vibrato Scale", keyPath: \.vibratoScale, defaultValue: 1, range: 0...2,
                    step: 0.01, unit: "×", format: { $0.formatted(.number.precision(.fractionLength(2))) },
                    apply: session.setVibratoScale)
-                .help("Scale the pitch variation around the note's drift.")
+                .quickHelp("Меняет размах вибрато на выбранной ноте.",
+                           "Убавьте на слишком качающейся ноте и сравните окончание фразы.")
             slider("Formant Shift", keyPath: \.formantShift, defaultValue: 0, range: -12...12,
                    step: 0.1, unit: " st", format: { $0.formatted(.number.precision(.fractionLength(1))) },
                    apply: session.setFormantShift)
-                .help("Shift the vocal formants independently of pitch in preview.")
+                .quickHelp("Меняет окраску голоса в Preview, сохраняя высоту ноты.",
+                           "Делайте небольшие сдвиги и слушайте, сохраняется ли естественность гласных.")
         }
     }
 
@@ -293,12 +304,12 @@ public struct PitchEditorView: View {
                 Label("Zoom Out", systemImage: "minus.magnifyingglass").labelStyle(.iconOnly)
             }
             .disabled(zoom <= 80)
-            .help("Zoom out on the time axis")
+            .quickHelp("Отдаляет шкалу времени.", "Отдалите, чтобы сравнить ритм целой фразы.")
             Button { zoom = min(1_440, zoom * 1.5) } label: {
                 Label("Zoom In", systemImage: "plus.magnifyingglass").labelStyle(.iconOnly)
             }
             .disabled(zoom >= 1_440)
-            .help("Zoom in on the time axis")
+            .quickHelp("Приближает шкалу времени.", "Приблизьте, чтобы точнее поставить границу ноты.")
         }
         .buttonStyle(.bordered)
         .fixedSize()
@@ -319,13 +330,18 @@ public struct PitchEditorView: View {
         let engine = self.engine
         let safe = commercialSafeOnly
         bounceMessage = nil
+        onBouncePreparationChanged?(true)
         let worker = Task.detached(priority: .userInitiated) {
             try engine.exportNeuralBounce(snapshot, ssdRoot: ssdRoot, commercialSafeOnly: safe)
         }
         bounceTask = Task {
+            defer { onBouncePreparationChanged?(false) }
             do {
                 let request = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-                try Task.checkCancellation()
+                if Task.isCancelled {
+                    request.discardStaging()
+                    return
+                }
                 bounceFailed = false
                 bounceMessage = "Bounce inputs prepared in \(request.inputWAV.deletingLastPathComponent().path)"
                 onNeuralBounce?(request)

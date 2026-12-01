@@ -2,6 +2,7 @@ import Observation
 import StudioAudioCapture
 import StudioCampTools
 import StudioLibrary
+import StudioQuickHelp
 import SwiftUI
 
 @MainActor @Observable
@@ -157,13 +158,12 @@ struct CampToolsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Camp Tools", selection: $section) {
-                Text("Bounce & Lyrics").tag(Section.bounceAndLyrics)
-                Text("Session Passport").tag(Section.passport)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 300)
+            QuickHelpSegments("Camp Tools", selection: $section, choices: [
+                .init("Bounce & Lyrics", .bounceAndLyrics, tip: .init("Отправляет баунсы и показывает текст артисту.",
+                                                                     "Заранее выберите папку баунсов и папку текущей сессии.")),
+                .init("Session Passport", .passport, tip: .init("Сохраняет параметры сессии для следующего захода.",
+                                                               "Запишите тракт и сделайте снимок нужного окна до закрытия проекта."))
+            ])
             .frame(maxWidth: 820, alignment: .leading)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
@@ -224,17 +224,26 @@ private struct CampBounceLyricsView: View {
                             folderLabel("Bounces", url: model.resolve(model.preferences.bounces))
                             Spacer()
                             Button("Choose Bounces…", action: model.chooseBounces)
+                                .disabled(model.isCleaningSSDCache)
+                                .quickHelp("Задаёт папку с готовыми баунсами Logic.",
+                                           "Укажите ту же папку, куда Logic экспортирует WAV.")
                         }
                         Text(camp.readyBounce?.lastPathComponent ?? "Waiting for a finished WAV bounce")
                             .font(.headline).lineLimit(1).truncationMode(.middle)
+                            .quickHelp("Показывает последний готовый WAV для отправки.",
+                                       "Сверьте имя версии и дождитесь, пока Logic допишет файл.")
                         Text("Measures key, tempo and integrated LUFS from the WAV when you send.")
                             .font(.callout).foregroundStyle(.secondary)
                         TextField("Optional note", text: $camp.bounceNote)
                             .textFieldStyle(.roundedBorder)
+                            .quickHelp("Добавляет пометку к сообщению в чате кэмпа.",
+                                       "Укажите версию и что послушать, например «v3, новый припев».")
                         HStack {
                             Button("Send Latest Bounce", systemImage: "paperplane", action: camp.sendBounce)
                                 .buttonStyle(.borderedProminent)
                                 .disabled(camp.isSending || camp.readyBounce == nil)
+                                .quickHelp("Отправляет M4A текущего баунса в Telegram.",
+                                           "Проверьте имя файла и настроенный чат перед отправкой или нажатием ⌘⇧B.")
                             if camp.isSending {
                                 ProgressView().controlSize(.small)
                                 Text("Sending…").foregroundStyle(.secondary)
@@ -254,6 +263,9 @@ private struct CampBounceLyricsView: View {
                             folderLabel("Project folder", url: camp.lyrics?.project.folder)
                             Spacer()
                             Button("Choose Project…", action: model.chooseLyricsProject)
+                                .disabled(model.isCleaningSSDCache)
+                                .quickHelp("Выбирает папку, в которой сохраняется текст.",
+                                           "Укажите папку сессии и выберите нужный бит для отдельного черновика.")
                         }
                         .padding(.horizontal, 8).padding(.top, 8)
                         if let error = camp.lyricsError {
@@ -269,6 +281,8 @@ private struct CampBounceLyricsView: View {
                                     .padding(10)
                                     .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
                                     .accessibilityLabel("Punch-in line \(index + 1), \(session.lines[index])")
+                                    .quickHelp("Показывает строку, с которой начнётся дубль.",
+                                               "Выберите первую строку нужной фразы перед записью.")
                                     .padding([.horizontal, .bottom], 8)
                             }
                         } else if camp.lyrics != nil {

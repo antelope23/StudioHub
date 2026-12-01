@@ -14,17 +14,6 @@ final class VocalMixLab {
         case creative = "Creative AI"
 
         var id: Self { self }
-
-        var symbol: String {
-            switch self {
-            case .suno: "waveform.badge.magnifyingglass"
-            case .voice: "person.2.wave.2"
-            case .align: "waveform.path"
-            case .pitch: "pianokeys"
-            case .matcher: "slider.horizontal.3"
-            case .creative: "wand.and.stars"
-            }
-        }
     }
 
     enum Phase: String {

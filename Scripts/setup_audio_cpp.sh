@@ -24,6 +24,7 @@ ssd_export_dir CLANG_MODULE_CACHE_PATH .cache/clang-modules
 
 python="$STUDIOHUB_SSD_ROOT/.venv/bin/python"
 [[ -x "$python" ]] || ssd_error 'Run Scripts/setup_ssd_env.sh first.'
+ssd_lock_temp_workspace
 export PYTHONPATH="$script_dir/../Worker"
 
 catalog="$script_dir/../Worker/presets/models_creative.json"
