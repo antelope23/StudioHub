@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.library(name: "StudioRemakeUI", targets: ["StudioRemakeUI"])],
     targets: [
-        .target(name: "StudioRemakeUI"),
+        .target(name: "RemakeSynth", linkerSettings: [.linkedFramework("AVFoundation")]),
+        .target(name: "StudioRemakeUI", dependencies: ["RemakeSynth"]),
         .testTarget(
             name: "StudioRemakeUITests",
             dependencies: ["StudioRemakeUI"],
