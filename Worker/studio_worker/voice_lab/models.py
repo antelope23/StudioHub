@@ -105,7 +105,7 @@ class RVCVoice:
     index: Path | None
     encoder: str
     vocoder: str
-    vocal_range: VocalRange
+    vocal_range: VocalRange | None
     protect: float
     index_rate: float
     rms_mix_rate: float
@@ -159,18 +159,21 @@ class Registry:
             weights = _voice_file(volume, directory, data["artifact"], ".pth", data["sha256"])
             index = _voice_file(volume, directory, data["index"], ".index", data.get("index_sha256")) if data.get("index") else None
             pitch_range = VocalRange(*data["f0_range_hz"])
-            rates = {}
-            for key, default in model["defaults"].items():
-                value = options.get(key, default)
-                upper = .5 if key == "protect" else 1.0
-                if type(value) not in (float, int) or not math.isfinite(value) or not 0 <= value <= upper:
-                    raise ValueError(f"{key} must be between 0 and {upper}.")
-                rates[key] = float(value)
-            return RVCVoice(voice_id, weights, index, encoder, vocoder, pitch_range, **rates)
+            return RVCVoice(voice_id, weights, index, encoder, vocoder, pitch_range, **self.rvc_rates(options))
         except VoiceLabError:
             raise
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise VoiceLabError("invalid_request", f"RVC voice {voice_id}: {error}") from error
+
+    def rvc_rates(self, options):
+        rates = {}
+        for key, default in self.models[RVC].data["defaults"].items():
+            value = options.get(key, default)
+            upper = .5 if key == "protect" else 1.0
+            if type(value) not in (float, int) or not math.isfinite(value) or not 0 <= value <= upper:
+                raise ValueError(f"{key} must be between 0 and {upper}.")
+            rates[key] = float(value)
+        return rates
 
 
 def _voice_file(volume, directory, name, suffix, digest):

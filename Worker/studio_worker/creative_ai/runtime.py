@@ -9,7 +9,7 @@ import subprocess
 import sys
 from contextlib import suppress
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
 from ..storage import SSD
 from ..release3.contracts import V3Artifact
@@ -131,11 +131,23 @@ def run_child(argv, *, cwd, env, ctx, on_line):
         # The app uses the inherited Worker process group for recording pause and cancellation.
         reader.register(process.stdout, selectors.EVENT_READ)
         buffered = b""
+        supervisor = getattr(ctx, "supervisor", None)
+        paused = False
+        next_audio_poll = 0.0
         try:
             while True:
                 ctx.check_cancelled()
                 ssd_path(ssd, cwd)
                 guard.check(process.pid, parent_bytes=physical_bytes())
+                now = monotonic()
+                if supervisor is not None and now >= next_audio_poll:
+                    next_audio_poll = now + .2
+                    recording = supervisor.input_active()
+                    if recording != paused:
+                        with suppress(ProcessLookupError):
+                            # Avoid reaping here because wait4 records the final model footprint.
+                            os.kill(process.pid, signal.SIGSTOP if recording else signal.SIGCONT)
+                        paused = recording
                 for key, _ in reader.select(timeout=0.15):
                     block = os.read(key.fd, 65_536)
                     if not block:
@@ -149,7 +161,8 @@ def run_child(argv, *, cwd, env, ctx, on_line):
                     finished, status, usage = os.wait4(process.pid, os.WNOHANG)
                     if finished:
                         process.returncode = os.waitstatus_to_exitcode(status)
-                        guard.check(process.pid, parent_bytes=physical_bytes(), exit_rss=usage.ru_maxrss)
+                        if process.returncode == 0:
+                            guard.check(process.pid, parent_bytes=physical_bytes(), exit_rss=usage.ru_maxrss)
                         break
                     # stdout can close before the process exits.
                     sleep(.05)

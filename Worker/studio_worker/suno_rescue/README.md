@@ -71,12 +71,19 @@ JSON
 Each model runs batch-one in a child process, with a 10-second window and a
 2-second Hann crossfade. Apollo runs each stereo channel serially through the
 same checkpoint with a 4-second crossfade. RoFormer uses FP16 network layers
-and FP32 spectral transforms. UniverSR runs in FP32 on CPU. It computes the
+and FP32 spectral transforms. The Python UniverSR stage runs in FP32 on CPU. It computes the
 largest ConvNeXt activations and conditioning projection in tiles while
 keeping the full 10-second spectrogram and its global normalization.
 UniverSR can take several minutes per 10 seconds of mono input on an M1 Pro.
 A failed MLX RoFormer can restart with the same checkpoint via pymss on CPU
 under the same memory supervision.
+
+The V3 worker runs Apollo on MLX in FP32. It prefers a rights-holder-authorized
+Lew Vocal v2 checkpoint with both pinned files installed on the SSD. If those
+files are absent or fail verification, it uses the original Apollo checkpoint
+by JusperLee under CC BY-SA 4.0. V3 can run MossFormer2 and UniverSR through
+audio.cpp with bounded Metal windows. If the CLI fails or its WAV is invalid,
+the worker emits a warning and restarts the entire model stage in Python.
 
 The worker enforces a positive MPS allocation cap and checks MLX allocator
 peaks against the Metal working set. MLX's allocator limit is advisory, so a

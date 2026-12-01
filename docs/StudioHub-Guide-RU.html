@@ -435,22 +435,22 @@ PY
 <p>Подключите SSD и выполните команду из корня репозитория после базовой установки. <a href="#start">Быстрый старт</a>.</p>
 <div class="snippet"><button class="copy" type="button" hidden>Скопировать</button><pre><code class="language-sh">STUDIOHUB_SSD_ROOT=&quot;/Volumes/Z Slim/StudioHub&quot; Scripts/setup_v3_deps.sh
 </code></pre></div>
-<p>Скрипт готовит зависимости V3 и устанавливает <code>bin/studio-stretch-cli</code> и <code>bin/studio-preset-render-cli</code> на SSD. Статусы <code>studio-stretch-cli</code> и опционального <code>audio-cli</code> видны в <strong>Settings → SSD Accelerators</strong>. Веса готовятся отдельно на том же SSD. Профили Voice Lab находятся в <code>models/voice_lab/profiles/&lt;profile_id&gt;/</code>. Каждый манифест привязан к конкретной стадии, версии, лицензии, контрольной сумме и замеру памяти на M1 Pro. Voice Lab подскажет, если выбранный профиль отсутствует. <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/studio_worker/voice_lab/README.md#ssd-profiles">Профили Voice Lab</a>.</p>
+<p>Скрипт готовит зависимости V3 и устанавливает <code>bin/studio-stretch-cli</code> и <code>bin/studio-preset-render-cli</code> на SSD. Статусы <code>studio-stretch-cli</code> и <code>audio-cli</code> видны в <strong>Settings → SSD Accelerators</strong>. Voice Lab загружает недостающие веса на SSD при первом рендере и записывает замеры памяти в <code>models/voice_lab/measurements/</code>. Через <code>models/voice_lab/profiles/</code> можно добавить собственные проверенные веса и адаптеры. <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/studio_worker/voice_lab/README.md#ssd-profiles">Модели Voice Lab на SSD</a>.</p>
 <p>Для поддерживаемых GGUF-профилей можно дополнительно собрать <code>audio.cpp</code>. Команда ниже требует CMake и инструментов Metal из Xcode. Она ставит <code>bin/audio-cli</code> и скачивает только выбранный пакет в <code>models/gguf/</code>.</p>
 <div class="snippet"><button class="copy" type="button" hidden>Скопировать</button><pre><code class="language-sh">STUDIOHUB_SSD_ROOT=&quot;/Volumes/Z Slim/StudioHub&quot; \
   Scripts/setup_audio_cpp.sh --download-models universr
 </code></pre></div>
 <p>Выберите режим в <strong>Settings → AI Models → License Mode</strong>. <strong>Personal / Camp (Max Quality)</strong> показывает оба лицензионных уровня. <strong>Commercial Safe Only</strong> оставляет профили с подтверждёнными разрешительными условиями для всех используемых частей, включая исходные и конвертированные веса, голос и автоматические замены. Задачи в очереди получают текущий режим при отправке. Уже запущенная задача использует режим, с которым её отправили. При <code>license_tier_blocked</code> выберите доступный профиль и проверьте условия его конкретных файлов. Для голоса используйте свой материал или запись, на которую у вас есть разрешение. <a href="https://github.com/antelope23/StudioHub/blob/main/SPEC_V3.md#6-лицензионная-матрица-и-режимы">Лицензионная матрица</a>, <a href="https://github.com/antelope23/StudioHub/blob/main/THIRD_PARTY_NOTICES.md">источники и атрибуция</a>.</p>
-<p>Офлайн-задачи идут последовательно и ждут освобождения входа записи DAW. После завершения нажмите <strong>Reveal Output in Finder</strong>. Успешные задания V3 публикуются в <code>outputs/v3/&lt;job_uuid&gt;/</code>. При <code>unsupported_backend</code> проверьте файлы и манифест выбранного профиля. При <code>memory_budget_exceeded</code> проверьте наличие профиля с замером для выбранного режима и размера входа.</p>
+<p>Офлайн-задачи идут последовательно и ждут освобождения входа записи DAW. После завершения нажмите <strong>Reveal Output in Finder</strong>. Успешные задания V3 публикуются в <code>outputs/v3/&lt;job_uuid&gt;/</code>.</p>
 <h3 id="v3-suno">Suno Rescue и сухой лид</h3>
 <ol>
 <li>В <strong>Suno Rescue</strong> откройте WAV припева и выберите <strong>Suno Spectral Rescue</strong>. Из полного микса StudioHub выделит вокальную шину, разделит лид и бэки, уберёт часть отражений и обработает лид через Apollo и UniverSR. Для уже выделенного вокала включите <strong>Source is a separated vocal</strong>. После <strong>Run Rescue</strong> для полного микса получите совмещённые <code>vocals_lead.wav</code>, <code>vocals_backing.wav</code> и <code>instrumental.wav</code> на 48 кГц.</li>
 <li>Начните с <strong>De-Sand 12 kHz</strong> для песка и шипящего верха. Вариант <strong>Heavy 8 kHz</strong> срезает больше исходного верха перед восстановлением. UniverSR синтезирует верхнюю полосу. Сравните согласные, дыхание и яркость с исходником на коротком фрагменте. CPU-рендер UniverSR на M1 Pro может занимать несколько минут на 10 секунд моно.</li>
 <li>Для смены тембра выберите <strong>Dry Lead Extract</strong>. Karaoke и DeReverb подготовят моно <code>vocals_lead.wav</code>. Опциональный <strong>DeEffect</strong> помогает с остатками эха и дублей при допустимой лицензии. Нажмите <strong>Send dry lead to Voice Lab</strong> у результата, чтобы взять этот WAV как исходную партию. Для разговорной речи и сухого рэпа предусмотрен отдельный <strong>Dry Rap/Speech Rescue</strong> с MossFormer2. Для пропетого припева используйте один из двух режимов очистки лида.</li>
 </ol>
-<p>Для полного микса подготовьте разрешённую правообладателем версию Viperx 1297 в <code>models/studiohub/viperx-1297/</code>. Для Apollo в Metal можно добавить <code>apollo</code> к списку моделей в команде <code>setup_audio_cpp.sh --download-models</code>. Если Metal-профиль недоступен, для Python-пути нужны локальные разрешённые файлы Lew Apollo Vocal v2 в <code>models/suno-rescue/apollo_vocal_lew/</code>. Остальные опубликованные веса Rescue могут загружаться в кэш SSD при первом рендере. Локальный DeReverb использует checkpoint anvuew. MVSep Team указан в каталоге как облачный вариант. <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/presets/models.json">Манифест Viperx</a>, <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/presets/models_suno_rescue.json">манифест Suno Rescue</a>.</p>
+<p>Для полного микса подготовьте разрешённую правообладателем версию Viperx 1297 в <code>models/studiohub/viperx-1297/</code>. Apollo работает через Python в FP32 с окнами по 10 секунд и перекрытием 4 секунды. Worker использует проверенные локальные файлы Lew Apollo Vocal v2, если они есть на SSD, или загружает оригинальный Apollo JusperLee. Локальный DeReverb использует checkpoint anvuew. MVSep Team указан в каталоге как облачный вариант. <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/presets/models.json">Манифест Viperx</a>, <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/presets/models_suno_rescue.json">манифест Suno Rescue</a>.</p>
 <h3 id="v3-voice">Voice Lab и Folk / Cossack Choir (Казачий хор)</h3>
-<p>В <strong>Voice &amp; Choir Lab → Voice Conversion</strong> загрузите исходную партию в <strong>Dry vocal WAV</strong> и короткий сухой референс тембра в <strong>Short reference WAV</strong>. Для RVC-MLX укажите <strong>SSD voice checkpoint</strong>. Совместимый файл <code>.pth</code> и его <code>manifest.json</code> лежат в <code>models/rvc_voices/&lt;voice_id&gt;/</code>. Выбор модели запускает только те стадии, для которых на SSD есть подходящие профили.</p>
+<p>В <strong>Voice &amp; Choir Lab → Voice Conversion</strong> загрузите исходную партию в <strong>Dry vocal WAV</strong> и короткий сухой референс тембра в <strong>Short reference WAV</strong>. Для RVC-MLX выберите совместимый файл <code>.pth</code> из <code>models/rvc_voices/</code> в поле <strong>SSD voice checkpoint</strong>. Манифест голоса позволяет указать кодировщик и рабочий диапазон F0.</p>
 <div class="table-scroll v3-models" tabindex="0" role="region" aria-label="Модели Voice Lab"><table>
 <thead>
 <tr>
@@ -463,22 +463,22 @@ PY
 <tr>
 <td><strong>YingMusic-SVC Max</strong></td>
 <td>Перенести тембр на выразительную пропетую партию без обучения нового голоса. Базовый вокодер BigVGAN v2 работает на 44,1 кГц.</td>
-<td>Короткий WAV-референс и профили YingMusic. Уровень Personal/Camp.</td>
+<td>Короткий WAV-референс. Уровень Personal/Camp.</td>
 </tr>
 <tr>
 <td><strong>SoulX-Singer Clean</strong></td>
 <td>Перенести тембр на чистый лид с контуром F0. SoulX обрабатывает голос на 24 кГц, затем UniverSR поднимает частоту до 48 кГц.</td>
-<td>Короткий WAV-референс и соответствующие профили SoulX и UniverSR. Может быть доступен в Commercial Safe Only.</td>
+<td>Короткий WAV-референс. Доступен в Commercial Safe Only.</td>
 </tr>
 <tr>
 <td><strong>RVC-MLX 48k</strong></td>
 <td>Использовать уже подготовленный голос с родной частотой 48 кГц.</td>
-<td>Голос 48 кГц с RefineGAN или TITAN, подходящий ContentVec или SPIN и профили всех стадий. Текущий каталог относит маршрут к Personal/Camp.</td>
+<td>Голос 48 кГц с RefineGAN или TITAN и ContentVec. Для SPIN укажите совместимый профиль. Уровень Personal/Camp.</td>
 </tr>
 <tr>
 <td><strong>Seed-VC</strong></td>
 <td>Начать с короткого референса и при необходимости адаптировать модель к тембру исполнителя.</td>
-<td>В <strong>Few-Shot Fine-Tune</strong> добавьте 60–300 секунд сухих <strong>Training WAVs</strong>. Режим использует 200 шагов по умолчанию. Нужен профиль обучения. Уровень Personal/Camp.</td>
+<td>В <strong>Few-Shot Fine-Tune</strong> добавьте 60–300 секунд сухих <strong>Training WAVs</strong>. Режим использует 200 шагов по умолчанию. Уровень Personal/Camp.</td>
 </tr>
 </tbody>
 </table></div>
@@ -498,7 +498,7 @@ PY
 <ol>
 <li>Откройте моно WAV в <strong>Pitch Editor</strong>. Редактор показывает нотные блоки и измеренную кривую высоты. Для локального анализа без контура SwiftF0 доступен YIN.</li>
 <li>Перетащите блок вверх или вниз для изменения ноты. Удерживайте <strong>Option</strong> для плавного сдвига. Передвиньте край блока, чтобы поправить длительность. Проверьте тональность из Beat Finder и нажмите <strong>Snap to Key</strong> для выбранной ноты или всех незаблокированных нот при пустом выделении.</li>
-<li>Используйте <strong>Preview</strong> для проверки правок и регуляторы формант и уровня для локального прослушивания. <strong>HQ Neural Bounce</strong> доступен, когда высота озвученной ноты сдвинута больше чем на два полутона. Для рендера нужен установленный профиль <strong>SoulX-Singer Clean</strong>. Worker пересинтезирует исходник по отредактированной кривой F0, применяет временную карту и сохраняет <code>pitch_bounce.wav</code> на SSD. <a href="https://github.com/antelope23/StudioHub/blob/main/Packages/StudioPitchEditor/README.md">Контракты Pitch Editor</a>.</li>
+<li>Используйте <strong>Preview</strong> для проверки правок и регуляторы формант и уровня для локального прослушивания. <strong>HQ Neural Bounce</strong> доступен, когда высота озвученной ноты сдвинута больше чем на два полутона. <strong>SoulX-Singer Clean</strong> пересинтезирует исходник по отредактированной кривой F0, применяет временную карту и сохраняет <code>pitch_bounce.wav</code> на SSD. <a href="https://github.com/antelope23/StudioHub/blob/main/Packages/StudioPitchEditor/README.md">Контракты Pitch Editor</a>.</li>
 </ol>
 <h3 id="v3-creative">Creative AI</h3>
 <ul>

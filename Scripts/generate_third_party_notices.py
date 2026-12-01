@@ -119,7 +119,7 @@ def voice_and_matcher_assets(inventory):
     voice_lab = read_json(CATALOG / "models_voice_lab.json")
     for model_id, model in voice_lab["models"].items():
         metadata = inventory["voice_profiles"][model_id]
-        yield dict(metadata, artifact="Installed profile set", version="From installed SSD manifests",
+        yield dict(metadata, artifact="Built-in stages and optional profile overrides", version="See the Voice Lab asset catalog",
                    source=model.get("weights_source", model["source"]), license=model["license"], group="models")
 
     afx = read_json(ROOT / "Worker/studio_worker/mix_matcher/afx-rep.manifest.json")
@@ -165,6 +165,7 @@ def generate():
         "",
         "The app and its Audio Units ship the native and adapted components listed below. The setup scripts provision",
         "runtime distributions on the external SSD. The model catalogs describe downloadable or locally installed assets.",
+        "Voice Lab's built-in stages use the pinned [SSD assets](Worker/presets/voice_lab_assets.json).",
         "An installed profile records its exact files, SHA-256 values and terms. Wheel-specific and transitive license",
         "texts are supplied with the installed distributions. An attributed publisher identifies a source when the",
         "release does not name a separate copyright holder. `LicenseRef-Unpublished` records unverified or unpublished terms.",

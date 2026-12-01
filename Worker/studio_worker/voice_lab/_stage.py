@@ -34,6 +34,8 @@ def _driver(job):
     if (model, stage, backend) == ("rmvpe", "pitch", "pytorch_cpu"):
         return drivers.rmvpe
     if model == RVC:
+        if stage == "inspect" and backend == "pytorch_cpu":
+            return rvc.inspect
         if stage == "content":
             encoder = job["params"]["encoder"]
             if encoder == "ContentVec" and backend == "mlx":
@@ -74,7 +76,7 @@ class ModelMemory:
 
             self.torch = torch
             torch.set_default_dtype(torch.float32)
-            torch.set_num_threads(1)
+            torch.set_num_threads(4 if backend == "pytorch_cpu" else 1)
             if backend == "pytorch_mps":
                 if not torch.backends.mps.is_available():
                     drivers.unsupported("This profile requires PyTorch MPS.")
@@ -116,6 +118,11 @@ def _execute(job):
 
     volume = Volume(os.environ["STUDIOHUB_SSD_ROOT"])
     stage_dir = volume.path(Path.cwd())
+    files = job["files"]
+    paths = [volume.path(path) for path in files.get("libraries", ())]
+    if source := files.get("source"):
+        paths.insert(0, volume.path(source))
+    sys.path[:0] = [str(path) for path in paths]
     guard = ModelMemory(job)
 
     def deny_nested_process(event, _args):
@@ -130,9 +137,6 @@ def _execute(job):
         guard.check()
 
     job["checkpoint"] = checkpoint
-    source = job["files"].get("source")
-    if source:
-        sys.path.insert(0, source)
     load = _driver(job)
     if job["model_id"] == RVC and job["stage"] in ("acoustic", "vocoder"):
         job["rvc_config"] = rvc.check_checkpoint(job["params"]["weights"])

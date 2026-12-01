@@ -55,6 +55,7 @@ struct HALObservations {
             if hal.objectExists(property.object) { observation?.remove() }
         }
         for property in properties where watches[property] == nil {
+            guard hal.objectExists(property.object) else { continue }
             nextID &+= 1
             let id = nextID
             if let observation = try? hal.listen(to: property, queue: queue, change: { change(property, id) }) {
@@ -84,17 +85,16 @@ extension CoreAudioHAL {
     }
 
     func processExpectsOutput(_ process: AudioObjectID) -> Bool {
-        guard (try? property(process, kAudioProcessPropertyIsRunning, initial: UInt32(0))) == 1 else { return false }
+        guard objectExists(process),
+              (try? property(process, kAudioProcessPropertyIsRunning, initial: UInt32(0))) == 1 else { return false }
         return (try? objectIDs(process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput))
             .map { !$0.isEmpty } ?? false
     }
 
     func objectExists(_ object: AudioObjectID) -> Bool {
+        guard object != kAudioObjectUnknown else { return false }
         var address = halAddress(kAudioObjectPropertyClass)
-        var size = UInt32(MemoryLayout<AudioClassID>.size)
-        var kind: AudioClassID = 0
-        let status = AudioObjectGetPropertyData(object, &address, 0, nil, &size, &kind)
-        return status != kAudioHardwareBadObjectError && status != kAudioHardwareBadDeviceError
+        return AudioObjectHasProperty(object, &address)
     }
 
     func listen(to property: HALProperty, queue: DispatchQueue, change: @escaping @Sendable () -> Void) throws

@@ -1,6 +1,7 @@
 """Release 3 voice conversion, few-shot adaptation and choir job orchestration."""
 
 import json
+from hashlib import sha256
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ from ..release3.contracts import V3Artifact
 from .audio import (SAMPLE_RATE, ChunkPlan, has_reverb_tail, normalize, phase_correlation,
                     pre_filter, read_mono, resample, stereo_bus, studio_post_dsp, write_wav)
 from .choir import ChoirPart, articulation, choir_parts, layer_f0, parse_chords, parse_key
+from .bootstrap import SOULX
 from .models import RVC, SEED, Engine, Registry, RVCVoice, VoiceLabError, check_license
 from .pitch import F0_RATE, SweetspotAnalyzer, VocalRange, mask_f0, merge_f0, sample_f0, whisper_gain
 from .post import render_preset
@@ -67,17 +69,43 @@ def _bind_voice(catalog, runtime, model, options):
         return Voice(model, reference=_file(options.get("reference"), wav=True))
     declared = options.get("voice_id")
     checkpoint = options.get("checkpoint")
+    root = runtime.volume.path(model.data["voice_directory"])
     if checkpoint is not None:
         checkpoint = runtime.volume.path(_file(checkpoint))
-        if checkpoint.parent.parent != runtime.volume.path(model.data["voice_directory"]):
-            raise ValueError("RVC .pth files must belong to an installed SSD voice manifest.")
-        if declared is not None and declared != checkpoint.parent.name:
+        if (not checkpoint.is_relative_to(root) or not 1 <= len(checkpoint.relative_to(root).parts) <= 2
+                or checkpoint.suffix.lower() != ".pth"):
+            raise ValueError("Choose a .pth checkpoint in the SSD models/rvc_voices directory.")
+        voice_name = checkpoint.stem if checkpoint.parent == root else checkpoint.parent.name
+        if declared is not None and declared != voice_name:
             raise ValueError("RVC checkpoint and voice_id do not identify the same voice.")
-        declared = checkpoint.parent.name
+        declared = voice_name
+        if checkpoint.parent == root or not runtime.volume.path(checkpoint.parent / "manifest.json").is_file():
+            return Voice(model, rvc=_local_voice(catalog, runtime, checkpoint, options))
+    elif isinstance(declared, str) and Path(declared).name == declared:
+        local = runtime.volume.path(root / f"{declared}.pth")
+        if local.is_file() and not runtime.volume.path(root / declared / "manifest.json").is_file():
+            return Voice(model, rvc=_local_voice(catalog, runtime, local, options))
     rvc = catalog.rvc_voice(runtime.volume, declared, options, runtime.commercial_safe_only)
     if checkpoint is not None and rvc.weights != checkpoint:
         raise ValueError("RVC checkpoint does not match the manifest.")
     return Voice(model, rvc=rvc)
+
+
+def _local_voice(catalog, runtime, checkpoint, options):
+    index = runtime.volume.path(checkpoint.with_suffix(".index"))
+    digest = sha256(str(checkpoint.relative_to(runtime.volume.root)).encode()).hexdigest()[:16]
+    with TemporaryDirectory(prefix="rvc-voice-", dir=runtime.work_dir, ignore_cleanup_errors=True) as scratch:
+        directory = Path(scratch)
+        output = directory / "voice.json"
+        runtime.run(RVC, "inspect", [{"output": output}], {"weights": checkpoint}, directory,
+                    seconds=10, sample_rate=SAMPLE_RATE, backends=("pytorch_cpu",))
+        with output.open(encoding="utf-8") as file:
+            details = json.load(file)
+    if options.get("encoder", "ContentVec") != "ContentVec":
+        raise ValueError("For a custom encoder, specify the voice's encoder in its manifest.")
+    rates = catalog.rvc_rates(options)
+    return RVCVoice(id=f"local-{digest}", weights=checkpoint, index=index if index.is_file() else None,
+                    encoder="ContentVec", vocoder=details["vocoder"], vocal_range=None, **rates)
 
 
 def _options(request, runtime):
@@ -257,6 +285,9 @@ class RenderStages:
         return [self.runtime.volume.path(task["output"]) for task in tasks]
 
     def native_lead(self, voice, source, directory):
+        model_id = "soulx-singer" if voice.model.id == SOULX else SEED
+        if not self.runtime.prepare_native(model_id):
+            return None
         rate = voice.model.sample_rate_hz
         reference = read_mono(voice.reference, rate)
         path = write_wav(directory / "reference.wav", reference[:10 * rate], rate)
@@ -265,21 +296,24 @@ class RenderStages:
         for i, job in enumerate(jobs):
             converted = directory / f"soulx-{i:04}.wav"
             seed = (self.options.seed + i) % 2**32
-            audio_cpp_bridge(self.runtime.ctx, operation="voice_conversion", model_id="soulx-singer",
+            audio_cpp_bridge(self.runtime.ctx, operation="singing_voice_conversion", model_id=model_id,
                              input_path=job["input"], output_path=converted, reference_path=path,
                              request_options={"seed": seed}, on_progress=lambda fraction: _progress(
-                                 self.runtime.ctx, "soulx", .08 + .12 * (i + fraction) / len(jobs),
+                                 self.runtime.ctx, "synthesis", .08 + .12 * (i + fraction) / len(jobs),
                                  completed_chunks=i, total_chunks=len(jobs)))
             info = sf.info(converted)
             audio = read_mono(converted, rate)
             # The SVC decoder quantizes its output to 50 Hz frames.
-            if info.samplerate != rate or info.channels != 1 or abs(len(audio) - job["frames"]) > rate // 50:
-                raise VoiceLabError("stage_failed", "SoulX returned the wrong rate or padded chunk size.")
+            if info.samplerate != rate or info.channels != 1 or abs(len(audio) - job["frames"]) > rate // 25:
+                error = VoiceLabError("unsupported_backend", f"{voice.model.id} returned an unexpected WAV format or length.")
+                self.runtime.fallback_native(model_id, error)
+                return None
             padded = np.pad(audio, (0, max(0, job["frames"] - len(audio))))[:job["frames"]]
             write_wav(converted, padded, rate)
             enhanced.append({"input": converted, "seed": seed, "output_rate": SAMPLE_RATE,
                              "frames": SAMPLE_RATE * self.seconds})
-        blocks = self._batch(voice.model, "universr", enhanced, {}, directory, ".wav")
+        blocks = (self._batch(voice.model, "universr", enhanced, {}, directory, ".wav")
+                  if "universr" in voice.model.stages else [item["input"] for item in enhanced])
         return ChunkPlan(SAMPLE_RATE, len(source), self.seconds).join(read_mono(block) for block in blocks)
 
     def convert(self, voice, source, pitch, references, directory, random_seed, adapted):
@@ -359,7 +393,7 @@ class RenderStages:
         checkpoint = training / "ft_model.pth"
         self.runtime.run(SEED, "train", [{"examples": examples, "output": checkpoint}],
                          {"steps": self.options.few_shot_steps, "seed": self.options.seed}, training,
-                         seconds=self.seconds, sample_rate=model.sample_rate_hz, backends=("pytorch_mps",))
+                         seconds=self.seconds, sample_rate=model.sample_rate_hz)
         return self.runtime.volume.path(checkpoint)
 
 
@@ -387,17 +421,17 @@ def _render(request, runtime, options, directory, published):
     source = normalize(filtered)
     native = None
     first = options.voices[0]
-    if (hasattr(ctx, "request") and first.model.id == "soulx-singer-svc" and not options.choir
-            and "f0_backend" not in request.options and not options.source_air):
+    # Native SVC accepts a scalar transposition. Choir, edited F0 and training
+    # use the split stages, which consume the actual per-frame pitch contour.
+    if (hasattr(ctx, "request") and first.model.id in (SOULX, SEED) and not options.choir
+            and "f0_backend" not in request.options and not options.source_air and not options.few_shot_inputs):
         native_dir = directory / "native-lead"
         native_dir.mkdir()
         try:
-            _progress(ctx, "soulx", .08)
+            _progress(ctx, "synthesis", .08)
             native = stages.native_lead(first, source, native_dir)
         except Exception as error:
-            if getattr(error, "code", None) not in {"unsupported_backend", "license_tier_blocked"}:
-                raise
-            runtime.warning("native_fallback", str(error))
+            runtime.fallback_native("soulx-singer" if first.model.id == SOULX else SEED, error)
     if native is None:
         _progress(ctx, "pitch", .08)
         pitch = stages.pitch(filtered, directory / "lead-pitch")
@@ -414,7 +448,7 @@ def _render(request, runtime, options, directory, published):
     export.mkdir()
     for index, part in enumerate(options.parts):
         runtime.checkpoint()
-        _progress(ctx, "render_layer", .25 + .65 * index / len(options.parts),
+        _progress(ctx, "synthesis", .25 + .65 * index / len(options.parts),
                   completed_models=index, total_models=len(options.parts))
         voice = options.voices[index % len(options.voices)]
         layer_dir = directory / f"layer-{index+1:02}"
@@ -464,7 +498,7 @@ def _render(request, runtime, options, directory, published):
         (export / "voice_layers.json").write_text(json.dumps(metadata, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
         files.append(("voice_layout", "voice_layers.json", "application/json"))
     runtime.checkpoint()
-    _progress(ctx, "ready", .99)
+    _progress(ctx, "export", .99)
     export.rename(published)
     return [V3Artifact(role, published / path, media_type) for role, path, media_type in files]
 

@@ -156,6 +156,7 @@ public actor SessionPassportStore {
         guard Self.isDirectory(ssdRoot) else { throw SessionPassportStoreError.ssdUnavailable }
         // Reopen against the current mount on each operation, including after a disconnect.
         var configuration = Configuration()
+        configuration.qos = .userInitiated
         configuration.busyMode = .timeout(5)
         let index = try DatabaseQueue(path: ssdRoot.appending(path: "SessionPassports.sqlite").path,
                                       configuration: configuration)

@@ -12,7 +12,9 @@ public struct BeatLibrary: Sendable {
             throw CocoaError(.fileReadNoSuchFile)
         }
         let root = ssdRoot.resolvingSymlinksInPath().standardizedFileURL
-        pool = try DatabasePool(path: root.appending(path: "Beats.sqlite").path)
+        var configuration = Configuration()
+        configuration.qos = .userInitiated
+        pool = try DatabasePool(path: root.appending(path: "Beats.sqlite").path, configuration: configuration)
         try Self.makeMigrator().migrate(pool)
         try Self.updateCatalogRoot(root, in: pool)
     }

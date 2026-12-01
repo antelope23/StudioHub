@@ -357,6 +357,20 @@ def test_rvc_inspects_actual_checkpoint_rate_without_loading_weights(tmp_path):
     assert check_checkpoint(checkpoint)[-1] == 48000
 
 
+def test_rvc_converted_weights_cover_list_and_attribute_aliases():
+    import mlx.core as mx
+    import mlx.nn as nn
+
+    from studio_worker.voice_lab.rvc import _load_mlx
+
+    model = nn.Module()
+    model.layer = nn.Linear(2, 2, bias=False)
+    model.layers = [model.layer]
+    _load_mlx(model, {"layer.weight": mx.array([[1.0, 0.0], [0.0, 2.0]])})
+    actual = model.layers[0](mx.array([[3.0, 4.0]]))
+    np.testing.assert_array_equal(np.array(actual), [[3.0, 8.0]])
+
+
 def test_stage_subprocess_inherits_legacy_lock_and_releases_it(tmp_path, monkeypatch):
     from studio_worker.voice_lab import stages
 
@@ -451,15 +465,62 @@ def test_ying_seed_cfg_runs_one_example_per_forward():
     assert torch.equal(result, torch.tensor([[2.0, 4.0, 6.0], [1.0, 3.0, 5.0]]))
 
 
-def test_missing_profile_returns_unsupported_without_artifacts(tmp_path, monkeypatch):
-    from studio_worker.voice_lab import VoiceLabError, run, stages
+def test_swiftf0_bootstraps_without_a_preinstalled_profile(tmp_path, monkeypatch):
+    from studio_worker.release3.contracts import V3JobContext, V3Request
+    from studio_worker.storage import SSD
+    from studio_worker.voice_lab import stages
 
-    request, context, _ = job_paths(tmp_path)
+    request, context, events = job_paths(tmp_path)
+    ctx = V3JobContext(V3Request("voice", "voice_lab", request.input, request.options, True),
+                       SSD(tmp_path), context.work_dir, events.append, lambda: None)
     monkeypatch.setattr(stages, "check_pressure", lambda: None)
-    with pytest.raises(VoiceLabError, match="No admitted Voice Lab profile") as error:
-        run(request, context)
-    assert error.value.code == "unsupported_backend"
-    assert list(context.work_dir.iterdir()) == []
+
+    def execute(_runtime, profile, tasks, _params, _directory):
+        assert ctx.stage_lock_fds
+        assert profile.backend == "onnx_cpu"
+        np.savez(tasks[0]["output"], f0=[260], confidence=[1], time_sec=[0])
+        return {"peak_footprint_bytes": 1000, "peak_gpu_bytes": 0}
+
+    monkeypatch.setattr(stages.Runtime, "_run", execute)
+    output = context.work_dir / "pitch.npz"
+    runtime = stages.Runtime(ctx, True)
+    runtime.run("swiftf0", "pitch", [{"input": request.input, "output": output}], {},
+                context.work_dir, seconds=10, sample_rate=16_000)
+    with np.load(output) as result:
+        assert result["f0"].tolist() == [260]
+
+
+def test_universr_restarts_all_chunks_in_python_after_a_native_abort(tmp_path, monkeypatch):
+    from studio_worker.creative_ai.runtime import CreativeError
+    from studio_worker.release3.audio_cpp_bridge import NATIVE_FALLBACK
+    from studio_worker.voice_lab import stages
+
+    request, ctx, events = job_paths(tmp_path)
+    ctx.request = request
+    runtime = stages.Runtime(ctx, True)
+    monkeypatch.setattr(runtime, "prepare_native", lambda _: "universr" not in runtime.native_unavailable)
+    outputs = [ctx.work_dir / f"enhanced-{index}.wav" for index in range(2)]
+    tasks = [{"input": request.input, "output": file, "output_rate": SR, "frames": 10, "seed": 0} for file in outputs]
+
+    def native(_ctx, *, output_path, **_):
+        if output_path == outputs[0]:
+            sf.write(output_path, np.ones(10, np.float32), SR, subtype="FLOAT")
+        else:
+            ctx.emit({"event": "warning", "code": NATIVE_FALLBACK, "message": "audio-cli exited with status -6"})
+            raise CreativeError(NATIVE_FALLBACK, "audio-cli exited with status -6")
+
+    def python(profile, stages, _params, _directory):
+        assert profile.backend == "pytorch_cpu"
+        for task in stages:
+            assert not task["output"].exists()
+            sf.write(task["output"], np.full(10, .25, np.float32), SR, subtype="FLOAT")
+        return {"peak_footprint_bytes": 1000, "peak_gpu_bytes": 0}
+
+    monkeypatch.setattr(stages, "audio_cpp_bridge", native)
+    monkeypatch.setattr(runtime, "_run", python)
+    runtime.run("universr", "universr", tasks, {}, ctx.work_dir, seconds=10, sample_rate=24_000)
+    assert [event["code"] for event in events] == [NATIVE_FALLBACK]
+    assert all(np.all(sf.read(path, dtype="float32")[0] == .25) for path in outputs)
 
 
 def test_rvc_stage_requires_profile_for_exact_voice_and_index(tmp_path, monkeypatch):

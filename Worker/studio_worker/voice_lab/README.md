@@ -40,10 +40,10 @@ The Release 3 router and dependency setup are part of T3.8.
   beginning of the lead. Omitting `choir_preset` converts one lead.
 - An optional `voices` array supplies sources in part order, cycling through the
   array for additional parts. Use a reference WAV path, an RVC voice ID, or an
-  object with `model_id` and `reference` or `voice_id`. RVC also accepts a `.pth`
-  path matching the SHA-256 pin in its installed voice manifest.
+  object with `model_id` and `reference` or `voice_id`. RVC also accepts a 48 kHz
+  `.pth` inside `models/rvc_voices/`.
 - `f0_backend` defaults to `swiftf0`. Select `rmvpe` for rough or polyphonic stems.
-  `chunk_seconds` defaults to 10 and can take measured integer profiles through 15.
+  `chunk_seconds` defaults to 10 and accepts integer values through 15.
   `seed` controls the repeatable, independent pitch and timing variation.
 - `seed-vc` accepts `few_shot_inputs` with 60–300 seconds of dry WAVs and
   `few_shot_steps` from 100 to 300, default 200. It adapts the Seed-VC acoustic
@@ -65,12 +65,17 @@ follow the same WarpMap and dry export grid. A detected reverb tail emits a warn
 
 ## SSD profiles
 
-Install weights and runtime dependencies into the external SSD environment.
-Before admission, profile the complete stage on the target M1 Pro at the
-declared shape, including optimizer state and working buffers for training.
-The repository supplies the four engine definitions and stage adapters.
-The installed profile directory is `models/voice_lab/profiles/<profile_id>/`.
-Each `manifest.json` describes a single stage.
+Use the Release 3 `.venv` on the external SSD. Voice Lab uses the bundled
+SwiftF0 ONNX model and fetches revision-pinned assets for other models as they
+are needed. The worker emits NDJSON download progress and records the physical
+and accelerator memory measured by successful Python stages in
+`models/voice_lab/measurements/`. Batch size is one with active memory limits
+from the first run.
+
+Optional stage overrides remain under
+`models/voice_lab/profiles/<profile_id>/manifest.json`. Use a profile to select
+your own verified assets or adapter. Measure the complete stage at the
+declared shape, including working buffers and optimizer state where applicable.
 
 | Field | Value |
 | --- | --- |
@@ -78,7 +83,7 @@ Each `manifest.json` describes a single stage.
 | `shape` | `chunk_seconds`, `sample_rate_hz` for the input WAV, `batch_size` equal to 1 |
 | `measured_on` | `device` equal to `Apple M1 Pro`, `unified_memory_bytes` equal to `17179869184`, `macos_version` equal to `26.7.3` |
 | `peak_footprint_bytes`, `peak_gpu_bytes` | Measured peak physical footprint and GPU bytes, recorded separately |
-| `memory_budget_bytes`, `gpu_budget_bytes` | Stage cap defaulting to 4,500,000,000 and limited to 5,000,000,000 bytes. GPU backends require a positive allocator cap where supported |
+| `memory_budget_bytes`, `gpu_budget_bytes` | Stage cap defaulting to 4,500,000,000 and limited to 5,500,000,000 bytes. GPU backends require a positive allocator cap where supported |
 | `license`, `license_tier`, `license_url`, `revision` | Exact license and provenance for the stage |
 | `files` | Map from each file role to `path` relative to SSD root, `sha256`, `revision`, `license`, `license_tier`, `license_url` |
 
@@ -121,13 +126,17 @@ The model gate holds `tmp/studiohub-model.lock` through child exit. A caller
 can expose its descriptor as `ctx.stage_lock_fd` inside `run_stage`. Voice Lab
 also coordinates with the Release 2 lock. On MPS the child sets a positive
 allocator cap before loading weights and runs Torch stages with autocast off.
-The parent checks full process footprint. The native UniverSR CLI uses the
-FP32 GGUF profile with measured Metal usage, using the smaller of the physical
-and Metal caps for the process footprint. The standard SoulX SVC CLI exposes
-an integer pitch shift. Voice Lab uses the split SoulX Python stages to pass
-the external F0 curve. [AudioCPP UniverSR](https://github.com/0xShug0/audio.cpp/blob/main/docs/models/universr.md) [AudioCPP SoulX](https://github.com/0xShug0/audio.cpp/blob/main/docs/models/soulx_singer.md)
+The parent checks full process footprint. SoulX and Seed-VC can render single
+leads through the SSD `audio-cli`. Choir and Pitch Editor use the split Python
+stages to apply each exact F0 curve. UniverSR uses hop-aligned native windows
+of roughly six seconds. A failed native stage emits a warning and restarts
+through Python. [AudioCPP UniverSR](https://github.com/0xShug0/audio.cpp/blob/main/docs/models/universr.md)
+[AudioCPP SoulX](https://github.com/0xShug0/audio.cpp/blob/main/docs/models/soulx_singer.md)
 
-An RVC voice lives in `models/rvc_voices/<voice_id>/`. Its `manifest.json`
+Drop a 48 kHz F0-conditioned ContentVec `.pth` into `models/rvc_voices/` and
+select it in Voice Lab. A matching `.index` beside it enables retrieval. A
+manifest can supply the known vocal range and a compatible custom encoder.
+A manifest-based RVC voice lives in `models/rvc_voices/<voice_id>/`. Its `manifest.json`
 contains `artifact` (a `.pth` filename), `sha256`, `sample_rate_hz` (48000),
 `vocoder` (`RefineGAN` or `TITAN`), `encoder` (`ContentVec` or `SPIN`),
 `f0_range_hz` (10th and 90th percentiles), and its license and provenance.

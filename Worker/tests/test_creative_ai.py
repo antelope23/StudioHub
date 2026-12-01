@@ -2,6 +2,7 @@ import fcntl
 import hashlib
 import json
 import os
+import struct
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -296,6 +297,42 @@ def test_audio_cpp_missing_binary_or_model_is_fallback(job):
     assert [event["code"] for event in job.events] == ["unsupported_backend", "unsupported_backend"]
 
 
+@pytest.mark.parametrize(("script", "stale_weights", "message"), [
+    pytest.param("#!/bin/sh\nexit 7\n", False, "status 7", id="exit-7"),
+    pytest.param('#!/bin/sh\nulimit -c 0\nkill -ABRT "$$"\n', False, "status -6", id="sigabrt"),
+    pytest.param("#!/bin/sh\nexit 0\n", False, "Invalid float WAV", id="missing-output"),
+    pytest.param("#!/bin/sh\nexit 0\n", True, "SHA-256 mismatch", id="stale-gguf"),
+    pytest.param("not executable code", False, "could not start", id="bad-executable"),
+    pytest.param("#!/missing/audio-cli-interpreter\n", False, "could not start", id="missing-interpreter"),
+])
+def test_audio_cpp_failed_render_warns_once_and_leaves_no_output(job, monkeypatch, script, stale_weights, message):
+    source = wave(job.ssd_root / "source.wav", rate=44_100)
+    binary = job.ssd_root / "bin" / "audio-cli"
+    binary.parent.mkdir()
+    binary.write_text(script)
+    binary.chmod(0o755)
+    model = job.ssd_root / "models" / "gguf" / "apollo"
+    model.mkdir(parents=True)
+    gguf = b"GGUF" + b"\x03\x00\x00\x00"
+    (model / "model.gguf").write_bytes(gguf + b"stale" if stale_weights else gguf)
+    catalog = bridge.read_catalog()
+    catalog["models"]["apollo"]["weights"] = {"apollo.gguf": hashlib.sha256(gguf).hexdigest()}
+    monkeypatch.setattr(bridge, "read_catalog", lambda: catalog)
+    monkeypatch.setattr(memory, "memory_pressure", lambda: 1)
+    monkeypatch.setattr(memory, "process_footprint", lambda pid: 1_000_000)
+    monkeypatch.setattr(memory, "recommended_working_set", lambda mx: 12_713_115_648)
+
+    with pytest.raises(creative_ai.CreativeError, match=message) as raised:
+        bridge.audio_cpp_bridge(job, operation="restore", model_id="apollo", input_path=source,
+                                output_path=job.work_dir / "restored.wav")
+
+    assert raised.value.code == "native_fallback"
+    warnings = [event for event in job.events if event["event"] == "warning"]
+    assert len(warnings) == 1 and warnings[0]["code"] == "native_fallback"
+    assert message in warnings[0]["message"]
+    assert not list(job.work_dir.iterdir())
+
+
 def test_audio_cpp_passes_argv_and_translates_trace_in_registered_stage(job, monkeypatch):
     source = wave(job.ssd_root / "Beats" / "source with spaces.wav", rate=44_100)
     binary = job.ssd_root / "bin" / "audio-cli"
@@ -360,15 +397,24 @@ def test_universr_native_bridge_preserves_frame_grid_after_istft(job, monkeypatc
     catalog = bridge.read_catalog()
     catalog["models"]["universr"]["weights"] = {"universr.gguf": hashlib.sha256(gguf).hexdigest()}
     monkeypatch.setattr(bridge, "read_catalog", lambda: catalog)
+    samples = np.linspace(-0.2, 0.2, 479_744, dtype="<f4")
 
     def native(argv, **_):
-        cli_output = argv[argv.index("--out") + 1]
-        sf.write(cli_output, np.zeros(479_744, np.float32), 48_000, subtype="FLOAT")
+        cli_output = Path(argv[argv.index("--out") + 1])
+        # Match the CLI's float WAV format, including its 18-byte fmt chunk.
+        fmt = struct.pack("<4sIHHIIHHH", b"fmt ", 18, 3, 1, 48_000, 48_000 * 4, 4, 32, 0)
+        fact = struct.pack("<4sII", b"fact", 4, len(samples))
+        data = struct.pack("<4sI", b"data", samples.nbytes)
+        size = 4 + len(fmt) + len(fact) + len(data) + samples.nbytes
+        cli_output.write_bytes(struct.pack("<4sI4s", b"RIFF", size, b"WAVE") + fmt + fact + data + samples.tobytes())
 
     monkeypatch.setattr(bridge, "run_child", native)
     rendered = bridge.audio_cpp_bridge(job, operation="super_resolution", model_id="universr",
                                        input_path=source, output_path=job.work_dir / "enhanced.wav")
-    assert sf.info(rendered).frames == 480_000
+    audio, rate = sf.read(rendered, dtype="float32")
+    assert rate == 48_000 and len(audio) == 480_000
+    np.testing.assert_array_equal(audio[:len(samples)], samples)
+    np.testing.assert_array_equal(audio[len(samples):], np.zeros(256, dtype=np.float32))
 
 
 def test_catalog_records_revisions_and_weight_licenses():

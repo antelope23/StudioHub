@@ -520,6 +520,10 @@
       "attribution": "baicai1145/pymss is the distribution mirror. Its Apache-2.0 tag is repository metadata. The individual checkpoint terms are unverified.",
       "license_source": "https://huggingface.co/baicai1145/pymss/blob/f3c5a5bfaa6e172cced1fb9c66ff8c3f8487acb3/README.md"
     },
+    "apollo_original": {
+      "holder": "Kai Li and Yi Luo",
+      "attribution": "JusperLee publishes the original checkpoint used by the Suno Rescue Python backend."
+    },
     "apollo_vocal_lew": {
       "holder": "Lew (checkpoint), deton24 (publisher), Apollo by Kai Li and Yi Luo",
       "attribution": "Release 2.0 leaves the checkpoint terms unverified. The original Apollo project is CC-BY-SA-4.0."

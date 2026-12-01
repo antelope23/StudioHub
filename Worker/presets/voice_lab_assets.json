@@ -1,0 +1,190 @@
+{
+  "rmvpe": {
+    "license": "MIT AND LicenseRef-Unpublished",
+    "license_tier": "personal_research_only",
+    "files": {
+      "weights": {
+        "url": "https://huggingface.co/Soul-AILab/SoulX-Singer-Preprocess/resolve/83dc50289d22a81b1e9998f5b9e111aef7c1fdcd/rosvot/rmvpe/model.pt",
+        "sha256": "19dc1809cf4cdb0a18db93441816bc327e14e5644b72eeaae5220560c6736fe2"
+      }
+    }
+  },
+  "soulx": {
+    "license": "Apache-2.0",
+    "license_tier": "commercial_safe",
+    "files": {
+      "source": {
+        "url": "https://codeload.github.com/Soul-AILab/SoulX-Singer/zip/81aeb3ae772c70093c3de74dc23c92d983801ae4",
+        "sha256": "5d7fa6f357a6ab52ee7606e9a6e9e4d58608dd767b81a4d31e90d3d5ad68b6d9",
+        "filename": "81aeb3ae772c70093c3de74dc23c92d983801ae4.zip"
+      },
+      "weights": {
+        "url": "https://huggingface.co/Soul-AILab/SoulX-Singer/resolve/40493ad90286056c7a9095035164434a79daa8c9/model-svc.pt",
+        "sha256": "38e72d9e15be6eef3cc937daaf81421a7b5b546816786530bb9aa346cee5d43c"
+      },
+      "config": {
+        "url": "https://huggingface.co/Soul-AILab/SoulX-Singer/resolve/40493ad90286056c7a9095035164434a79daa8c9/config.yaml",
+        "sha256": "d164c978dde6f57e1075bc21ef5f9b7b27895267f35b735cebe863418492be38"
+      }
+    }
+  },
+  "whisper-base": {
+    "license": "Apache-2.0",
+    "license_tier": "commercial_safe",
+    "files": {
+      "weights": {
+        "url": "https://huggingface.co/openai/whisper-base/resolve/e37978b90ca9030d5170a5c07aadb050351a65bb/model.safetensors",
+        "sha256": "07cadb9f25677c8d50df603e66a98fbd842cce45047139baeb16e6219a1e807b"
+      },
+      "config": {
+        "url": "https://huggingface.co/openai/whisper-base/resolve/e37978b90ca9030d5170a5c07aadb050351a65bb/config.json",
+        "sha256": "a153c53883a6799b6f056b4a8d1a515c9926d03994682ba88a7616618d7da0c1"
+      },
+      "features": {
+        "url": "https://huggingface.co/openai/whisper-base/resolve/e37978b90ca9030d5170a5c07aadb050351a65bb/preprocessor_config.json",
+        "sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666"
+      }
+    }
+  },
+  "yingmusic": {
+    "license": "MIT AND CC-BY-NC-4.0",
+    "license_tier": "personal_research_only",
+    "files": {
+      "source": {
+        "url": "https://codeload.github.com/GiantAILab/YingMusic-SVC/zip/4974a80c6044c4557059548409379f6365129f88",
+        "sha256": "7e5b6972d39103ec7e419694751ba0443544d8ea77f9118e89b7e50c01c59803",
+        "filename": "4974a80c6044c4557059548409379f6365129f88.zip"
+      },
+      "weights": {
+        "url": "https://huggingface.co/GiantAILab/YingMusic-SVC/resolve/da6b73938afeb7ede4c8d93ef007af2abb04ef49/YingMusic-SVC-full.pt",
+        "sha256": "8e4b83e18669b046be79e7c6a979ad33f162d2a75c40213d998ad5687d7c6054"
+      }
+    }
+  },
+  "seed": {
+    "license": "GPL-3.0-only",
+    "license_tier": "personal_research_only",
+    "files": {
+      "source": {
+        "url": "https://codeload.github.com/Plachtaa/seed-vc/zip/51383efd921027683c89e5348211d93ff12ac2a8",
+        "sha256": "72a27a1d20efec1489041eac2854e3e1c9c23d650ac15900821ad3ab367f0290",
+        "filename": "51383efd921027683c89e5348211d93ff12ac2a8.zip"
+      },
+      "weights": {
+        "url": "https://huggingface.co/Plachta/Seed-VC/resolve/257283f9f41585055e8f858fba4fd044e5caed6e/DiT_seed_v2_uvit_whisper_base_f0_44k_bigvgan_pruned_ft_ema_v2.pth",
+        "sha256": "42aef93ffe65857c840d270252fa040f7ba04514945ec460f3ac1ac2a96de684"
+      }
+    }
+  },
+  "campplus": {
+    "license": "Apache-2.0",
+    "license_tier": "commercial_safe",
+    "files": {
+      "weights": {
+        "url": "https://huggingface.co/funasr/campplus/resolve/e4b6ede7ce16997aff4ae69fbca1f0175e2afede/campplus_cn_common.bin",
+        "sha256": "3388cf5fd3493c9ac9c69851d8e7a8badcfb4f3dc631020c4961371646d5ada8"
+      }
+    }
+  },
+  "bigvgan": {
+    "license": "MIT",
+    "license_tier": "commercial_safe",
+    "files": {
+      "weights": {
+        "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/95a9d1dcb12906c03edd938d77b9333d6ded7dfb/bigvgan_generator.pt",
+        "sha256": "d9fe7ec6bd0b44ed9d66973d5012d8181c1570b01e5c72df51973e241dccd357"
+      },
+      "config": {
+        "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/95a9d1dcb12906c03edd938d77b9333d6ded7dfb/config.json",
+        "sha256": "65b7f487bfaf15256056a75f6667ef5f640214c981922a111927873705ea4ddb"
+      }
+    }
+  },
+  "rvc": {
+    "license": "LicenseRef-Unpublished",
+    "license_tier": "personal_research_only",
+    "files": {
+      "source": {
+        "url": "https://codeload.github.com/Acelogic/Retrieval-based-Voice-Conversion-MLX/zip/eec7791a59eb09d0f56f1189df55e9852848e692",
+        "sha256": "4a149a48014d1faa9f498ef4eca69ee6c38bf8a8b279d93ccb947f94172455d3",
+        "filename": "eec7791a59eb09d0f56f1189df55e9852848e692.zip"
+      }
+    }
+  },
+  "contentvec": {
+    "license": "LicenseRef-Unpublished",
+    "license_tier": "personal_research_only",
+    "files": {
+      "weights": {
+        "url": "https://huggingface.co/IAHispano/Applio/resolve/c5334d9fa3ce00abe8551c6ff7a56cdfa1a0ce55/Resources/embedders/contentvec/pytorch_model.bin",
+        "sha256": "d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e"
+      }
+    }
+  },
+  "soulx-libraries": {
+    "license": "Apache-2.0",
+    "license_tier": "commercial_safe",
+    "files": {
+      "transformers": {
+        "url": "https://files.pythonhosted.org/packages/d9/b7/98f821d70102e2d38483bbb7013a689d2d646daa4495377bc910374ad727/transformers-4.41.2-py3-none-any.whl",
+        "sha256": "05555d20e43f808de1ef211ab64803cdb513170cef70d29a888b589caebefc67"
+      },
+      "huggingface_hub": {
+        "url": "https://files.pythonhosted.org/packages/39/7b/bb06b061991107cd8783f300adff3e7b7f284e330fd82f507f2a1417b11d/huggingface_hub-0.34.4-py3-none-any.whl",
+        "sha256": "9b365d781739c93ff90c359844221beef048403f1bc1f1c123c191257c3c890a"
+      },
+      "tokenizers": {
+        "url": "https://files.pythonhosted.org/packages/74/d1/f4e1e950adb36675dfd8f9d0f4be644f3f3aaf22a5677a4f5c81282b662e/tokenizers-0.19.1-cp312-cp312-macosx_11_0_arm64.whl",
+        "sha256": "d924204a3dbe50b75630bd16f821ebda6a5f729928df30f582fb5aade90c818a"
+      },
+      "accelerate": {
+        "url": "https://files.pythonhosted.org/packages/77/85/85951bc0f9843e2c10baaa1b6657227056095de08f4d1eea7d8b423a6832/accelerate-1.11.0-py3-none-any.whl",
+        "sha256": "a628fa6beb069b8e549460fc449135d5bd8d73e7a11fd09f0bc9fc4ace7f06f1"
+      }
+    }
+  },
+  "dit-libraries": {
+    "license": "MIT",
+    "license_tier": "commercial_safe",
+    "files": {
+      "munch": {
+        "url": "https://files.pythonhosted.org/packages/56/b3/7c69b37f03260a061883bec0e7b05be7117c1b1c85f5212c72c8c2bc3c8c/munch-4.0.0-py2.py3-none-any.whl",
+        "sha256": "71033c45db9fb677a0b7eb517a4ce70ae09258490e419b0e7f00d1e386ecb1b4"
+      },
+      "dac": {
+        "url": "https://files.pythonhosted.org/packages/6e/c4/93f7309eb40a9299c59a6637f13c21b08e585c569fee85901ccd55ce00f5/descript_audio_codec-1.0.0-py3-none-any.whl",
+        "sha256": "7ecd1883040613d143494f27f199c11c7053a8a7f9fd2120568c5a98db926e61"
+      },
+      "loralib": {
+        "url": "https://files.pythonhosted.org/packages/f1/e7/a4362bf791bca17d2d91e7c69483185ab03d5aa05dd10391eff2e179a685/loralib-0.1.2-py3-none-any.whl",
+        "sha256": "e341c9a507b180f3b8e70914efef9f6b19d1aa3996dec546b180cfbd027059e9"
+      },
+      "beartype": {
+        "url": "https://files.pythonhosted.org/packages/f6/db/8d01583b4175e0e45a6e6cd0c28db2dae38ffe5477141a7ac3a5a09c8bb9/beartype-0.14.1-py3-none-any.whl",
+        "sha256": "0f70fccdb8eb6d7ddfaa3ffe3a0b66cf2edeb13452bd71ad46615775c2fa34f6"
+      },
+      "rotary": {
+        "url": "https://files.pythonhosted.org/packages/75/24/4ee455d4a1ea6cb66e937187383c1d28abdf63e4895118a3cbe5c5347517/rotary_embedding_torch-0.3.5-py3-none-any.whl",
+        "sha256": "93f92f4ea1881439ce1f13ccf7b27d090833eb4984982ae93a7f1181575f9b29"
+      }
+    }
+  },
+  "whisper-small": {
+    "license": "Apache-2.0",
+    "license_tier": "commercial_safe",
+    "files": {
+      "weights": {
+        "url": "https://huggingface.co/openai/whisper-small/resolve/973afd24965f72e36ca33b3055d56a652f456b4d/model.safetensors",
+        "sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b"
+      },
+      "config": {
+        "url": "https://huggingface.co/openai/whisper-small/resolve/973afd24965f72e36ca33b3055d56a652f456b4d/config.json",
+        "sha256": "e6a2b489da1b5aed65a8eb8d1e7466fa867ad5643a8bc138ba708bd56b2875c4"
+      },
+      "features": {
+        "url": "https://huggingface.co/openai/whisper-small/resolve/973afd24965f72e36ca33b3055d56a652f456b4d/preprocessor_config.json",
+        "sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666"
+      }
+    }
+  }
+}

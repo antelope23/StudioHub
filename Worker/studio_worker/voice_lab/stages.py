@@ -1,9 +1,10 @@
-"""SSD profile admission and blocking subprocesses inside the Release 3 stage gate."""
+"""SSD model stages and their subprocesses inside the Release 3 stage gate."""
 
 import ctypes
 import fcntl
 import json
 import os
+import platform
 import resource
 import select
 import signal
@@ -14,18 +15,21 @@ from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import soundfile as sf
 
-from ..release3.audio_cpp_bridge import audio_cpp_bridge
+from ..release3.audio_cpp_bridge import NATIVE_FALLBACK, audio_cpp_bridge
 from ..release3.runtime import physical_bytes
 from ..storage import SSD
+from . import bootstrap
 from .models import RVC, VoiceLabError, check_license, read_json, verify_provenance, verify_sha256
 
 
 DEFAULT_BUDGET = 4_500_000_000
 MAX_BUDGET = 5_500_000_000
 BACKENDS = ("mlx", "audio_cpp", "coreml", "pytorch_mps", "pytorch_cpu", "onnx_cpu")
+NATIVE_RETRY = {NATIVE_FALLBACK, "unsupported_backend", "license_tier_blocked", "memory_budget_exceeded"}
 TARGET = {"device": "Apple M1 Pro", "unified_memory_bytes": 16 * 1024**3, "macos_version": "26.7.3"}
 
 
@@ -115,6 +119,7 @@ class Profile:
     budget: int
     gpu_budget: int
     files: dict[str, Path]
+    builtin: bool = False
 
 
 class Runtime:
@@ -126,6 +131,9 @@ class Runtime:
             raise VoiceLabError("invalid_request", "Voice Lab requires a job directory under SSD tmp/v3.")
         self.commercial_safe_only = commercial_safe_only
         self.checked_files = set()
+        self.assets = bootstrap.Assets(self)
+        self.native_unavailable = set()
+        self.python_unavailable = set()
         check_positive_mps_limit()
 
     def checkpoint(self):
@@ -141,6 +149,29 @@ class Runtime:
         target = self.volume.path(executable)
         # The venv launcher must be invoked through its symlink for pyvenv.cfg discovery.
         return executable if target.is_file() and os.access(target, os.X_OK) else None
+
+    def prepare_native(self, model):
+        from ..creative_ai.runtime import read_catalog
+
+        if model in self.native_unavailable:
+            return False
+        if self.optional_executable("bin/audio-cli") is None:
+            self.native_unavailable.add(model)
+            self.warning(NATIVE_FALLBACK, "audio.cpp is unavailable on the SSD. Using Python.")
+            return False
+        entry = read_catalog()["models"][model]
+        (remote, _), = entry["weights"].items()
+        if not any(self.volume.path(Path("models/gguf") / model / name).is_file()
+                   for name in ("model.gguf", Path(remote).name)):
+            self.ctx.run_stage("voice_lab.assets", model, entry["profile_id"], lambda: self.assets.native(model))
+        return True
+
+    def fallback_native(self, model, error):
+        if getattr(error, "code", None) not in NATIVE_RETRY:
+            raise error
+        self.native_unavailable.add(model)
+        if error.code != NATIVE_FALLBACK:
+            self.warning(NATIVE_FALLBACK, str(error))
 
     def profiles(self, model_id, stage, *, seconds, sample_rate, variant="", backends=BACKENDS):
         rejected = None
@@ -205,41 +236,100 @@ class Runtime:
         unavailable = None
         if model_id == "universr" and stage == "universr" and "audio_cpp" in backends and hasattr(self.ctx, "request"):
             try:
-                for task in tasks:
-                    audio_cpp_bridge(self.ctx, operation="super_resolution", model_id=model_id,
-                                     input_path=task["input"], output_path=task["output"],
-                                     request_options={"input_sample_rate": 24_000, "seed": task["seed"]},
-                                     on_progress=lambda _: None)
-                    self.check_wav(task["output"], task["output_rate"], task["frames"], channels=1)
-                return
+                if self.prepare_native(model_id):
+                    for task in tasks:
+                        audio_cpp_bridge(self.ctx, operation="super_resolution", model_id=model_id,
+                                         input_path=task["input"], output_path=task["output"],
+                                         request_options={"input_sample_rate": 24_000, "seed": task["seed"]},
+                                         on_progress=lambda _: None)
+                        self.check_native_wav(task)
+                    return
             except Exception as error:
-                if getattr(error, "code", None) not in {"unsupported_backend", "license_tier_blocked"}:
-                    raise
+                self.fallback_native(model_id, error)
                 unavailable = error
-                self.warning("native_fallback", str(error))
                 for task in tasks:
                     self.volume.path(task["output"]).unlink(missing_ok=True)
-        for profile in self.profiles(model_id, stage, seconds=seconds, sample_rate=sample_rate,
-                                     variant=variant, backends=backends):
-            if model_id == RVC and stage in ("acoustic", "vocoder"):
-                if profile.files.get("voice") != params["weights"] or (
-                    stage == "acoustic" and params["index_rate"] and profile.files.get("index") != params["index"]
+
+        def execute(profile):
+            def body():
+                stats = self._run(profile, tasks, params, directory)
+                if profile.builtin and stats is not None:
+                    try:
+                        self._measure(profile, stats, seconds, sample_rate, variant)
+                    except OSError as error:
+                        self.checkpoint()
+                        self.warning("measurement_unavailable", f"Could not save {profile.id} memory measurements: {error}")
+
+            self.ctx.run_stage(f"voice_lab.{stage}", model_id, profile.id, body)
+
+        try:
+            for profile in self.profiles(model_id, stage, seconds=seconds, sample_rate=sample_rate,
+                                         variant=variant, backends=backends):
+                if model_id == RVC and stage in ("acoustic", "vocoder") and (
+                    profile.files.get("voice") != params["weights"] or (
+                        stage == "acoustic" and params["index_rate"] and profile.files.get("index") != params["index"]
+                    )
                 ):
                     unavailable = VoiceLabError("unsupported_backend", "The RVC profile must pin this voice and enabled index.")
                     continue
+                try:
+                    execute(profile)
+                    return
+                except Exception as error:
+                    if getattr(error, "code", None) not in NATIVE_RETRY:
+                        raise
+                    unavailable = error
+                    for task in tasks:
+                        self.volume.path(task["output"]).unlink(missing_ok=True)
+        except VoiceLabError as error:
+            if error.code not in {"unsupported_backend", "license_tier_blocked", "memory_budget_exceeded"}:
+                raise
+            unavailable = error
+
+        candidates = bootstrap.RECIPES.get((model_id, stage), ())
+        if model_id == RVC:
+            if stage == "content" and variant != "contentvec":
+                candidates = ()  # SPIN weights supplied with an existing compatible profile.
+            if stage in ("acoustic", "vocoder") and not self.volume.path(params["weights"]).is_file():
+                candidates = ()
+        for backend in candidates:
+            identifier = bootstrap.profile_id(model_id, stage, backend)
+            if backend not in backends or identifier in self.python_unavailable:
+                continue
+            gpu = 3_200_000_000 if backend in ("mlx", "pytorch_mps") else 0
+            profile = Profile(identifier, model_id, stage, backend, "upstream", DEFAULT_BUDGET, gpu, {}, builtin=True)
             try:
-                self.ctx.run_stage(f"voice_lab.{stage}", model_id, profile.id,
-                                   lambda: self._run(profile, tasks, params, directory))
+                execute(profile)
                 return
             except Exception as error:
-                if getattr(error, "code", None) != "unsupported_backend":
+                if backend != "pytorch_mps" or getattr(error, "code", None) not in {"unsupported_backend", "memory_budget_exceeded"}:
                     raise
                 unavailable = error
+                self.python_unavailable.add(identifier)
+                self.warning("python_fallback", f"{model_id}/{stage} is switching to CPU: {error}")
                 for task in tasks:
                     self.volume.path(task["output"]).unlink(missing_ok=True)
         if unavailable:
             raise unavailable
-        raise VoiceLabError("unsupported_backend", f"No admitted Voice Lab profile for {model_id}/{stage} {variant}.".rstrip())
+        stage_name = "/".join(filter(None, (model_id, stage, variant)))
+        raise VoiceLabError("unsupported_backend", f"No compatible Voice Lab backend for {stage_name}.")
+
+    def _measure(self, profile, stats, seconds, sample_rate, variant):
+        name = ".".join(filter(None, (profile.id, variant, str(sample_rate), f"{seconds}s")))
+        path = self.volume.path(f"models/voice_lab/measurements/{name}.json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "schema_version": 1, "model_id": profile.model_id, "stage": profile.stage, "backend": profile.backend,
+            "macos_version": platform.mac_ver()[0], "machine": platform.machine(),
+            "unified_memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
+            "shape": {"chunk_seconds": seconds, "sample_rate_hz": sample_rate, "batch_size": 1},
+            "memory_budget_bytes": profile.budget, "gpu_budget_bytes": profile.gpu_budget, **stats,
+        }
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete_on_close=False) as pending:
+            json.dump(record, pending, indent=2)
+            pending.close()
+            self.checkpoint()
+            os.replace(pending.name, path)
 
     def _run(self, profile, tasks, params, directory):
         self.checkpoint()
@@ -251,10 +341,11 @@ class Runtime:
         job = directory / f"{profile.id}.json"
         error_file = job.with_suffix(".error.json")
         stats_file = job.with_suffix(".stats.json")
+        files = self.assets.files(profile.model_id, profile.stage, params) if profile.builtin else profile.files
         payload = {
             "model_id": profile.model_id, "stage": profile.stage, "backend": profile.backend,
             "driver": profile.driver, "budget": profile.budget, "gpu_budget": profile.gpu_budget,
-            "files": profile.files, "tasks": tasks, "params": params, "error": error_file, "stats": stats_file,
+            "files": files, "tasks": tasks, "params": params, "error": error_file, "stats": stats_file,
         }
         job.write_text(json.dumps(payload, default=os.fspath, allow_nan=False), encoding="utf-8")
         env = self._environment(directory)
@@ -274,6 +365,7 @@ class Runtime:
         stats = read_json(stats_file)
         if not 0 < stats["peak_footprint_bytes"] <= profile.budget or not 0 <= stats["peak_gpu_bytes"] <= profile.gpu_budget:
             raise VoiceLabError("memory_budget_exceeded", f"{profile.id} exceeded its stage budget.")
+        return stats
 
     def _run_audio_cpp(self, profile, tasks):
         if profile.model_id != "universr" or profile.stage != "universr" or not {"executable", "weights"} <= profile.files.keys():
@@ -283,12 +375,15 @@ class Runtime:
             command = [profile.files["executable"], "--task", "s2s", "--family", "universr",
                        "--model", profile.files["weights"], "--backend", "metal", "--audio", input_path,
                        "--out", output_path, "--out-format", "float32", "--session-option", "universr.weight_type=f32",
-                       "--request-option", "input_sample_rate=24000", "--request-option", "audio_chunk_duration_sec=0",
+                       "--request-option", "input_sample_rate=24000", "--request-option", "audio_chunk_duration_sec=5.98401",
                        "--request-option", f"seed={task['seed']}"]
             status = self.command(command, output_path.parent, budget=min(profile.budget, profile.gpu_budget),
                                   model_stage=True)
             if status:
-                raise VoiceLabError("stage_failed", f"audio.cpp UniverSR exited with code {status}.")
+                message = f"audio-cli UniverSR exited with status {status}. Using Python."
+                self.warning(NATIVE_FALLBACK, message)
+                raise VoiceLabError(NATIVE_FALLBACK, message)
+            self.check_native_wav(task)
 
     def _environment(self, directory):
         env = os.environ.copy()
@@ -303,6 +398,7 @@ class Runtime:
         env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONNOUSERSITE": "1",
                     "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
                     "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
+                    "MPLBACKEND": "Agg", "MPL_IGNORE_SYSTEM_FONTS": "1",
                     "PYTORCH_ENABLE_MPS_FALLBACK": "0"})
         return env
 
@@ -369,6 +465,9 @@ class Runtime:
 
     def _wait(self, process, reader, budget, name):
         peak = 0
+        supervisor = getattr(self.ctx, "supervisor", None)
+        paused = False
+        next_audio_poll = 0.0
         try:
             while True:
                 exited = bool(select.select([reader], [], [], .1)[0])
@@ -383,6 +482,14 @@ class Runtime:
                     if budget and status == 0 and peak == 0:
                         raise VoiceLabError("unsupported_backend", f"Could not measure {name} physical footprint.")
                     return status
+                now = time.monotonic()
+                if supervisor is not None and now >= next_audio_poll:
+                    next_audio_poll = now + .2
+                    recording = supervisor.input_active()
+                    if recording != paused:
+                        with suppress(ProcessLookupError):
+                            process.send_signal(signal.SIGSTOP if recording else signal.SIGCONT)
+                        paused = recording
         except BaseException:
             with suppress(ProcessLookupError):
                 process.terminate()
@@ -401,3 +508,12 @@ class Runtime:
             raise VoiceLabError("stage_failed", f"Missing or invalid WAV output: {path.name}") from error
         if (info.samplerate, info.frames, info.channels, info.subtype) != (sample_rate, frames, channels, "FLOAT") or info.format not in {"WAV", "WAVEX", "RF64"}:
             raise VoiceLabError("stage_failed", f"Wrong float32 WAV grid for {path.name}.")
+
+    def check_native_wav(self, task):
+        try:
+            self.check_wav(task["output"], task["output_rate"], task["frames"], channels=1)
+        except VoiceLabError as error:
+            if error.code != "stage_failed":
+                raise
+            self.warning(NATIVE_FALLBACK, str(error))
+            raise VoiceLabError(NATIVE_FALLBACK, str(error)) from error

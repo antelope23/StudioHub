@@ -14,6 +14,20 @@ private struct VoiceEngineTerms: Decodable {
     let license: String
     let licenseTier: String
 
+    var isCommercialSafe: Bool { licenseTier == "commercial_safe" }
+
+    func badge(for engine: VoiceLabModel) -> String {
+        let modelLicense: String
+        let licenses = license.components(separatedBy: " AND ")
+        switch engine {
+        case .yingMusic where licenses.contains("CC-BY-NC-4.0"): modelLicense = "CC-BY-NC-4.0"
+        case .soulX where licenses.contains("Apache-2.0"): modelLicense = "Apache-2.0"
+        default: modelLicense = license
+        }
+        let tier = isCommercialSafe ? "Commercial Safe" : "Personal / Camp"
+        return "\(tier) · \(modelLicense)"
+    }
+
     private enum CodingKeys: String, CodingKey {
         case license
         case licenseTier = "license_tier"
@@ -35,8 +49,8 @@ struct VocalMixLabView: View {
     @State private var suno = SunoRescueOptions()
     @State private var lastSunoMode: SunoRescueMode?
 
-    @State private var voiceMode = VoiceMode.conversion
-    @State private var voiceModel = VoiceLabModel.yingMusic
+    @State private var selectedVoiceMode = VoiceMode.conversion
+    @State private var selectedVoiceModel = VoiceLabModel.yingMusic
     @State private var voiceReferences: [URL] = []
     @State private var voiceCheckpoints: [URL] = []
     @State private var trainingTakes: [URL] = []
@@ -48,7 +62,7 @@ struct VocalMixLabView: View {
 
     @State private var alignmentLead: URL?
     @State private var backings: [URL] = []
-    @State private var alignMode = VocalAlignMode.textless
+    @State private var selectedAlignMode = VocalAlignMode.textless
     @State private var alignLanguage = VocalAlignLanguage.russian
     @State private var transcript = ""
     @State private var tightness = 85.0
@@ -60,7 +74,7 @@ struct VocalMixLabView: View {
     @State private var scope = StudioPresetScope.vocal
 
     @State private var creativeInput: URL?
-    @State private var creativeOperation = CreativeAIOperation.vocalToBGM
+    @State private var selectedCreativeOperation = CreativeAIOperation.vocalToBGM
     @State private var prompt = ""
     @State private var lyrics = ""
     @State private var samMode = SAMAudioMode.isolate
@@ -119,28 +133,36 @@ struct VocalMixLabView: View {
             footer
         }
         .onChange(of: commercialOnly, initial: true) { _, _ in enforceLicenseMode() }
-        .onChange(of: voiceMode) { _, mode in
-            if mode == .fineTune { voiceModel = .seedVC }
-            else if !availableEngines.contains(voiceModel) { voiceModel = availableEngines.first ?? .soulX }
+        .onChange(of: choir) { _, _ in
+            if layers != layerCount { layers = layerCount }
         }
-        .onChange(of: choir) { _, _ in layers = layerRange.lowerBound }
         .onChange(of: activeBeatKey, initial: true) { _, key in
-            voiceKey = key ?? ""
+            if voiceKey != (key ?? "") { voiceKey = key ?? "" }
             lab.pitchSession?.setKey(key.flatMap(PitchKey.init(beatFinderKey:)) ?? .chromatic)
         }
     }
 
+    private var sunoOptions: SunoRescueOptions {
+        var options = suno
+        if commercialOnly {
+            options.mode = .dryRap
+            options.deEffect = false
+        }
+        return options
+    }
+
     private var sunoRescue: some View {
-        Section("Suno Rescue") {
+        let mode = sunoOptions.mode
+        return Section("Suno Rescue") {
             LabFileRow("Source audio", url: sunoInput, types: [.audio], start: model.ssdRoot) { sunoInput = $0 }
-            Picker("Mode", selection: $suno.mode) {
+            Picker("Mode", selection: Binding(get: { sunoOptions.mode }, set: { suno.mode = $0 })) {
                 if !commercialOnly {
                     Text("Suno Spectral Rescue").tag(SunoRescueMode.spectral)
                     Text("Dry Lead Extract").tag(SunoRescueMode.dryLead)
                 }
                 Text("Dry Rap/Speech Rescue").tag(SunoRescueMode.dryRap)
             }
-            if suno.mode == .dryRap {
+            if mode == .dryRap {
                 Picker("Source content", selection: $suno.speechContent) {
                     Text("Dry rap").tag(SunoSpeechContent.rap)
                     Text("Speech").tag(SunoSpeechContent.speech)
@@ -150,7 +172,7 @@ struct VocalMixLabView: View {
                 Toggle("Source is a separated vocal", isOn: $suno.sourceIsVocals)
                 Toggle("DeEffect", isOn: $suno.deEffect)
             }
-            if suno.mode == .spectral || (suno.mode == .dryRap && suno.enhanceSpeechBandwidth) {
+            if mode == .spectral || (mode == .dryRap && suno.enhanceSpeechBandwidth) {
                 Picker("De-Sand", selection: $suno.deSand) {
                     Text("De-Sand 12 kHz").tag(SunoDeSand.standard)
                     Text("Heavy 8 kHz").tag(SunoDeSand.heavy)
@@ -161,19 +183,29 @@ struct VocalMixLabView: View {
                 Text("Suno Spectral Rescue and Dry Lead Extract use Personal / Camp models.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            runButton("Run Rescue", enabled: sunoInput != nil && (!commercialOnly || suno.mode == .dryRap)) {
+            runButton("Run Rescue", enabled: sunoInput != nil) {
                 guard let sunoInput else { return }
-                lastSunoMode = suno.mode
-                submit(sunoInput, .sunoRescue(suno), .suno)
+                let options = sunoOptions
+                lastSunoMode = options.mode
+                submit(sunoInput, .sunoRescue(options), .suno)
             }
         }
     }
 
+    private var voiceMode: VoiceMode {
+        commercialOnly && selectedVoiceMode == .fineTune ? .conversion : selectedVoiceMode
+    }
+
     private var availableEngines: [VoiceLabModel] {
-        if voiceMode == .fineTune && !commercialOnly { return [.seedVC] }
+        if voiceMode == .fineTune { return [.seedVC] }
         return VoiceLabModel.allCases.filter { model in
-            !commercialOnly || VoiceEngineTerms.models[model.rawValue]?.licenseTier == "commercial_safe"
+            !commercialOnly || VoiceEngineTerms.models[model.rawValue]?.isCommercialSafe == true
         }
+    }
+
+    private var voiceModel: VoiceLabModel {
+        let engines = availableEngines
+        return engines.contains(selectedVoiceModel) ? selectedVoiceModel : engines.first ?? .soulX
     }
 
     private var layerRange: ClosedRange<Int> {
@@ -183,6 +215,10 @@ struct VocalMixLabView: View {
         case .gospel: 8...8
         case .folkCossack: 6...8
         }
+    }
+
+    private var layerCount: Int {
+        min(max(layers, layerRange.lowerBound), layerRange.upperBound)
     }
 
     private var voiceSources: [VoiceLabSource] {
@@ -195,7 +231,10 @@ struct VocalMixLabView: View {
     private var voiceLab: some View {
         Section("Voice & Choir Lab") {
             LabFileRow("Dry vocal WAV", url: lab.voiceInput, types: [.wav], start: model.ssdRoot) { lab.voiceInput = $0 }
-            Picker("Mode", selection: $voiceMode) {
+            Picker("Mode", selection: Binding(get: { voiceMode }, set: { mode in
+                selectedVoiceMode = mode
+                if mode == .fineTune { selectedVoiceModel = .seedVC }
+            })) {
                 Text(VoiceMode.conversion.rawValue).tag(VoiceMode.conversion)
                 Text(VoiceMode.choir.rawValue).tag(VoiceMode.choir)
                 if !commercialOnly { Text(VoiceMode.fineTune.rawValue).tag(VoiceMode.fineTune) }
@@ -204,19 +243,19 @@ struct VocalMixLabView: View {
                 Text("No engine in the installed catalog matches this License Mode.")
                     .foregroundStyle(.secondary)
             } else {
-                Picker("Engine", selection: $voiceModel) {
+                Picker("Engine", selection: Binding(get: { voiceModel }, set: { selectedVoiceModel = $0 })) {
                     ForEach(availableEngines, id: \.self) { engine in
                         Text(engineName(engine)).tag(engine)
                     }
                 }
                 if let terms = VoiceEngineTerms.models[voiceModel.rawValue] {
                     LabeledContent("License") {
-                        Text(terms.license)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 7)
+                        Text(terms.badge(for: voiceModel))
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(.quaternary, in: .capsule)
-                            .help(terms.licenseTier == "commercial_safe" ? "Commercial Safe" : "Personal / Camp")
+                            .help(terms.license)
                     }
                 }
             }
@@ -228,7 +267,7 @@ struct VocalMixLabView: View {
                     Text("Gospel Choir").tag(VoiceLabChoirPreset.gospel)
                     Text("Folk / Cossack Choir (Казачий хор)").tag(VoiceLabChoirPreset.folkCossack)
                 }
-                Picker("Voices", selection: $layers) {
+                Picker("Voices", selection: Binding(get: { layerCount }, set: { layers = $0 })) {
                     ForEach(Array(layerRange), id: \.self) { Text("\($0)").tag($0) }
                 }
                 TextField("Key / Scale", text: $voiceKey, prompt: Text("F♯ minor"))
@@ -248,7 +287,7 @@ struct VocalMixLabView: View {
                     model: voiceModel, source: voiceSource,
                     additionalChoirVoices: voiceMode == .choir ? Array(voiceSources.dropFirst()) : [],
                     choirPreset: voiceMode == .choir ? choir : nil,
-                    layerCount: voiceMode == .choir ? layers : nil, key: key.isEmpty ? nil : key,
+                    layerCount: voiceMode == .choir ? layerCount : nil, key: key.isEmpty ? nil : key,
                     fewShotInputs: voiceMode == .fineTune ? trainingTakes : [],
                     applyStudioPostDSP: postDSP, exportIndividualDry: dryExports
                 )), .voice)
@@ -271,22 +310,26 @@ struct VocalMixLabView: View {
         let files = rvc ? $voiceCheckpoints : $voiceReferences
         return LabFileRow(title, files: choirMode ? files.wrappedValue : Array(files.wrappedValue.prefix(1)),
                           types: types, start: start, allowsMultiple: choirMode) { files.wrappedValue = $0 }
-            .help(choirMode ? "Choose up to \(layers) voices. Fewer voices repeat across choir parts."
+            .help(choirMode ? "Choose up to \(layerCount) voices. Fewer voices repeat across choir parts."
                   : "Choose one voice for this take.")
     }
 
     private var voiceReady: Bool {
         lab.voiceInput != nil && !voiceSources.isEmpty && availableEngines.contains(voiceModel) &&
-            (voiceMode != .choir || voiceSources.count <= layers) &&
+            (voiceMode != .choir || voiceSources.count <= layerCount) &&
             (voiceMode != .fineTune || !trainingTakes.isEmpty) &&
             (voiceMode != .choir || choir == .tightDoubles || !voiceKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private var alignMode: VocalAlignMode {
+        commercialOnly && selectedAlignMode == .mms ? .textless : selectedAlignMode
     }
 
     private var autoAlign: some View {
         Section("Auto-Aligner") {
             LabFileRow("Lead WAV", url: alignmentLead, types: [.wav], start: model.ssdRoot) { alignmentLead = $0 }
             LabFileRow("Backing WAVs", files: backings, types: [.wav], start: model.ssdRoot) { backings = $0 }
-            Picker("Alignment mode", selection: $alignMode) {
+            Picker("Alignment mode", selection: Binding(get: { alignMode }, set: { selectedAlignMode = $0 })) {
                 Text("Textless SSL-DTW").tag(VocalAlignMode.textless)
                 Text("HubertFA (EN)").tag(VocalAlignMode.hubert)
                 if !commercialOnly { Text("MMS-300M (RU/EN)").tag(VocalAlignMode.mms) }
@@ -338,9 +381,15 @@ struct VocalMixLabView: View {
         }
     }
 
+    private var creativeOperation: CreativeAIOperation {
+        commercialOnly ? .vocalToBGM : selectedCreativeOperation
+    }
+
     private var creativeAI: some View {
         Section("Creative AI") {
-            Picker("Operation", selection: $creativeOperation) {
+            Picker("Operation", selection: Binding(
+                get: { creativeOperation }, set: { selectedCreativeOperation = $0 }
+            )) {
                 Text("ACE-Step 1.5 Vocal-to-BGM").tag(CreativeAIOperation.vocalToBGM)
                 if !commercialOnly { Text("SAM-Audio").tag(CreativeAIOperation.samAudio) }
             }
@@ -491,9 +540,15 @@ struct VocalMixLabView: View {
     }
 
     private func runButton(_ title: String, enabled: Bool, run: @escaping () -> Void) -> some View {
-        Button(title, systemImage: "play.fill", action: run)
-            .buttonStyle(.borderedProminent)
-            .disabled(unavailable || !enabled)
+        Button(title, systemImage: "play.fill") {
+            // End editing before the render disables the form and AppKit aborts it during layout.
+            if let window = NSApp.keyWindow, window.firstResponder is NSTextView {
+                window.makeFirstResponder(nil)
+            }
+            run()
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(unavailable || !enabled)
     }
 
     private func submit(_ input: URL, _ operation: WorkerV3Operation, _ tool: VocalMixLab.Tool) {
@@ -502,13 +557,12 @@ struct VocalMixLabView: View {
 
     private func enforceLicenseMode() {
         if commercialOnly {
-            suno.mode = .dryRap
-            suno.deEffect = false
-            if voiceMode == .fineTune { voiceMode = .conversion }
-            if alignMode == .mms { alignMode = .textless }
-            if creativeOperation == .samAudio { creativeOperation = .vocalToBGM }
+            if suno.mode != .dryRap || suno.deEffect { suno = sunoOptions }
+            if selectedVoiceMode == .fineTune { selectedVoiceMode = voiceMode }
+            if selectedAlignMode == .mms { selectedAlignMode = alignMode }
+            if selectedCreativeOperation == .samAudio { selectedCreativeOperation = creativeOperation }
         }
-        if !availableEngines.contains(voiceModel) { voiceModel = availableEngines.first ?? .soulX }
+        if selectedVoiceModel != voiceModel { selectedVoiceModel = voiceModel }
     }
 
     private func engineName(_ engine: VoiceLabModel) -> String {

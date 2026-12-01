@@ -177,10 +177,13 @@ final class MockHAL: ProcessTapHAL, DAWRecordingHAL, @unchecked Sendable {
     var runningInputDevices: Set<AudioObjectID> = []
     var failedOperation: String?
     var stopError: AudioCaptureError?
+    var missingObjects: Set<AudioObjectID> = []
+    var replacementUIDs: [AudioObjectID: String] = [:]
     var inputStreamCount = 1
     var outputStreamCount = 0
     private(set) var outputUsage: [Bool] = []
     private(set) var inputUsage: [Bool] = []
+    private var aggregateUID: String?
     private(set) var configuration: CaptureAggregateConfiguration?
     private(set) var translatedPID: pid_t?
     private(set) var excludedProcess: AudioObjectID?
@@ -201,7 +204,7 @@ final class MockHAL: ProcessTapHAL, DAWRecordingHAL, @unchecked Sendable {
     func processHasActiveInput(_ process: AudioObjectID) throws -> Bool { activeInputProcesses.contains(process) }
     func inputDevices(for process: AudioObjectID) throws -> [AudioObjectID] { processInputs[process, default: []] }
     func deviceIsRunningSomewhere(_ device: AudioObjectID) throws -> Bool { runningInputDevices.contains(device) }
-    func objectExists(_ object: AudioObjectID) -> Bool { true }
+    func objectExists(_ object: AudioObjectID) -> Bool { object != kAudioObjectUnknown && !missingObjects.contains(object) }
 
     func listen(to property: HALProperty, queue: DispatchQueue, change: @escaping @Sendable () -> Void) throws
         -> HALObservation {
@@ -225,7 +228,9 @@ final class MockHAL: ProcessTapHAL, DAWRecordingHAL, @unchecked Sendable {
         return true
     }
     func activeSubdevices(of device: AudioObjectID) throws -> [AudioObjectID]? { subdevices[device] }
-    func deviceUID(_ device: AudioObjectID) throws -> String { "device-\(device)" }
+    func deviceUID(_ device: AudioObjectID) throws -> String {
+        replacementUIDs[device] ?? (device == 22 ? aggregateUID : nil) ?? "device-\(device)"
+    }
 
     func processObject(for pid: pid_t) throws -> AudioObjectID {
         translatedPID = pid
@@ -238,7 +243,7 @@ final class MockHAL: ProcessTapHAL, DAWRecordingHAL, @unchecked Sendable {
         return 21
     }
 
-    func tapUID(_ tap: AudioObjectID) throws -> String { "test-tap" }
+    func tapUID(_ tap: AudioObjectID) throws -> String { replacementUIDs[tap] ?? "test-tap" }
 
     func tapFormat(_ tap: AudioObjectID) throws -> AudioStreamBasicDescription {
         AudioStreamBasicDescription(
@@ -252,6 +257,7 @@ final class MockHAL: ProcessTapHAL, DAWRecordingHAL, @unchecked Sendable {
     func createAggregate(_ configuration: CaptureAggregateConfiguration) throws -> AudioObjectID {
         self.configuration = configuration
         try record("aggregate")
+        aggregateUID = configuration.description[kAudioAggregateDeviceUIDKey] as? String
         return 22
     }
 
@@ -290,7 +296,10 @@ final class MockHAL: ProcessTapHAL, DAWRecordingHAL, @unchecked Sendable {
         if let stopError { throw stopError }
     }
     func destroyIOProc(device: AudioObjectID, ioProc: AudioDeviceIOProcID) throws { try record("destroyIOProc") }
-    func destroyAggregate(_ device: AudioObjectID) throws { try record("destroyAggregate") }
+    func destroyAggregate(_ device: AudioObjectID) throws {
+        try record("destroyAggregate")
+        listeners.withLock { $0 = $0.filter { $0.key.object != device } }
+    }
     func destroyTap(_ tap: AudioObjectID) throws { try record("destroyTap") }
 
     func record(_ event: String) throws {

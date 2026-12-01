@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import sys
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from ..release3.contracts import V3JobContext
 
 _TRACE = re.compile(r"^\[(?:TRACE|TIMING) ts=[^\]]+\] (\S+) (.*)$")
+NATIVE_FALLBACK = "native_fallback"
 
 
 def _fallback(ctx, message):
@@ -47,25 +49,34 @@ def _trace_fraction(line):
     return None
 
 
-def _restore_frame_grid(path, source, sample_rate, hop):
+def _restore_frame_grid(path, source, sample_rate, hop, check_cancelled):
     expected = round(source.frames * sample_rate / source.samplerate)
-    with sf.SoundFile(path, mode="r+") as output:
-        missing = expected - output.frames
-        if output.channels != 1 or not 0 <= missing < hop:
-            raise CreativeError("stage_failed", f"Unexpected native output length: {output.frames}/{expected} frames.")
-        if missing:
-            # The native iSTFT drops its final partial hop. Internal chunk starts
-            # are hop-aligned so only the final edge needs padding.
-            output.seek(output.frames)
+    with sf.SoundFile(path) as rendered:
+        missing = expected - rendered.frames
+        if rendered.channels != 1 or not 0 <= missing < hop:
+            raise CreativeError("stage_failed", f"Unexpected native output length: {rendered.frames}/{expected} frames.")
+        if not missing:
+            return
+        # The native iSTFT drops its final partial hop. Write a new WAV because
+        # libsndfile can change the native header size when opening it in r+ mode.
+        padded = path.with_name(f"padded-{path.name}")
+        with sf.SoundFile(padded, "x", samplerate=sample_rate, channels=1, subtype="FLOAT",
+                          format=rendered.format) as output:
+            for block in rendered.blocks(blocksize=65_536, dtype="float32"):
+                check_cancelled()
+                output.write(block)
             output.write(np.zeros(missing, dtype=np.float32))
+    check_cancelled()
+    padded.replace(path)
 
 
 def audio_cpp_bridge(ctx: V3JobContext, *, operation: str, model_id: str, input_path: Path, output_path: Path,
                      reference_path: Path | None = None, request_options=None, on_progress=None) -> Path:
-    """Render inside the V3 work directory, raising unsupported_backend to allow fallback.
+    """Render in the V3 work directory or warn and raise with a recoverable backend code.
 
     For VC/SVC, stage the voice reference at ``ctx.work_dir / 'reference.wav'``.
-    The context owns profile admission and the commercial-safe license filter.
+    An unavailable backend raises ``unsupported_backend``. A failed native render
+    raises ``native_fallback``. The context owns profile and license admission.
     """
     models = read_catalog()["models"]
     model = models.get(model_id) if isinstance(model_id, str) else None
@@ -142,13 +153,26 @@ def audio_cpp_bridge(ctx: V3JobContext, *, operation: str, model_id: str, input_
                 if fraction is not None:
                     report(fraction)
 
-            run_child(argv, cwd=cwd, env=child_environment(ssd.root), ctx=ctx, on_line=on_line)
+            try:
+                run_child(argv, cwd=cwd, env=child_environment(ssd.root), ctx=ctx, on_line=on_line)
+            except OSError as exc:
+                if exc.filename != str(binary) or exc.errno not in (errno.ENOENT, errno.ENOEXEC):
+                    raise
+                raise CreativeError("stage_failed", f"{binary.name} could not start: {exc.strerror}.") from exc
             out_rate = model.get("sample_rate_hz")
             valid_wav(ssd_path(ssd, partial), sample_rate=out_rate, check_cancelled=ctx.check_cancelled)
             if hop := model.get("output_hop_frames"):
-                _restore_frame_grid(partial, source_info, out_rate, hop)
+                _restore_frame_grid(partial, source_info, out_rate, hop, ctx.check_cancelled)
             report(0.98)
 
-        ctx.run_stage(stage, model_id, model["profile_id"], body)
+        try:
+            ctx.run_stage(stage, model_id, model["profile_id"], body)
+        except CreativeError as exc:
+            if exc.code != "stage_failed":
+                raise
+            ctx.check_cancelled()
+            ssd_path(ssd, cwd)
+            ctx.emit(dict(event="warning", code=NATIVE_FALLBACK, model=model_id, message=str(exc)))
+            raise CreativeError(NATIVE_FALLBACK, str(exc)) from exc
         output, = install_artifacts(ctx, ssd, output.parent, (partial,))
     return output

@@ -24,11 +24,11 @@ protocol ProcessTapHAL: AudioHALListening {
 }
 
 struct CaptureAggregateConfiguration {
+    let uid = UUID().uuidString
     let tapUID: String
     let subdeviceUIDs: [String]
 
     var description: [String: Any] {
-        let uid = UUID().uuidString
         return [
             kAudioAggregateDeviceUIDKey: uid,
             kAudioAggregateDeviceNameKey: "StudioHub System Audio",
@@ -58,7 +58,7 @@ struct CoreAudioHAL: ProcessTapHAL {
         var children = try objectIDs(device, kAudioAggregateDevicePropertyActiveSubDeviceList)
         // Keep the user's clock master first as each aggregate is reduced to devices.
         if let mainUID = try? string(device, kAudioAggregateDevicePropertyMainSubDevice),
-           let index = children.firstIndex(where: { (try? deviceUID($0)) == mainUID }) {
+           let index = children.firstIndex(where: { objectExists($0) && (try? deviceUID($0)) == mainUID }) {
             children.insert(children.remove(at: index), at: 0)
         }
         return children

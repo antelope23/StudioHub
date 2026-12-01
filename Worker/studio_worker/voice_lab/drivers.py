@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .audio import read_mono, write_wav
+from .audio import ChunkPlan, read_mono, write_wav
 from .models import VoiceLabError
 from .pitch import F0_RATE, sample_f0
 
@@ -102,25 +102,38 @@ def rmvpe(job, torch, device):
     def detect(task):
         audio = torch.from_numpy(read_mono(task["input"], 16_000)).to(device=device, dtype=torch.float32)[None]
         mel = model.mel_extractor(audio, center=True).float()
-        salience = model.mel2hidden(mel).squeeze(0).float().cpu().numpy()
+        salience = model.mel2hidden(mel).float().cpu()
         f0 = np.asarray(model.decode(salience, thred=0), dtype=np.float32)
-        np.savez(task["output"], f0=f0, confidence=salience.max(axis=1), time_sec=np.arange(len(f0)) / F0_RATE)
+        np.savez(task["output"], f0=f0, confidence=salience.amax(dim=-1)[0].numpy(), time_sec=np.arange(len(f0)) / F0_RATE)
 
     return detect
 
 
 def universr(job, torch, device):
     from universr import UniverSR
+    from ..suno_rescue.universr_block import limit_activations
 
     directory = model_dir(job["files"], {"weights": "pytorch_model.bin", "config": "config.yaml"})
     model = UniverSR.from_pretrained(directory, device=device).float().eval()
+    limit_activations(torch, model)
 
     def enhance(task):
-        audio = torch.from_numpy(read_mono(task["input"], 24_000)).float()
+        audio = read_mono(task["input"], 24_000)
+        plan = ChunkPlan(24_000, len(audio), 10)
+        output_plan = ChunkPlan(48_000, task["frames"], 10)
         torch.manual_seed(task["seed"])
-        # The upstream per-device Generator is unavailable on MPS builds that use the global RNG.
-        output = model.enhance(audio, input_sr=24_000)
-        write_render(task, output.float().cpu().numpy(), maximum_adjustment=0)
+
+        def blocks():
+            for block in plan.chunks:
+                job["checkpoint"]()
+                samples = plan.get(audio, block)
+                # The upstream iSTFT rounds down to the 512-sample output hop.
+                samples = np.pad(samples, (0, (-len(samples)) % 256))
+                output = model.enhance(torch.from_numpy(samples).float(), input_sr=24_000, target_sr=48_000,
+                                       ode_method="midpoint", ode_steps=4, guidance_scale=1.5)
+                yield output.float().cpu().numpy().reshape(-1)[:output_plan.size]
+
+        write_render(task, output_plan.join(blocks()), maximum_adjustment=0)
 
     return enhance
 
@@ -268,11 +281,18 @@ def soulx_vocoder(job, torch, device):
 
 
 def bigvgan(job, torch, device):
-    from modules.bigvgan.bigvgan import BigVGAN
+    from modules.bigvgan.bigvgan import BigVGAN, load_hparams_from_json
 
-    directory = model_dir(job["files"], {"weights": "bigvgan_generator.pt", "config": "config.json"})
-    model = BigVGAN.from_pretrained(directory, use_cuda_kernel=False)
-    model.remove_weight_norm()
+    files = job["files"]
+    model = BigVGAN(load_hparams_from_json(files["config"]), use_cuda_kernel=False)
+    weights = torch.load(files["weights"], map_location="cpu", weights_only=True, mmap=True)["generator"]
+    has_weight_norm = "conv_pre.weight_g" in weights
+    if not has_weight_norm:
+        model.remove_weight_norm()
+    model.load_state_dict(weights, strict=True)
+    del weights
+    if has_weight_norm:
+        model.remove_weight_norm()
     model.float().to(device).eval()
 
     def generate(task):

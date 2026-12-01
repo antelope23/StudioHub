@@ -1,18 +1,20 @@
 """48 kHz MLX RVC generation with precomputed content and voiced guidance."""
 
 import gc
+import json
 import math
 from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import uniform_filter1d
 
-from .audio import read_mono
+from .audio import hann_in, read_mono
 from .drivers import model_dir, unsupported, write_render
 from .models import VoiceLabError
+from .pitch import F0_RATE
 
 
-def check_checkpoint(path):
+def _checkpoint_header(path):
     from torch import load
     from torch._subclasses.fake_tensor import FakeTensorMode
 
@@ -26,26 +28,82 @@ def check_checkpoint(path):
         raise VoiceLabError("invalid_request", "RVC checkpoint header must identify a 48 kHz model.")
     if checkpoint.get("f0", 1) != 1:
         raise VoiceLabError("invalid_request", "RVC voice must use F0 conditioning.")
+    return checkpoint
+
+
+def check_checkpoint(path):
+    config = _checkpoint_header(path).get("config")
     return list(config) if isinstance(config, (list, tuple)) else None
+
+
+def inspect(job, _torch, _device):
+    checkpoint = _checkpoint_header(job["files"]["voice"])
+    config = checkpoint.get("config")
+    weights = checkpoint.get("weight") or checkpoint.get("model")
+    if (not isinstance(config, (list, tuple)) or len(config) != 18 or math.prod(config[12]) != 480
+            or not isinstance(weights, dict)):
+        raise VoiceLabError("invalid_request", "RVC requires an exported 48 kHz / 480 hop voice checkpoint.")
+    encoder = weights.get("enc_p.emb_phone.weight")
+    if (encoder is None or encoder.shape[-1] != 768
+            or checkpoint.get("embedder_model") not in (None, "", "contentvec", "ContentVec")):
+        raise VoiceLabError("invalid_request", "RVC drop-in voices require a 768-channel ContentVec encoder.")
+    if any(key.startswith("dec.pre_conv.") for key in weights):
+        vocoder = "RefineGAN"
+    elif any(key.startswith("dec.conv_pre.") for key in weights):
+        vocoder = "TITAN"
+    else:
+        raise VoiceLabError("invalid_request", "RVC could not identify a compatible RefineGAN or TITAN decoder.")
+
+    def write_details(task):
+        Path(task["output"]).write_text(json.dumps({"vocoder": vocoder}), encoding="utf-8")
+
+    return write_details
+
+
+def _contentvec_weights(path, mx):
+    if Path(path).suffix != ".bin":
+        return mx.load(path)
+
+    import torch
+
+    state = torch.load(path, map_location="cpu", mmap=True, weights_only=True)
+    prefix = "encoder.pos_conv_embed.conv."
+    keys = [(f"{prefix}weight_g", f"{prefix}weight_v"),
+            (f"{prefix}parametrizations.weight.original0", f"{prefix}parametrizations.weight.original1")]
+    for magnitude, vector in keys:
+        if magnitude in state and vector in state:
+            state[f"{prefix}weight"] = torch._weight_norm(state.pop(vector), state.pop(magnitude), 2)
+            break
+    weights = {}
+    for name, value in state.items():
+        if name == "masked_spec_embed":
+            continue
+        if name.startswith(prefix):
+            name = name.replace(prefix, "encoder.pos_conv_embed.", 1)
+        array = value.detach().float().numpy()
+        if array.ndim == 3 and name.startswith(("feature_extractor.", "encoder.pos_conv_embed.")):
+            array = array.transpose(0, 2, 1)
+        weights[name] = mx.array(np.ascontiguousarray(array))
+    return weights
 
 
 def contentvec(job, _torch, _device):
     import mlx.core as mx
     from rvc_mlx.lib.mlx.hubert import HubertConfig, HubertModel
 
-    model = HubertModel(HubertConfig(classifier_proj_size=768))
-    weights = mx.load(job["files"]["weights"])
-    # The 768-dimensional encoder does not apply a final projection.
-    mx_weights = dict(weights)
-    mx_weights.setdefault("final_proj.weight", model.final_proj.weight)
-    mx_weights.setdefault("final_proj.bias", model.final_proj.bias)
-    model.load_weights([(key, tensor.astype(mx.float32)) for key, tensor in mx_weights.items()], strict=True)
+    weights = _contentvec_weights(job["files"]["weights"], mx)
+    projection = weights.get("final_proj.weight")
+    model = HubertModel(HubertConfig(classifier_proj_size=768 if projection is None else projection.shape[0]))
+    weights.setdefault("final_proj.weight", model.final_proj.weight)
+    weights.setdefault("final_proj.bias", model.final_proj.bias)
+    model.load_weights([(key, tensor.astype(mx.float32)) for key, tensor in weights.items()], strict=True)
     model.eval()
     mx.eval(model.parameters())
 
     def embed(task):
         audio = mx.array(read_mono(task["input"], 16_000), dtype=mx.float32)[None]
-        np.savez(task["output"], source=np.array(model(audio).astype(mx.float32)))
+        # RVC v2 consumes the hidden states before the 256-channel projection.
+        np.savez(task["output"], source=np.array(model(audio, output_hidden_states=True).astype(mx.float32)))
 
     return embed
 
@@ -128,9 +186,23 @@ def _load_mlx(model, weights):
     from mlx.utils import tree_flatten
 
     required = dict(tree_flatten(model.parameters()))
-    if not required.keys() <= weights.keys() or any(weights[key].shape != value.shape for key, value in required.items()):
-        unsupported("The exported RVC checkpoint is incompatible with this MLX generator.")
-    model.load_weights([(key, weights[key].astype(mx.float32)) for key in required], strict=True)
+    values = {}
+    for key, parameter in required.items():
+        if key in weights:
+            if weights[key].shape != parameter.shape:
+                unsupported(f"The RVC checkpoint has an incompatible shape for {key}.")
+            values[id(parameter)] = weights[key].astype(mx.float32)
+        elif key.endswith(".n_channels_tensor"):
+            values[id(parameter)] = parameter  # WaveNet's generated channel count.
+        elif key == "conv_post.bias":
+            values[id(parameter)] = mx.zeros_like(parameter)  # Standard NSF exports use bias=False.
+
+    # Upstream MLX modules register each layer in a list and under a named
+    # attribute. The converter emits one name for each shared parameter.
+    missing = next((key for key, parameter in required.items() if id(parameter) not in values), None)
+    if missing is not None:
+        unsupported(f"The RVC checkpoint is missing {missing}.")
+    model.load_weights([(key, values[id(parameter)]) for key, parameter in required.items()], strict=True)
     model.eval()
     mx.eval(model.parameters())
 
@@ -219,9 +291,28 @@ def vocoder(job, _torch, _device):
             style = mx.array(encoded["style"], dtype=mx.float32)
         f0 = mx.array(np.load(task["f0"], allow_pickle=False), dtype=mx.float32)[None]
         mx.random.seed(task["seed"])
-        audio = np.array(generator(latent, f0, g=style).astype(mx.float32)).reshape(-1)
-        if audio.size == task["frames"]:
-            audio = _match_rms(read_mono(task["input"]), audio, params["rms_mix_rate"])
+        # Full-rate decoder activations can exceed the Metal budget even when
+        # the same chunk fits in the acoustic model. Blend short decoder windows
+        # on the exact latent/F0 grid and release each graph before the next.
+        window, overlap = 2 * F0_RATE, F0_RATE // 4
+        hop = 48_000 // F0_RATE
+        ramp = hann_in(overlap * hop)
+        audio = np.empty(f0.shape[-1] * hop, dtype=np.float32)
+        for start in range(0, f0.shape[-1], window - overlap):
+            end = min(start + window, f0.shape[-1])
+            block = np.array(generator(latent[:, :, start:end], f0[:, start:end], g=style).astype(mx.float32)).reshape(-1)
+            if block.size != (end - start) * hop:
+                raise VoiceLabError("stage_failed", "RVC vocoder returned the wrong sample count.")
+            first = start * hop
+            blended = len(ramp) if start else 0
+            edge = audio[first:first + blended]
+            edge += ramp[:blended] * (block[:blended] - edge)
+            audio[first + blended:end * hop] = block[blended:]
+            mx.clear_cache()
+            job["checkpoint"]()
+            if end == f0.shape[-1]:
+                break
+        audio = _match_rms(read_mono(task["input"]), audio, params["rms_mix_rate"])
         write_render(task, audio, maximum_adjustment=0)
 
     return synthesize

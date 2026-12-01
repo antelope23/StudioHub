@@ -23,6 +23,75 @@ func routeChangeRebuildsInTeardownOrder(property: HALProperty) async throws {
     try await engine.stop()
 }
 
+@Test func routeChangeWaitsForTheNextRetryWhenStopFails() async throws {
+    let clock = TestCaptureClock()
+    let hal = MockHAL()
+    let engine = ProcessTapEngine(hal: hal, now: clock.now)
+    try await engine.start()
+    let initialEventCount = hal.events.count
+
+    hal.failedOperation = "stop"
+    #expect(hal.emit(.system(kAudioHardwarePropertyDefaultOutputDevice)))
+    #expect(await engine.status() == .reconnecting)
+    #expect(Array(hal.events.dropFirst(initialEventCount)) == ["stop"])
+
+    hal.failedOperation = nil
+    clock.advance(by: .milliseconds(250))
+    #expect(await engine.status() == .verifyingSampleRate(nominal: 48_000))
+    #expect(hal.events.suffix(9) == [
+        "stop", "destroyIOProc", "destroyAggregate", "destroyTap", "tap", "aggregate", "ioProc", "inputUsage", "start",
+    ])
+    try await engine.stop()
+}
+
+@Test(arguments: [kAudioHardwareBadObjectError, kAudioHardwareBadDeviceError])
+func deviceVanishingDuringStopDoesNotPreventTheRouteRebuild(error: OSStatus) async throws {
+    let hal = MockHAL()
+    let engine = ProcessTapEngine(hal: hal)
+    try await engine.start()
+
+    hal.stopError = .coreAudio(error)
+    #expect(hal.emit(.system(kAudioHardwarePropertyDefaultOutputDevice)))
+    #expect(await engine.status() == .verifyingSampleRate(nominal: 48_000))
+    #expect(hal.events.suffix(7) == ["stop", "destroyTap", "tap", "aggregate", "ioProc", "inputUsage", "start"])
+
+    hal.stopError = nil
+    try await engine.stop()
+}
+
+@Test func rebuiltAggregateIsWatchedWhenItsObjectIDIsReused() async throws {
+    let hal = MockHAL()
+    let engine = ProcessTapEngine(hal: hal)
+    try await engine.start()
+
+    #expect(hal.emit(.system(kAudioHardwarePropertyDefaultOutputDevice)))
+    _ = await engine.status()
+    #expect(hal.emit(HALProperty(22, kAudioDevicePropertyDeviceIsAlive)))
+    _ = await engine.status()
+    #expect(hal.events.filter { $0 == "start" }.count == 3)
+    try await engine.stop()
+}
+
+@Test func invalidDefaultOutputIsRejectedBeforeCreatingATap() async throws {
+    let hal = MockHAL()
+    hal.missingObjects = [hal.outputDevice]
+    let engine = ProcessTapEngine(hal: hal)
+
+    await #expect(throws: AudioCaptureError.outputDeviceUnavailable) { try await engine.start() }
+    #expect(hal.events.isEmpty)
+}
+
+@Test func teardownSkipsObjectsThatReusedTheOldNumericIDs() async throws {
+    let hal = MockHAL()
+    let engine = ProcessTapEngine(hal: hal)
+    try await engine.start()
+    let initialEventCount = hal.events.count
+
+    hal.replacementUIDs = [21: "unrelated-tap", 22: "unrelated-device"]
+    try await engine.stop()
+    #expect(hal.events.count == initialEventCount)
+}
+
 @Test func serviceRestartDropsDeadHandlesAndReinstallsListeners() async throws {
     let hal = MockHAL()
     let engine = ProcessTapEngine(hal: hal)

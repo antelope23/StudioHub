@@ -17,6 +17,7 @@ import soundfile as sf
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from studio_worker.storage import SSD
+from studio_worker.creative_ai.runtime import CreativeError
 from studio_worker.suno_rescue import run_suno_rescue
 from studio_worker.suno_rescue import audio, backends, catalog, macos, pipeline, runtime
 from studio_worker.suno_rescue.catalog import CATALOG_PATH
@@ -26,6 +27,7 @@ KARAOKE = "mvsep_karaoke_bs_roformer"
 DEREVERB = "mvsep_dereverb_bs_roformer"
 DEEFFECT = "deeffect_vocals"
 APOLLO = "apollo_vocal_lew"
+APOLLO_ORIGINAL = "apollo_original"
 UNIVERSR = "universr_48k"
 MOSSFORMER = "mossformer2_se_48k_mlx"
 
@@ -41,7 +43,8 @@ def job(tmp_path, monkeypatch):
     sf.write(source, samples, 48_000, subtype="FLOAT")
     monkeypatch.setattr(SSD, "configure", lambda: ssd)
     monkeypatch.setattr(pipeline, "supervise", lambda _: nullcontext(SimpleNamespace(check=lambda: None)))
-    monkeypatch.setattr(pipeline.Catalog, "materialize", lambda _, model_id, emit: (tmp_path / "w", tmp_path / "c"))
+    monkeypatch.setattr(pipeline.Catalog, "materialize",
+                        lambda _, model_id, emit, **kwargs: (tmp_path / "w", tmp_path / "c"))
     calls = []
 
     def process(spec, directory, supervisor, on_chunk):
@@ -224,6 +227,23 @@ def test_catalog_fetches_only_verified_artifacts_inside_ssd(tmp_path, monkeypatc
     assert events[0]["event"] == "download_progress"
 
 
+def test_v3_apollo_prefers_only_a_verified_local_lew_pair(tmp_path):
+    resolver = catalog.Catalog(SSD(tmp_path))
+    folder = tmp_path / "models" / "suno-rescue" / APOLLO
+    folder.mkdir(parents=True)
+    assert resolver.apollo_for_v3() == APOLLO_ORIGINAL
+
+    entry = resolver.models[APOLLO]
+    for kind in ("weights", "config"):
+        path = folder / Path(entry[kind]["url"]).name
+        path.write_text(kind)
+        entry[kind]["sha256"] = catalog.digest(path)
+
+    assert resolver.apollo_for_v3() == APOLLO
+    path.write_text("modified")
+    assert resolver.apollo_for_v3() == APOLLO_ORIGINAL
+
+
 def test_no_failed_or_non_finite_stage_is_published(job, monkeypatch):
     source, _, _ = job
     target = source.parent / "requested"
@@ -269,6 +289,84 @@ def test_roformer_fallback_restarts_the_stage_without_regressing_progress(job, m
     assert [e["code"] for e in events if e["event"] == "warning"] == ["roformer_fallback"]
     progress = [e["progress"] for e in events if e["event"] == "progress"]
     assert progress == sorted(progress)
+
+
+def test_v3_spectral_uses_python_apollo_when_lew_is_absent(job, monkeypatch):
+    source, _, calls = job
+    work = source.parent / "tmp" / "job"
+    work.mkdir()
+    ssd = SSD(source.parent)
+    request = SimpleNamespace(input=source, options={"mode": "suno"}, commercial_safe_only=False)
+    ctx = SimpleNamespace(request=request, ssd=ssd, work_dir=work, supervisor=None,
+                          check_cancelled=lambda: None, emit=lambda event: None,
+                          run_stage=lambda stage, model_id, profile_id, body: body())
+    native_models = []
+
+    def native(ctx, *, model_id, **kwargs):
+        native_models.append(model_id)
+        raise CreativeError("unsupported_backend", "native model missing")
+
+    monkeypatch.setattr(pipeline, "audio_cpp_bridge", native)
+    artifacts = pipeline.run(request, ctx)
+
+    assert native_models == ["universr"]
+    assert len(artifacts) == 3
+    assert [(call["id"], call["backend"]) for call in calls[-2:]] == [
+        (APOLLO_ORIGINAL, "apollo-mlx"), (UNIVERSR, "universr-cpu"),
+    ]
+    assert (calls[-2]["chunk_seconds"], calls[-2]["overlap_seconds"]) == (10, 4)
+
+
+def test_native_failure_restarts_the_entire_suno_stage(job, monkeypatch):
+    source, samples, calls = job
+    samples = np.tile(samples[:, :1], (15, 1))
+    sf.write(source, samples, 48_000, subtype="FLOAT")
+    scratch = source.parent / "tmp"
+    ssd = SSD(source.parent)
+    events = []
+    ctx = SimpleNamespace(check_cancelled=lambda: None, emit=events.append,
+                          run_stage=lambda stage, model_id, profile_id, body: body())
+    render = pipeline.Render(catalog.Catalog(ssd), scratch, SimpleNamespace(check=ctx.check_cancelled),
+                             events.append, 1, 24_000, ctx)
+    native_calls = []
+
+    def native(ctx, *, input_path, output_path, request_options, **kwargs):
+        native_calls.append(request_options)
+        if len(native_calls) == 2:
+            ctx.emit({"event": "warning", "code": "native_fallback", "message": "audio-cli exited with status -6"})
+            raise CreativeError("native_fallback", "audio-cli exited with status -6")
+        sf.write(output_path, np.ones(480_000, dtype=np.float32), 48_000, subtype="FLOAT")
+
+    monkeypatch.setattr(pipeline, "audio_cpp_bridge", native)
+    output = render.predict(MOSSFORMER, source)
+
+    assert native_calls == [None, None]
+    assert calls[0]["input"] == str(source) and calls[0]["backend"] == "mossformer-mlx"
+    np.testing.assert_array_equal(sf.read(output, dtype="float32", always_2d=True)[0], samples * 0.5)
+    assert [event["code"] for event in events if event["event"] == "warning"] == ["native_fallback"]
+    progress = [event["progress"] for event in events if event["event"] == "progress"]
+    assert progress == sorted(progress)
+
+
+def test_original_apollo_config_loads_weights_only(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    omegaconf = pytest.importorskip("omegaconf")
+    from pymss_core.modules import apollo_mlx
+    from pymss_core.modules.look2hear.apollo import Apollo
+
+    monkeypatch.setattr(apollo_mlx, "_roformer", apollo_mlx._roformer)
+    model_args = {"sr": 44_100, "win": 20, "feature_dim": 16, "layer": 1}
+    stored = Apollo(**model_args).state_dict()
+    weights = tmp_path / "pytorch_model.bin"
+    torch.save({"state_dict": stored, "model_args": omegaconf.OmegaConf.create(model_args)}, weights)
+    config = tmp_path / "apollo.yaml"
+    config.write_text(json.dumps({"model": {"_target_": "look2hear.models.apollo.Apollo", **model_args}}))
+
+    recovered = backends.load_model({"id": APOLLO_ORIGINAL, "backend": "apollo-mlx", "sample_rate": 44_100,
+                                     "weights": weights, "config": config}, SimpleNamespace(), torch)
+
+    assert not recovered.training
+    torch.testing.assert_close(recovered.state_dict()["BN.0.1.weight"], stored["BN.0.1.weight"])
 
 
 def test_universr_receives_antialiased_fp32_and_the_exact_ode_options():
@@ -551,9 +649,10 @@ def test_stage_environment_ignores_ambient_unbounded_mlx_settings(monkeypatch):
 
 def test_catalog_keeps_public_and_unverified_checkpoint_terms_distinct():
     catalog = json.loads(CATALOG_PATH.read_text())["models"]
-    assert set(catalog) == {KARAOKE, DEREVERB, DEEFFECT, APOLLO, UNIVERSR, MOSSFORMER}
+    assert set(catalog) == {KARAOKE, DEREVERB, DEEFFECT, APOLLO, APOLLO_ORIGINAL, UNIVERSR, MOSSFORMER}
     assert catalog[DEEFFECT]["license"] == "CC-BY-NC-SA-4.0"
     assert catalog[APOLLO]["license"] == "LicenseRef-Unpublished"
+    assert catalog[APOLLO_ORIGINAL]["license"] == "CC-BY-SA-4.0"
     assert catalog[UNIVERSR]["license"] == "CC-BY-4.0"
     assert catalog[MOSSFORMER]["license"] == "Apache-2.0"
     for model in catalog.values():

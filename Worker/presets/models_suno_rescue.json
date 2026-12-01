@@ -82,6 +82,26 @@
         "sha256": "e211b2da829c9dfe2fd6a6da45250d30f0fdb70a0deee2a0974a42ebd11d3526"
       }
     },
+    "apollo_original": {
+      "name": "Apollo (JusperLee original)",
+      "backend": "apollo-mlx",
+      "sample_rate": 44100,
+      "precision": "float32",
+      "chunk_seconds": 10,
+      "overlap_seconds": 4,
+      "channel_mode": "dual_mono",
+      "license": "CC-BY-SA-4.0",
+      "license_tier": "personal_research_only",
+      "license_source": "https://huggingface.co/JusperLee/Apollo/tree/c68bd80fdd9c0d93d2f4a833cb154624f660a561",
+      "weights": {
+        "url": "https://huggingface.co/JusperLee/Apollo/resolve/c68bd80fdd9c0d93d2f4a833cb154624f660a561/pytorch_model.bin",
+        "sha256": "99d9af7f1ff20e63c393035513a655392818d66b4d7fc23d658175c1f15e8d76"
+      },
+      "config": {
+        "url": "https://raw.githubusercontent.com/JusperLee/Apollo/e84bcacc59d5455f05d86a5c97dd4aeb3c14dbb6/configs/apollo.yaml",
+        "sha256": "27a428650ede81dc77cefee56f196d4e9f8ab169fb481178eb282192ac98bf91"
+      }
+    },
     "universr_48k": {
       "name": "UniverSR 48 kHz",
       "backend": "universr-cpu",

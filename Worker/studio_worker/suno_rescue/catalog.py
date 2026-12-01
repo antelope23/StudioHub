@@ -14,6 +14,7 @@ KARAOKE = "mvsep_karaoke_bs_roformer"
 DEREVERB = "mvsep_dereverb_bs_roformer"
 DEEFFECT = "deeffect_vocals"
 APOLLO = "apollo_vocal_lew"
+APOLLO_ORIGINAL = "apollo_original"
 UNIVERSR = "universr_48k"
 MOSSFORMER = "mossformer2_se_48k_mlx"
 
@@ -27,6 +28,18 @@ class Catalog:
             "native_stem": "vocals", "sample_rate": 44_100,
             "license": "LicenseRef-Unpublished", "license_tier": "personal_research_only",
         }
+
+    def apollo_for_v3(self):
+        directory = self.ssd.path(Path("models/suno-rescue") / APOLLO)
+        entry = self.models[APOLLO]
+        try:
+            for name in ("weights", "config"):
+                self._authorized_local(Artifact(**entry[name]), directory)
+        except V3Error as exc:
+            if exc.code != "unsupported_backend":
+                raise
+            return APOLLO_ORIGINAL
+        return APOLLO
 
     def materialize(self, model_id, emit, *, local_only=False):
         entry = self.models[model_id]

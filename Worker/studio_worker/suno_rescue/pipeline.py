@@ -7,12 +7,13 @@ import numpy as np
 import soundfile as sf
 
 from ..audio import SAMPLE_RATE as ROFORMER_RATE, combine
-from ..release3.audio_cpp_bridge import audio_cpp_bridge
+from ..creative_ai.runtime import CreativeError
+from ..release3.audio_cpp_bridge import NATIVE_FALLBACK, audio_cpp_bridge
 from ..release3.contracts import V3Artifact, V3Error
 from ..release3.profiles import admit_license
 from ..storage import SSD
 from .audio import STUDIO_RATE, limit_bandwidth, overlap_add, reject_sustained_notes, transcode
-from .catalog import APOLLO, DEEFFECT, DEREVERB, KARAOKE, MOSSFORMER, UNIVERSR, VOCAL_REFERENCE, Catalog
+from .catalog import APOLLO, APOLLO_ORIGINAL, DEEFFECT, DEREVERB, KARAOKE, MOSSFORMER, UNIVERSR, VOCAL_REFERENCE, Catalog
 from .macos import supervise
 from .runtime import BackendError, MemoryBudgetError, run_stage_process, validate_mps_watermark
 
@@ -26,8 +27,7 @@ MODES = {
     SPEECH: "Dry Rap Speech Rescue",
 }
 V3_MODES = {"suno": SPECTRAL, "dirty_vocal": DRY_LEAD, "dry_rap": SPEECH}
-METAL = {APOLLO: ("restore", "apollo"), MOSSFORMER: ("enhance", "mossformer2"),
-         UNIVERSR: ("super_resolution", "universr")}
+METAL = {MOSSFORMER: ("enhance", "mossformer2"), UNIVERSR: ("super_resolution", "universr")}
 
 
 def _boolean(request, name, default=False):
@@ -103,12 +103,14 @@ class Render:
                 self._native(spec, output, source, on_chunk)
                 self.position += 1
                 return output
-            except Exception as exc:
-                if getattr(exc, "code", None) not in {"unsupported_backend", "license_tier_blocked"}:
+            except (CreativeError, V3Error) as exc:
+                if exc.code not in {NATIVE_FALLBACK, "unsupported_backend", "license_tier_blocked", "memory_budget_exceeded"}:
                     raise
+                self.supervisor.check()
                 output.unlink(missing_ok=True)
                 spec["backend"] = entry["backend"]
-                self.emit({"event": "warning", "code": "native_fallback", "model": model_id, "message": str(exc)})
+                if exc.code != NATIVE_FALLBACK or not isinstance(exc, CreativeError):
+                    self.emit({"event": "warning", "code": NATIVE_FALLBACK, "model": model_id, "message": str(exc)})
 
         def python_stage():
             if self.ctx is None:
@@ -137,8 +139,7 @@ class Render:
     def _native(self, spec, output, source, on_chunk):
         operation, model = METAL[spec["id"]]
         rate = spec["sample_rate"]
-        options = ({"input_sample_rate": self.input_sr} if model == "universr"
-                   else {"audio_chunk_duration_sec": 0})
+        options = {"input_sample_rate": self.input_sr} if model == "universr" else None
 
         with tempfile.TemporaryDirectory(prefix=f"metal-{model}-", dir=self.scratch) as folder:
             inputs = Path(folder) / "input.wav"
@@ -151,7 +152,7 @@ class Render:
                                  output_path=rendered, request_options=options, on_progress=lambda _: None)
                 audio, sample_rate = sf.read(rendered, dtype="float32", always_2d=True)
                 if sample_rate != rate or audio.shape[1] != samples.shape[1]:
-                    raise V3Error("stage_failed", f"{model} returned an unexpected audio rate or channel count.")
+                    raise V3Error(NATIVE_FALLBACK, f"{model} returned an unexpected audio rate or channel count.")
                 return audio
 
             def predict(block):
@@ -169,7 +170,7 @@ class Render:
                 else:
                     audio = native_block(block, rate)
                 if abs(len(audio) - len(block)) > rate // 100:
-                    raise V3Error("stage_failed", f"{model} returned the wrong duration for a padded chunk.")
+                    raise V3Error(NATIVE_FALLBACK, f"{model} returned the wrong duration for a padded chunk.")
                 if len(audio) < len(block):
                     audio = np.pad(audio, ((0, len(block) - len(audio)), (0, 0)))
                 return audio[:len(block)]
@@ -199,7 +200,7 @@ def _render(ssd, supervisor, catalog, request, mode, source, destination, emit, 
         if deeffect:
             models.append(DEEFFECT)
         if mode == SPECTRAL:
-            models.append(APOLLO)
+            models.append(APOLLO_ORIGINAL)
         if use_universr:
             models.append(UNIVERSR)
         for model in models:
@@ -228,7 +229,8 @@ def _render(ssd, supervisor, catalog, request, mode, source, destination, emit, 
                 clean = render.predict(DEEFFECT, clean)
             stems = {}
             if mode == SPECTRAL:
-                clean = render.predict(APOLLO, clean)
+                apollo = APOLLO if ctx is None else catalog.apollo_for_v3()
+                clean = render.predict(apollo, clean)
                 at_48k = transcode(clean, scratch / "apollo_48k.wav", STUDIO_RATE, 2, check=supervisor.check)
                 clean = render.predict(UNIVERSR, at_48k)
                 stems["vocals_backing"] = combine([(vocals, 1), (lead, -1)], scratch / "backing.wav")

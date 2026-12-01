@@ -70,6 +70,13 @@ def stage_budget(ctx, stage, model_id, profile_id):
         admit_license(_read(WORKER / "studio_worker/mix_matcher/afx-rep.manifest.json"), commercial)
         return MEMORY_BUDGET
 
+    if ctx.request.module in ("voice_lab", "pitch_editor"):
+        from ..voice_lab.bootstrap import registered
+
+        if entry := registered(model_id, stage.split(".")[-1], profile_id):
+            admit_license(entry, commercial)
+            return DEFAULT_BUDGET
+
     if ctx.request.module in ("voice_lab", "pitch_editor") and profile_id.startswith(f"{model_id}."):
         from ..voice_lab.stages import TARGET
 

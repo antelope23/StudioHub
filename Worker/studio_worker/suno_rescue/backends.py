@@ -10,6 +10,7 @@ import numpy as np
 from ..inference import stem_name
 from ..models import read_config
 from .audio import STUDIO_RATE, limit_bandwidth, overlap_add
+from .catalog import APOLLO_ORIGINAL
 from .runtime import BackendError
 from .universr_block import limit_activations
 
@@ -85,22 +86,41 @@ def load_model(spec, mx, torch):
         return model
 
     config = read_config(Path(spec["config"]))
-    if config["audio"]["sample_rate"] != spec["sample_rate"]:
-        raise ValueError(f"Unexpected model sample rate for {spec['id']}.")
     if backend == "apollo-mlx":
         from pymss_core.modules import apollo_mlx
         from pymss_core.modules.look2hear.apollo import Apollo
+
+        model_args = dict(config["model"])
+        model_args.pop("_target_", None)
+        if (model_args["sr"] != spec["sample_rate"]
+                or config.get("audio", {}).get("sample_rate", model_args["sr"]) != spec["sample_rate"]):
+            raise ValueError(f"Unexpected model sample rate for {spec['id']}.")
+
+        allowed_globals = [torch.torch_version.TorchVersion]
+        if spec["id"] == APOLLO_ORIGINAL:
+            # The pinned upstream archive includes OmegaConf training metadata.
+            from collections import defaultdict
+            from typing import Any
+
+            from omegaconf import DictConfig, ListConfig
+            from omegaconf.base import ContainerMetadata, Metadata
+            from omegaconf.nodes import AnyNode
+
+            allowed_globals.extend([DictConfig, ListConfig, ContainerMetadata, Metadata, AnyNode,
+                                    defaultdict, Any, dict, list, int])
+        with torch.serialization.safe_globals(allowed_globals):
+            state = _state_dict(torch, spec["weights"])
+        model = Apollo(**model_args)
+        model.load_state_dict(state, strict=True)
+        del state
 
         # BSNet packs independent time and frequency sequences on axis zero.
         # The isolated process can tile this kernel without changing the audio chunk.
         forward = apollo_mlx._roformer
         apollo_mlx._roformer = lambda module, features, dtype: apollo_attention(mx, forward, module, features, dtype)
-        with torch.serialization.safe_globals([torch.torch_version.TorchVersion]):
-            state = _state_dict(torch, spec["weights"])
-        model = Apollo(**config["model"])
-        model.load_state_dict(state, strict=True)
-        del state
         return model.float().eval()
+    if config["audio"]["sample_rate"] != spec["sample_rate"]:
+        raise ValueError(f"Unexpected model sample rate for {spec['id']}.")
     if backend == "mlx-roformer":
         try:
             return _mlx_roformer(spec, mx, torch, config)
