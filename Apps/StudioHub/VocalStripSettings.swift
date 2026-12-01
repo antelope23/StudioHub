@@ -126,7 +126,7 @@ final class VocalStripSettings {
         do {
             let values = try folder.resourceValues(forKeys: keys)
             guard values.isDirectory == true, values.isSymbolicLink == false else {
-                throw VocalStripAssetError.invalid("Invalid App Group folder.")
+                throw VocalStripAssetError.invalid("Недоступна папка группы приложений.")
             }
             return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys),
                                                                options: .skipsHiddenFiles)
@@ -141,7 +141,7 @@ final class VocalStripSettings {
 
     private nonisolated static func installNAM(_ source: URL) throws -> URL {
         guard source.pathExtension.lowercased() == "nam" else {
-            throw VocalStripAssetError.invalid("Choose an A1 or A2 .nam profile.")
+            throw VocalStripAssetError.invalid("Выберите профиль A1 или A2 в формате .nam.")
         }
         let data = try smallFile(source, limit: 16 << 20)
         let folder = try groupChild("nam_profiles")
@@ -152,7 +152,7 @@ final class VocalStripSettings {
         var message = [CChar](repeating: 0, count: 512)
         guard let model = studio_vocal_nam_load(candidate.path, 48_000, 1, 512, 18, 0, 0, false,
                                                &message, message.count) else {
-            throw VocalStripAssetError.invalid(errorMessage(message, fallback: "Unsupported NAM profile."))
+            throw VocalStripAssetError.invalid(errorMessage(message, fallback: "Этот профиль NAM не поддерживается."))
         }
         studio_vocal_nam_destroy(model)
 
@@ -176,18 +176,18 @@ final class VocalStripSettings {
 
         var message = [CChar](repeating: 0, count: 512)
         guard let handle = studio_vocal_preset_open(candidate.path, 48_000, &message, message.count) else {
-            throw VocalStripAssetError.invalid(errorMessage(message, fallback: "Invalid StudioHub preset."))
+            throw VocalStripAssetError.invalid(errorMessage(message, fallback: "Не удалось прочитать пресет StudioHub."))
         }
         defer { studio_vocal_preset_destroy(handle) }
         let id = String(cString: studio_vocal_preset_id(handle))
         let name = String(cString: studio_vocal_preset_name(handle))
         guard let scope = StudioPresetScope(rawValue: String(cString: studio_vocal_preset_scope(handle))),
               id != "state", id == source.deletingPathExtension().lastPathComponent else {
-            throw VocalStripAssetError.invalid("The preset identifier must match its filename.")
+            throw VocalStripAssetError.invalid("ID пресета должен совпадать с именем файла.")
         }
         let models = group.appending(path: "vocal_models", directoryHint: .isDirectory)
         guard studio_vocal_preset_validate_model(handle, models.path, 48_000, &message, message.count) else {
-            throw VocalStripAssetError.invalid(errorMessage(message, fallback: "The preset requires an App Group model."))
+            throw VocalStripAssetError.invalid(errorMessage(message, fallback: "Для пресета нужна модель из группы приложений."))
         }
         let dest = try groupChild(scope.appGroupDirectory).appending(path: "\(id).json")
         guard rename(candidate.path, dest.path) == 0 else {
@@ -200,11 +200,11 @@ final class VocalStripSettings {
         let group = try StudioHubSharedStore.appGroupContainerURL().resolvingSymlinksInPath()
         let child = group.appending(path: name, directoryHint: .isDirectory)
         guard child.resolvingSymlinksInPath().path == child.path else {
-            throw VocalStripAssetError.invalid("Invalid App Group folder.")
+            throw VocalStripAssetError.invalid("Недоступна папка группы приложений.")
         }
         try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
         guard (try child.resourceValues(forKeys: [.isDirectoryKey])).isDirectory == true else {
-            throw VocalStripAssetError.invalid("Invalid App Group folder.")
+            throw VocalStripAssetError.invalid("Недоступна папка группы приложений.")
         }
         return child
     }
@@ -212,7 +212,7 @@ final class VocalStripSettings {
     private nonisolated static func smallFile(_ source: URL, limit: Int) throws -> Data {
         let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard (1...limit).contains(size) else {
-            throw VocalStripAssetError.invalid("The file is empty or exceeds the Vocal Strip size limit.")
+            throw VocalStripAssetError.invalid("Файл пуст или превышает ограничение Vocal Strip.")
         }
         return try Data(contentsOf: source)
     }
@@ -262,34 +262,34 @@ struct VocalStripSettingsSection: View {
         Section("AUv3 Vocal Strip (Logic Pro)") {
             LabeledContent("aufx / STVS / STHB") {
                 let registered = plugin.registered
-                Label(registered.map { $0 ? "Registered" : "Awaiting registration" } ?? "Checking…",
+                Label(registered.map { $0 ? "Зарегистрирован" : "Ожидает регистрации" } ?? "Проверка…",
                       systemImage: registered == true ? "checkmark.circle" : "circle.dotted")
                     .foregroundStyle(registered == true ? Color.green : Color.secondary)
                 .quickHelp("Показывает, зарегистрирован ли StudioHub Vocal Strip.",
                            "В Logic ищите Audio Units → StudioHub → Vocal Strip.")
-                Button("Refresh Status", systemImage: "arrow.clockwise") {
+                Button("Обновить статус", systemImage: "arrow.clockwise") {
                     Task { await plugin.refresh(ssdRoot: model.ssdRoot) }
                 }
                 .quickHelp("Обновляет регистрацию плагина, пресеты и инструменты на SSD.",
                            "Обновите после установки CLI или после первой загрузки плагина.")
             }
-            Button("Import .nam…", systemImage: "square.and.arrow.down") {
+            Button("Импортировать .nam…", systemImage: "square.and.arrow.down") {
                 importerNotice = nil
                 choosingNAM = true
             }
             .disabled(plugin.isImporting)
             .quickHelp("Импортирует модель насыщения WaveNet A1/A2 в Vocal Strip.",
                        "Возьмите моно .nam до 16 МиБ. Сравняйте громкость входа и выхода при проверке.")
-            if plugin.isImporting { ProgressView("Validating NAM profile…").controlSize(.small) }
+            if plugin.isImporting { ProgressView("Проверка профиля NAM…").controlSize(.small) }
             if let notice = importerNotice ?? plugin.notice { NoticeLabel(notice: notice) }
             DisclosureGroup {
                 if plugin.presets.isEmpty {
-                    Text("Save a Vocal Chain from Mix & Vocal Matcher to add a preset.")
+                    Text("Сохраните цепочку вокала из Mix & Vocal Matcher, чтобы добавить пресет.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(plugin.presets) { preset in
                     LabeledContent(preset.name) {
-                        Button("Reveal in Finder", systemImage: "folder") {
+                        Button("Показать в Finder", systemImage: "folder") {
                             NSWorkspace.shared.activateFileViewerSelecting([preset.url])
                         }
                         .labelStyle(.iconOnly)
@@ -299,14 +299,14 @@ struct VocalStripSettingsSection: View {
                     }
                 }
             } label: {
-                Text("Vocal Presets (\(plugin.presets.count))")
+                Text("Пресеты вокала (\(plugin.presets.count))")
                     .quickHelp("Раскрывает сохранённые пресеты вокальной цепочки.",
                                "Сохраните Vocal Chain из Mix & Vocal Matcher, чтобы он появился в AUv3.")
             }
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                 if let peak = plugin.peakSnapshot() {
-                    LabeledContent("Vocal Strip peak") {
-                        Text("In \(decibels(peak.input)) · Out \(decibels(peak.output))").monospacedDigit()
+                    LabeledContent("Пики Vocal Strip") {
+                        Text("Вход \(decibels(peak.input)) · Выход \(decibels(peak.output))").monospacedDigit()
                     }
                 }
             }
@@ -321,7 +321,7 @@ struct VocalStripSettingsSection: View {
             }
         }
 
-        Section("SSD Accelerators") {
+        Section("Инструменты на SSD") {
             readiness("audio-cli", plugin.audioCLIReady)
             readiness("studio-stretch-cli", plugin.stretchCLIReady)
         }
@@ -330,7 +330,7 @@ struct VocalStripSettingsSection: View {
 
     private func readiness(_ title: String, _ installed: Bool) -> some View {
         LabeledContent(title) {
-            Label(model.ssdRoot == nil ? "SSD offline" : installed ? "Ready" : "Missing",
+            Label(model.ssdRoot == nil ? "SSD недоступен" : installed ? "Готов" : "Отсутствует",
                   systemImage: installed ? "checkmark.circle" : "circle.dotted")
                 .foregroundStyle(installed ? Color.green : Color.secondary)
         }
@@ -355,15 +355,15 @@ struct MatcherPresetView: View {
     @State private var saving = false
 
     var body: some View {
-        if let fitDetails { disclosure("Fitted Parameters & Measurements", fitDetails) }
-        if let details { disclosure("AUv3 Preset Parameters", details) }
-        Button("Save Preset to AUv3", systemImage: "square.and.arrow.down") {
+        if let fitDetails { disclosure("Результаты подгонки и измерений", fitDetails) }
+        if let details { disclosure("Параметры пресета AUv3", details) }
+        Button("Сохранить пресет в AUv3", systemImage: "square.and.arrow.down") {
             saving = true
             Task {
                 defer { saving = false }
                 do {
                     let saved = try await vocalStrip.saveMatcherPreset(preset)
-                    notice = .init(text: "Saved \(saved.name). Reinsert Vocal Strip to refresh the preset list.")
+                    notice = .init(text: "Пресет \(saved.name) сохранён. Заново вставьте Vocal Strip, чтобы обновить список.")
                 } catch {
                     notice = .init(text: error.localizedDescription, isError: true)
                 }

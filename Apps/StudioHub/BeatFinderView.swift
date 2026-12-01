@@ -61,22 +61,31 @@ struct BeatFinderView: View {
     }
 
     var body: some View {
+        if model.tab == .beats {
+            workspace
+        }
+    }
+
+    private var workspace: some View {
         let request = Query(filters: filters, revision: model.beats.revision, limit: limit)
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             searchBar
             Divider()
             if model.beats.opening {
-                ProgressView("Opening Beat Finder…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView("Открываем каталог битов…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.ssdRoot == nil {
                 ContentUnavailableView {
-                    Label("Connect the StudioHub SSD", systemImage: "externaldrive.badge.xmark")
+                    Label("Подключите SSD StudioHub", systemImage: "externaldrive.badge.xmark")
                 } actions: {
-                    Button("Open Settings") { model.tab = .settings }
-                        .quickHelp("Открывает настройки хранилища.", "Подключите SSD и укажите папку StudioHub в Storage.")
+                    Button("Открыть настройки") { model.tab = .settings }
+                        .quickHelp("Открывает настройки хранилища.", "Подключите SSD и укажите папку StudioHub в разделе «Хранилище».")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HSplitView {
-                    results.frame(minWidth: 310, idealWidth: 365, maxWidth: 430, maxHeight: .infinity)
+                    results
+                        .frame(minWidth: 310, idealWidth: 365, maxWidth: 430, maxHeight: .infinity)
+                        .background(Color(nsColor: .controlBackgroundColor))
                     Group {
                         if let track = selectedTrack, let library = model.beats.library {
                             BeatDetail(model: model, track: track, library: library, audition: audition,
@@ -86,7 +95,7 @@ struct BeatFinderView: View {
                                 .task(id: model.beats.revision) { await loadSections(for: track, in: library) }
                                 .id(track.path)
                         } else {
-                            ContentUnavailableView("Select a beat to audition", systemImage: "headphones")
+                            ContentUnavailableView("Выберите бит для прослушивания", systemImage: "headphones")
                         }
                     }
                     .frame(minWidth: 370, maxWidth: .infinity, maxHeight: .infinity)
@@ -116,18 +125,17 @@ struct BeatFinderView: View {
                 audition.close()
             }
         }
-        .onChange(of: model.tab) { _, tab in if tab != .beats { pauseAudition() } }
         .onDisappear(perform: pauseAudition)
     }
 
     private var searchBar: some View {
         HStack(spacing: 12) {
-            TextField("Search title, artist or tags", text: $search)
+            TextField("Название, артист или теги", text: $search)
                 .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Search beats")
+                .accessibilityLabel("Поиск битов")
                 .quickHelp("Ищет по названию, артисту и тегам.", "Начните с одного слова, затем сузьте поиск по BPM и тональности.")
-            Picker("Key / Camelot", selection: $key) {
-                Text("Any key").tag(nil as BeatKey?)
+            Picker("Тональность", selection: $key) {
+                Text("Любая").tag(nil as BeatKey?)
                 Divider()
                 ForEach(BeatKey.all) { key in
                     Text(key.label).tag(Optional(key))
@@ -138,28 +146,29 @@ struct BeatFinderView: View {
                        "Сверьте тональность с вокалом и используйте Camelot для поиска совместимых битов.")
             HStack(spacing: 6) {
                 Text("BPM").foregroundStyle(.secondary)
-                TextField("Min", text: $minBPM).accessibilityLabel("Minimum BPM")
+                TextField("От", text: $minBPM).accessibilityLabel("Минимум BPM")
                     .quickHelp("Задаёт нижнюю границу темпа.", "Начните с диапазона около темпа проекта.")
-                TextField("Max", text: $maxBPM).accessibilityLabel("Maximum BPM")
+                TextField("До", text: $maxBPM).accessibilityLabel("Максимум BPM")
                     .quickHelp("Задаёт верхнюю границу темпа.", "Проверьте половинный темп для трэпа, например 70 и 140 BPM.")
             }
             .textFieldStyle(.roundedBorder)
             .frame(width: 150)
         }
-        .padding(14)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
     }
 
     @ViewBuilder private var results: some View {
         if let queryError {
-            ContentUnavailableView("Beat search", systemImage: "magnifyingglass",
+            ContentUnavailableView("Поиск битов", systemImage: "magnifyingglass",
                                    description: Text(queryError))
         } else if tracks.isEmpty {
             let unfiltered = search.isEmpty && key == nil && minBPM.isEmpty && maxBPM.isEmpty
             ContentUnavailableView(
-                unfiltered ? "No indexed beats" : "No matching beats",
+                unfiltered ? "Каталог пока пуст" : "Биты не найдены",
                 systemImage: unfiltered ? "waveform" : "magnifyingglass",
-                description: Text(unfiltered ? "Add audio to the Beats folder or configure Telegram Channel Sync."
-                                  : "Adjust your search or filters.")
+                description: Text(unfiltered ? "Добавьте аудио в папку битов или настройте синхронизацию Telegram."
+                                  : "Измените запрос или фильтры.")
             )
         } else {
             VStack(spacing: 0) {
@@ -178,13 +187,14 @@ struct BeatFinderView: View {
                         }
                     }
                     .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
                     .onChange(of: selection) { _, path in
                         if let path { scroll.scrollTo(path) }
                     }
                 }
                 if more {
                     Divider()
-                    Button("Load More Beats") { limit += 150 }
+                    Button("Загрузить ещё") { limit += 150 }
                         .padding(10)
                         .quickHelp("Загружает следующую страницу результатов.", "Сузьте фильтры, чтобы быстрее найти подходящий бит.")
                 }
@@ -262,21 +272,21 @@ struct BeatFinderView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let notice = model.beats.notice { NoticeLabel(notice: notice).lineLimit(2).help(notice.text) }
             HStack {
-                Label("Telegram Channel Sync", systemImage: "arrow.triangle.2.circlepath")
+                Label("Синхронизация Telegram", systemImage: "arrow.triangle.2.circlepath")
                     .fontWeight(.medium)
                     .quickHelp("Отслеживает импорт новых битов из канала.",
-                               "Для старых постов или больших WAV используйте папку Telegram Downloads.")
+                               "Для старых постов или больших WAV используйте папку загрузок Telegram.")
                 Text(model.beats.telegramStatus)
                     .foregroundStyle(model.beats.telegramHasError ? Color.orange : Color.secondary)
                     .lineLimit(1)
                     .help(model.beats.telegramStatus)
                 Spacer()
                 Text(model.ssdTitle).foregroundStyle(.secondary)
-                    .quickHelp("Показывает доступность библиотеки на SSD.", "Изменить путь можно в Settings → Storage.")
+                    .quickHelp("Показывает доступность библиотеки на SSD.", "Изменить путь можно в Settings → Хранилище.")
             }
             .font(.callout)
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, 22).padding(.vertical, 10)
     }
 
     private func refresh(_ query: Query) async {
@@ -290,7 +300,7 @@ struct BeatFinderView: View {
         do {
             bpm = try query.filters.tempoRange()
         } catch {
-            queryError = "Enter a valid BPM range."
+            queryError = "Проверьте диапазон BPM."
             tracks = []
             more = false
             return
@@ -325,8 +335,9 @@ private struct BeatKey: Hashable, Identifiable {
     static let all = [true, false].flatMap { minor in names.indices.map { Self(pitch: $0, minor: minor) } }
 
     private var mode: String { minor ? "minor" : "major" }
+    private var modeTitle: String { minor ? "минор" : "мажор" }
     var camelot: String { minor ? "\(Self.minorWheel[pitch])A" : "\(Self.majorWheel[pitch])B" }
-    var label: String { "\(Self.names[pitch][0]) \(mode) · \(camelot)" }
+    var label: String { "\(Self.names[pitch][0]) \(modeTitle) · \(camelot)" }
 
     var aliases: [String] {
         Self.names[pitch].flatMap { note in
@@ -336,10 +347,11 @@ private struct BeatKey: Hashable, Identifiable {
     }
 
     static func title(_ value: String?) -> String {
-        guard let value else { return "— Key" }
+        guard let value else { return "Тональность —" }
         guard let match = all.first(where: { $0.aliases.contains { $0.caseInsensitiveCompare(value) == .orderedSame } })
         else { return value }
-        return "\(value) · \(match.camelot)"
+        let title = value.replacingOccurrences(of: match.mode, with: match.modeTitle, options: .caseInsensitive)
+        return "\(title) · \(match.camelot)"
     }
 }
 
@@ -355,7 +367,7 @@ private struct BeatRow: View {
                 Spacer(minLength: 6)
                 if let bitrate = track.lowMP3Bitrate {
                     AudioFormatBadge(text: "MP3 · \(bitrate)k", highlighted: true)
-                        .accessibilityLabel("MP3, \(bitrate) kilobits per second")
+                        .accessibilityLabel("MP3, \(bitrate) кбит/с")
                 } else if let format = track.losslessFormatBadge {
                     AudioFormatBadge(text: format)
                 }
@@ -434,7 +446,7 @@ private struct BeatDetail: View {
                     NoticeLabel(notice: StudioNotice(text: waveformError, isError: true))
                         .frame(minHeight: 115)
                 } else {
-                    ProgressView("Reading waveform…").frame(maxWidth: .infinity, minHeight: 115)
+                    ProgressView("Читаем волну…").frame(maxWidth: .infinity, minHeight: 115)
                 }
                 if let segmentsError { NoticeLabel(notice: StudioNotice(text: segmentsError, isError: true)) }
 
@@ -442,11 +454,12 @@ private struct BeatDetail: View {
                 if let error = audition.error { NoticeLabel(notice: StudioNotice(text: error, isError: true)) }
                 Divider()
                 HStack {
-                    Button("Send to Stem Studio", systemImage: "arrow.right", action: { model.sendToStemStudio(track) })
+                    Button("Добавить в очередь стемов", systemImage: "arrow.right", action: { model.sendToStemStudio(track) })
                         .disabled(model.stem.isBusy)
-                        .quickHelp("Добавляет бит в очередь Stem Studio.", "Для первой проверки выберите Fast Preview или Balanced.")
+                        .quickHelp("Добавляет бит в очередь разделения стемов.",
+                                   "Для первой проверки выберите «Быстрое прослушивание» или Balanced.")
                     Spacer()
-                    Label("Drag to Logic", systemImage: "arrow.up.right.square")
+                    Label("Перетащите в Logic", systemImage: "arrow.up.right.square")
                         .padding(6)
                         .contentShape(Rectangle())
                         .onDrag { beatFileProvider(track) }
@@ -454,12 +467,12 @@ private struct BeatDetail: View {
                                    "Перетащите на аудиодорожку и проверьте темп проекта перед записью.")
                 }
                 HStack {
-                    Button("Send to AUv3 A/B Reference", systemImage: "waveform.badge.plus", action: sendReference)
+                    Button("Добавить референс A/B в AUv3", systemImage: "waveform.badge.plus", action: sendReference)
                         .disabled(model.auv3.isBusy || sendingReference)
                         .quickHelp("Копирует бит в библиотеку референсов Meter.",
                                    "В Logic обновите список Reference и включите Loudness Match перед A/B.")
                     if sendingReference {
-                        ProgressView().controlSize(.small).accessibilityLabel("Importing A/B reference")
+                        ProgressView().controlSize(.small).accessibilityLabel("Импорт референса A/B")
                     }
                 }
                 if let referenceNotice { NoticeLabel(notice: referenceNotice) }
@@ -482,7 +495,7 @@ private struct BeatDetail: View {
                 if audition.fileURL == url { audition.finishLoudness(gainDB: value.autoGainDB) }
             } catch {
                 guard !Task.isCancelled else { return }
-                waveformError = "The waveform could not be read. \(error.localizedDescription)"
+                waveformError = "Не удалось прочитать волну. \(error.localizedDescription)"
                 if audition.fileURL == fileURL { audition.finishLoudness(gainDB: nil) }
             }
         }
@@ -502,16 +515,16 @@ private struct BeatDetail: View {
         var fields: [String] = []
         if let format { fields.append(format.rawValue) }
         if let depth = preview?.metadata.bitDepth {
-            fields.append("\(depth)-bit")
+            fields.append("\(depth) бит")
         } else {
             let indexedBitrate = format == .mp3 || format == .m4a || format == .aac ? track.bitrateKbps : nil
             if let bitrate = preview?.metadata.bitrateKbps ?? indexedBitrate, bitrate > 0 {
-                fields.append("\(bitrate) kbps")
+                fields.append("\(bitrate) кбит/с")
             }
         }
         if let preview {
             let rate = preview.metadata.sampleRate / 1000
-            fields.append("\(rate.formatted(.number.precision(.fractionLength(0...3)))) kHz")
+            fields.append("\(rate.formatted(.number.precision(.fractionLength(0...3)))) кГц")
             fields.append(StudioReadout.level(preview.integratedLUFS, unit: "LUFS"))
         }
         return fields.joined(separator: " · ")
@@ -524,7 +537,7 @@ private struct BeatDetail: View {
             Button {
                 audition.togglePlayback()
             } label: {
-                Label(canPause ? "Pause" : "Play", systemImage: canPause ? "pause.fill" : "play.fill")
+                Label(canPause ? "Пауза" : "Слушать", systemImage: canPause ? "pause.fill" : "play.fill")
                     .frame(minWidth: 52)
             }
             .buttonStyle(.borderedProminent)
@@ -538,10 +551,10 @@ private struct BeatDetail: View {
                     Image(systemName: audition.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .frame(width: 16)
                 }
-                .accessibilityLabel(audition.isMuted ? "Unmute" : "Mute")
+                .accessibilityLabel(audition.isMuted ? "Включить звук" : "Приглушить")
                 .quickHelp("Включает или выключает звук предпрослушивания.", "Приглушите бит на время прослушивания проекта в Logic.")
 
-                Slider(value: $audition.volume, in: 0...1) { Text("Volume") }
+                Slider(value: $audition.volume, in: 0...1) { Text("Громкость") }
                     .labelsHidden()
                     .frame(minWidth: 56, idealWidth: 84, maxWidth: 100)
                     .quickHelp("Меняет уровень прослушивания в Beat Finder.", "Сравнивайте биты при комфортной одинаковой громкости.")
@@ -560,7 +573,7 @@ private struct BeatDetail: View {
             }
             .toggleStyle(.switch)
             .fixedSize()
-            .accessibilityLabel("Auto-Gain at −14 LUFS")
+            .accessibilityLabel("Auto-Gain до −14 LUFS")
             .quickHelp("Выравнивает громкость предпрослушивания к −14 LUFS с запасом по пикам.",
                        preview != nil && preview?.autoGainDB == nil
                            ? "Громкость этого бита пока недоступна. Сравните уровень вручную."
@@ -584,7 +597,7 @@ private struct BeatDetail: View {
         .disabled(changingTempo)
         .quickHelp("Переключает счёт темпа в каталоге на \(target).",
                    "Выберите тот счёт, под который читаете или ведёте сетку. Скорость аудио сохранится.")
-        .accessibilityLabel("Switch tempo to \(target)")
+        .accessibilityLabel("Установить \(target)")
     }
 }
 
@@ -609,7 +622,7 @@ private struct WaveformView: View {
                     Button {
                         audition.play(from: playableDrop)
                     } label: {
-                        Label("Drop · \(StudioReadout.clock(playableDrop))", systemImage: "flag.fill")
+                        Label("Дроп · \(StudioReadout.clock(playableDrop))", systemImage: "flag.fill")
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.orange)
@@ -670,10 +683,10 @@ private struct WaveformView: View {
             if ended { lastScrub = nil }
         }
         .quickHelp("Перематывает бит щелчком или перетаскиванием.",
-                   "На паузе найдите нужную атаку, затем включите Play с выбранной позиции.")
+                   "На паузе найдите нужную атаку, затем запустите прослушивание с выбранной позиции.")
         .accessibilityElement()
-        .accessibilityLabel("Playback position")
-        .accessibilityValue("\(StudioReadout.clock(playhead)) of \(StudioReadout.clock(duration))")
+        .accessibilityLabel("Позиция воспроизведения")
+        .accessibilityValue("\(StudioReadout.clock(playhead)) из \(StudioReadout.clock(duration))")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .decrement: audition.seek(to: playhead - 5)

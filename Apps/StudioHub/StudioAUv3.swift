@@ -20,11 +20,11 @@ final class StudioAUv3 {
 
         var title: String {
             switch self {
-            case .carCabin: "Car Cabin"
-            case .iPhoneSpeaker: "iPhone Speaker"
+            case .carCabin: "Салон автомобиля"
+            case .iPhoneSpeaker: "Динамик iPhone"
             case .airPods: "AirPods"
-            case .clubSub: "Club Sub"
-            case .monoCube: "Mono Cube"
+            case .clubSub: "Клубный сабвуфер"
+            case .monoCube: "Моно-монитор"
             }
         }
 
@@ -99,7 +99,7 @@ final class StudioAUv3 {
     }
 
     func importAudio(_ url: URL, as target: ImportTarget, name: String? = nil) async -> StudioNotice {
-        guard !isBusy else { return StudioNotice(text: "Wait for the current AUv3 operation to finish.", isError: true) }
+        guard !isBusy else { return StudioNotice(text: "Дождитесь завершения операции AUv3.", isError: true) }
         let task = Task.detached(priority: .utility) {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -128,10 +128,10 @@ final class StudioAUv3 {
             case .reference(let reference):
                 references.append(reference)
                 references.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                return StudioNotice(text: "Added \(reference.name) to AUv3 references.")
+                return StudioNotice(text: "Референс \(reference.name) добавлен в AUv3.")
             case .impulseResponse(let slot):
                 customIRs.insert(slot)
-                return StudioNotice(text: "Imported \(slot.title) IR. Reinsert the plug-in in Logic to load it.")
+                return StudioNotice(text: "Загружен IR «\(slot.title)». Заново вставьте плагин в Logic.")
             }
         } catch {
             return StudioNotice(text: error.localizedDescription, isError: true)
@@ -150,8 +150,8 @@ final class StudioAUv3 {
 
         var errorDescription: String? {
             switch self {
-            case .unsupportedFormat: "Choose a readable mono or stereo WAV with a sample rate from 8 to 384 kHz."
-            case .tooLong: "Choose an impulse response up to 250 ms long."
+            case .unsupportedFormat: "Выберите доступный моно или стерео WAV с частотой от 8 до 384 кГц."
+            case .tooLong: "Выберите импульсный отклик до 250 мс."
             }
         }
     }
@@ -188,11 +188,11 @@ struct AUv3SettingsSection: View {
     @State private var notice: StudioNotice?
 
     var body: some View {
-        Section("AUv3 Plugin (Logic Pro)") {
+        Section("AUv3 Meter для Logic Pro") {
             HStack {
                 registration
                 Spacer()
-                Button("Refresh Status", systemImage: "arrow.clockwise") {
+                Button("Обновить статус", systemImage: "arrow.clockwise") {
                     Task { await plugin.refresh() }
                 }
                 .disabled(plugin.isBusy)
@@ -201,7 +201,7 @@ struct AUv3SettingsSection: View {
             }
 
             if plugin.references.isEmpty, plugin.storeNotice == nil {
-                Text("No A/B references").foregroundStyle(.secondary)
+                Text("Нет референсов A/B").foregroundStyle(.secondary)
             } else if !plugin.references.isEmpty {
                 DisclosureGroup(isExpanded: $showingReferences) {
                     ForEach(plugin.references) { reference in
@@ -215,23 +215,23 @@ struct AUv3SettingsSection: View {
                         }
                     }
                 } label: {
-                    Text("A/B References (\(plugin.references.count))")
+                    Text("Референсы A/B (\(plugin.references.count))")
                         .quickHelp("Раскрывает библиотеку треков для сравнения в Meter.",
                                    "Добавьте референс с похожим жанром и плотностью аранжировки.")
                 }
             }
-            Button("Add Reference…", systemImage: "plus") { choose(.reference) }
+            Button("Добавить референс…", systemImage: "plus") { choose(.reference) }
                 .disabled(plugin.isBusy)
                 .quickHelp("Копирует WAV, MP3 или FLAC в библиотеку A/B и измеряет его громкость.",
                            "Возьмите короткий эталонный отрывок, чтобы он помещался в буфер Meter.")
 
-            QuickHelpPicker("IR profile", selection: $slot, choices: StudioAUv3.IRSlot.allCases.map(\.quickHelpChoice))
-            Button(plugin.customIRs.contains(slot) ? "Replace WAV IR…" : "Import WAV IR…",
+            QuickHelpPicker("Профиль IR", selection: $slot, choices: StudioAUv3.IRSlot.allCases.map(\.quickHelpChoice))
+            Button(plugin.customIRs.contains(slot) ? "Заменить IR…" : "Импортировать IR из WAV…",
                    systemImage: "waveform.badge.plus") { choose(.impulseResponse(slot)) }
                 .disabled(plugin.isBusy)
                 .quickHelp("Загружает WAV-отклик в выбранный профиль Meter.",
                            "Возьмите моно или стерео WAV до 250 мс и заново вставьте Meter в Logic.")
-            if plugin.isImporting { ProgressView("Importing audio…").controlSize(.small) }
+            if plugin.isImporting { ProgressView("Импорт аудио…").controlSize(.small) }
             if let notice = plugin.storeNotice { NoticeLabel(notice: notice) }
             if let notice { NoticeLabel(notice: notice) }
         }
@@ -251,7 +251,7 @@ struct AUv3SettingsSection: View {
 
     private var registration: some View {
         let registered = plugin.isRegistered
-        return Label(registered.map { $0 ? "Registered with macOS" : "Awaiting registration" } ?? "Checking registration…",
+        return Label(registered.map { $0 ? "Зарегистрирован в macOS" : "Ожидает регистрации" } ?? "Проверка регистрации…",
                      systemImage: registered == true ? "checkmark.circle" : "circle.dotted")
             .foregroundStyle(registered == true ? Color.green : Color.secondary)
             .quickHelp("Отображает регистрацию AUv3 Meter в macOS.",

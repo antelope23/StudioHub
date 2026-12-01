@@ -7,9 +7,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private enum VoiceMode: String, CaseIterable {
-    case conversion = "Voice Conversion"
-    case choir = "Choir & Doubles (2–8 WAV)"
-    case fineTune = "Few-Shot Fine-Tune"
+    case conversion = "Смена тембра"
+    case choir = "Хор и даблы · 2–8 WAV"
+    case fineTune = "Дообучение по дублям"
 
     var quickHelpChoice: QuickHelpChoice<Self> {
         let tip: QuickHelpTip
@@ -123,84 +123,102 @@ struct VocalMixLabView: View {
 
     var body: some View {
         @Bindable var lab = lab
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 9) {
-                recipes
-                QuickHelpSegments("Tool", selection: $lab.tool, choices: VocalMixLab.Tool.allCases.map(\.quickHelpChoice))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(.bar)
-
-            Divider()
-
-            if lab.tool == .pitch {
-                pitchEditor
-            } else {
-                Form {
-                    Group {
-                        switch lab.tool {
-                        case .suno: sunoRescue
-                        case .voice: voiceLab
-                        case .align: autoAlign
-                        case .matcher: mixMatcher
-                        case .creative: creativeAI
-                        case .pitch: EmptyView()
+        Group {
+            if model.tab == .vocalMix {
+                StudioWorkspace(sidebarLabel: "Инструменты Vocal & Mix Lab", selection: $lab.tool) {
+                    recipesMenu
+                } content: {
+                    VStack(spacing: 0) {
+                        if let recipe = activeRecipe, recipe.tool == lab.tool,
+                           let restriction = recipe.licenseHint(commercialOnly: commercialOnly) {
+                            Label(restriction, systemImage: "exclamationmark.triangle")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 22)
+                                .padding(.vertical, 9)
+                                .background(.bar)
+                            Divider()
                         }
+                        if lab.tool == .pitch {
+                            pitchEditor
+                        } else {
+                            StudioWorkspaceForm {
+                                recipeGuidance
+                                Group {
+                                    switch lab.tool {
+                                    case .suno: sunoRescue
+                                    case .voice: voiceLab
+                                    case .align: autoAlign
+                                    case .matcher: mixMatcher
+                                    case .creative: creativeAI
+                                    case .pitch: EmptyView()
+                                    }
+                                }
+                                .disabled(lab.isBusy)
+                                if let notice = lab.notices[lab.tool] { NoticeLabel(notice: notice) }
+                                if let result = lab.results[lab.tool] { outputs(result) }
+                            }
+                            .id(lab.tool)
+                        }
+                        Divider()
+                        footer
                     }
-                    .disabled(lab.isBusy)
-                    if let notice = lab.notices[lab.tool] { NoticeLabel(notice: notice) }
-                    if let result = lab.results[lab.tool] { outputs(result) }
                 }
-                .formStyle(.grouped)
+                .onDisappear { lab.audition.pause() }
             }
-
-            Divider()
-            footer
         }
-        .onChange(of: commercialOnly, initial: true) { _, _ in
-            activeRecipe = nil
+        .onChange(of: commercialOnly, initial: true) { previous, current in
+            if previous != current { activeRecipe = nil }
             enforceLicenseMode()
         }
-        .onChange(of: lab.tool) { _, tool in
+        .onChange(of: lab.tool) { previous, tool in
             if activeRecipe?.tool != tool { activeRecipe = nil }
+            if previous == .voice { lab.audition.pause() }
         }
         .onChange(of: choir) { _, _ in
             if layers != layerCount { layers = layerCount }
         }
     }
 
-    private var recipes: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Рецепты в 1 клик")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                ForEach(VocalRecipe.allCases) { recipe in
-                    Button { apply(recipe) } label: {
-                        Text(recipe.rawValue).lineLimit(1).minimumScaleFactor(0.82)
+    private var recipesMenu: some View {
+        Menu("Рецепты") {
+            ForEach(VocalRecipe.allCases) { recipe in
+                Button { apply(recipe) } label: {
+                    if activeRecipe == recipe && matches(recipe) {
+                        Label(recipe.rawValue, systemImage: "checkmark")
+                    } else {
+                        Text(recipe.rawValue)
                     }
-                    .accessibilityAddTraits(activeRecipe == recipe && matches(recipe) ? .isSelected : [])
-                    .quickHelp(recipe.summary, recipe.licenseHint(commercialOnly: commercialOnly) ?? recipe.inputHint)
                 }
+                .help(recipe.summary)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(lab.isBusy)
-            if let activeRecipe, let restriction = activeRecipe.licenseHint(commercialOnly: commercialOnly) {
-                recipeMessage(restriction).foregroundStyle(.orange)
-            } else if let activeRecipe, matches(activeRecipe) {
-                recipeMessage(activeRecipe.inputHint).foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderedButton)
+        .disabled(lab.isBusy)
+        .quickHelp("Применяет настройки для готового сценария.",
+                   "Выберите рецепт и добавьте исходные файлы в открывшемся инструменте.")
+    }
+
+    @ViewBuilder private var recipeGuidance: some View {
+        if let recipe = activeRecipe, matches(recipe), !hasRecipeInputs(recipe) {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(recipe.rawValue).font(.callout.weight(.semibold))
+                    Text(recipe.inputHint).font(.callout).foregroundStyle(.secondary)
+                }
+                .quickHelp(recipe.summary, recipe.inputHint)
             }
         }
     }
 
-    private func recipeMessage(_ text: String) -> some View {
-        Text(text)
-            .font(.callout)
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
+    private func hasRecipeInputs(_ recipe: VocalRecipe) -> Bool {
+        switch recipe {
+        case .suno: sunoInput != nil
+        case .choir, .conversion: voiceReady
+        case .align: alignmentReady
+        case .matcher: matcherInput != nil && matcherReference != nil
+        }
     }
 
     private func matches(_ recipe: VocalRecipe) -> Bool {
@@ -255,29 +273,29 @@ struct VocalMixLabView: View {
 
     private var sunoRescue: some View {
         let mode = sunoOptions.mode
-        return Section("Suno Rescue") {
-            LabFileRow("Source audio", url: sunoInput, types: [.audio], start: model.ssdRoot,
+        return Section {
+            LabFileRow("Исходное аудио", url: sunoInput, types: [.audio], start: model.ssdRoot,
                        tip: .init("Выбирает запись для очистки.", "Начните с WAV одного припева или короткого сухого рэп-куплета.")) {
                 sunoInput = $0
             }
-            QuickHelpPicker("Mode", selection: Binding(get: { sunoOptions.mode }, set: { suno.mode = $0 }),
+            QuickHelpPicker("Режим", selection: Binding(get: { sunoOptions.mode }, set: { suno.mode = $0 }),
                             choices: (commercialOnly ? [.dryRap] : SunoRescueMode.allCases).map(\.quickHelpChoice))
             if mode == .dryRap {
                 Label("MossFormer2 подходит только для рэпа и речи. Протяжное пение может вырезать.",
                       systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(.orange)
-                QuickHelpPicker("Source content", selection: $suno.speechContent, choices: [
-                    .init("Dry rap", .rap, tip: .init("Подбирает очистку для ритмичного рэп-вокала.",
+                QuickHelpPicker("Материал", selection: $suno.speechContent, choices: [
+                    .init("Сухой рэп-вокал", .rap, tip: .init("Подбирает очистку для ритмичного рэп-вокала.",
                                                      "Проверьте резкие согласные и короткие окончания слов.")),
-                    .init("Speech", .speech, tip: .init("Подбирает очистку для разговорного голоса.",
+                    .init("Речь", .speech, tip: .init("Подбирает очистку для разговорного голоса.",
                                                         "Начните с фрагмента, где голос хорошо слышен на фоне шума."))
                 ])
-                Toggle("Restore high frequencies with UniverSR", isOn: $suno.enhanceSpeechBandwidth)
+                Toggle("Восстановить верх · UniverSR", isOn: $suno.enhanceSpeechBandwidth)
                     .quickHelp("Восстанавливает верхние частоты после очистки.",
                                "Включите, если голос потерял яркость, и проверьте шипящие на коротком кусочке.")
             } else {
-                Toggle("Source is a separated vocal", isOn: $suno.sourceIsVocals)
+                Toggle("Исходник уже отделён от минуса", isOn: $suno.sourceIsVocals)
                     .quickHelp("Пропускает отделение вокала от минуса.", "Включите для готовой акапеллы или вокальной шины.")
                 Toggle("DeEffect", isOn: $suno.deEffect)
                     .quickHelp("Уменьшает остатки эха и дублей.", "Добавьте, если они слышны после очистки, и проверьте окончания слов.")
@@ -288,10 +306,10 @@ struct VocalMixLabView: View {
                 }
             }
             if commercialOnly {
-                Text("Suno Spectral Rescue and Dry Lead Extract use Personal / Camp models.")
+                Text("Для спектрального восстановления и выделения лида выберите Personal / Camp.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            runButton("Run Rescue", enabled: sunoInput != nil) {
+            runButton("Запустить очистку", enabled: sunoInput != nil) {
                 guard let sunoInput else { return }
                 let options = sunoOptions
                 lastSunoMode = options.mode
@@ -340,22 +358,22 @@ struct VocalMixLabView: View {
 
     private var voiceLab: some View {
         @Bindable var lab = lab
-        return Section("Voice & Choir Lab") {
-            LabFileRow("Dry vocal WAV", url: lab.voiceInput, types: [.wav], start: model.ssdRoot,
+        return Section {
+            LabFileRow("Сухой вокал · WAV", url: lab.voiceInput, types: [.wav], start: model.ssdRoot,
                        tip: .init("Выбирает партию, которую нужно исполнить другим голосом.",
                                   "Возьмите один сухой дубль с чёткой интонацией и без бэков.")) { lab.voiceInput = $0 }
-            QuickHelpPicker("Mode", selection: Binding(get: { voiceMode }, set: { mode in
+            QuickHelpPicker("Режим", selection: Binding(get: { voiceMode }, set: { mode in
                 selectedVoiceMode = mode
                 if mode == .fineTune { selectedVoiceModel = .seedVC }
             }), choices: (commercialOnly ? [.conversion, .choir] : VoiceMode.allCases).map(\.quickHelpChoice))
             if availableEngines.isEmpty {
-                Text("No engine in the installed catalog matches this License Mode.")
+                Text("В каталоге нет моделей для этого режима лицензирования.")
                     .foregroundStyle(.secondary)
             } else {
-                QuickHelpPicker("Engine", selection: Binding(get: { voiceModel }, set: { selectedVoiceModel = $0 }),
+                QuickHelpPicker("Модель", selection: Binding(get: { voiceModel }, set: { selectedVoiceModel = $0 }),
                                 choices: availableEngines.map(\.quickHelpChoice))
                 if let terms = VoiceEngineTerms.models[voiceModel.rawValue] {
-                    LabeledContent("License") {
+                    LabeledContent("Лицензия") {
                         Text(terms.badge(for: voiceModel))
                             .font(.callout.weight(.medium))
                             .padding(.horizontal, 8)
@@ -368,28 +386,28 @@ struct VocalMixLabView: View {
             }
             voiceSourcePicker
             if voiceMode == .choir {
-                QuickHelpPicker("Choir preset", selection: $choir, choices: VoiceLabChoirPreset.allCases.map(\.quickHelpChoice))
-                Picker("Voices", selection: Binding(get: { layerCount }, set: { layers = $0 })) {
+                QuickHelpPicker("Пресет хора", selection: $choir, choices: VoiceLabChoirPreset.allCases.map(\.quickHelpChoice))
+                Picker("Число партий", selection: Binding(get: { layerCount }, set: { layers = $0 })) {
                     ForEach(Array(layerRange), id: \.self) { Text("\($0)").tag($0) }
                 }
                 .quickHelp("Задаёт число партий в хоре.", "Начните с минимума для пресета. Добавляйте голоса, если нужно больше ширины.")
                 KeyScalePicker(selection: Binding(get: { voiceKey }, set: { voiceKeyOverride = $0 }),
-                               input: $lab.voiceInput, referenceKey: beatOrHUDKey)
+                               input: $lab.voiceInput, referenceKey: beatOrHUDKey, noKeyLabel: "Без тональности")
             }
             if voiceMode == .fineTune {
-                LabFileRow("Training WAVs", files: trainingTakes, types: [.wav], start: model.ssdRoot,
+                LabFileRow("Дубли для обучения · WAV", files: trainingTakes, types: [.wav], start: model.ssdRoot,
                            tip: .init("Загружает материал для адаптации Seed-VC.",
                                       "Соберите 60–300 с чистых сухих записей одного голоса.")) { trainingTakes = $0 }
-                Text("Supply 60–300 seconds of dry takes for Seed-VC.")
+                Text("Для Seed-VC подготовьте 60–300 с сухих дублей.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            Toggle("Studio Post-DSP", isOn: $postDSP)
+            Toggle("Обработка Studio Post-DSP", isOn: $postDSP)
                 .quickHelp("Применяет студийную обработку после смены тембра.",
                            "Включите для готового звучания, затем сравните с сухой партией на равной громкости.")
-            Toggle("Export individual dry 48k WAVs", isOn: $dryExports)
+            Toggle("Экспортировать сухие партии · WAV 48 кГц", isOn: $dryExports)
                 .quickHelp("Сохраняет отдельные сухие партии в WAV 48 кГц.",
                            "Оставьте включённым для сведения. В Logic разложите партии с одной точки старта.")
-            runButton(voiceMode == .choir ? "Render Choir" : "Render Voice", enabled: voiceReady) {
+            runButton(voiceMode == .choir ? "Рендер хора" : "Рендер голоса", enabled: voiceReady) {
                 guard let input = lab.voiceInput, let voiceSource = voiceSources.first else { return }
                 submit(input, .voiceLab(.init(
                     model: voiceModel, source: voiceSource,
@@ -411,10 +429,10 @@ struct VocalMixLabView: View {
         let rvc = voiceModel == .rvc
         let title: String
         switch (rvc, choirMode) {
-        case (true, true): title = "SSD voice checkpoints"
-        case (true, false): title = "SSD voice checkpoint"
-        case (false, true): title = "Short reference WAVs"
-        case (false, false): title = "Short reference WAV"
+        case (true, true): title = "Модели голосов на SSD"
+        case (true, false): title = "Модель голоса на SSD"
+        case (false, true): title = "Референсы тембра · WAV"
+        case (false, false): title = "Референс тембра · WAV"
         }
         let types: [UTType] = rvc ? [UTType(filenameExtension: "pth") ?? .data] : [.wav]
         let start = rvc ? voiceDirectory : model.ssdRoot
@@ -444,46 +462,50 @@ struct VocalMixLabView: View {
         commercialOnly && selectedAlignMode == .mms ? .textless : selectedAlignMode
     }
 
+    private var alignmentReady: Bool {
+        alignmentLead != nil && !backings.isEmpty &&
+            (alignMode == .textless || !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     private var autoAlign: some View {
-        Section("Auto-Aligner") {
-            LabFileRow("Lead WAV", url: alignmentLead, types: [.wav], start: model.ssdRoot,
+        Section {
+            LabFileRow("Лид · WAV", url: alignmentLead, types: [.wav], start: model.ssdRoot,
                        tip: .init("Задаёт лид, по которому выравниваются дубли.",
                                   "Экспортируйте чистый лид и бэки с одной начальной позиции в Logic.")) { alignmentLead = $0 }
-            LabFileRow("Backing WAVs", files: backings, types: [.wav], start: model.ssdRoot,
+            LabFileRow("Бэки · WAV", files: backings, types: [.wav], start: model.ssdRoot,
                        tip: .init("Добавляет дорожки, которые нужно подтянуть к лиду.",
                                   "Загрузите отдельные сухие дубли с теми же словами и общей точкой старта.")) { backings = $0 }
-            QuickHelpPicker("Alignment mode", selection: Binding(get: { alignMode }, set: { selectedAlignMode = $0 }),
+            QuickHelpPicker("Режим выравнивания", selection: Binding(get: { alignMode }, set: { selectedAlignMode = $0 }),
                             choices: (commercialOnly ? [.textless, .hubert] : VocalAlignMode.allCases).map(\.quickHelpChoice))
             if alignMode == .mms {
-                LabeledContent("Language") {
-                    QuickHelpSegments("Language", selection: $alignLanguage, choices: [
-                        .init("Russian", .russian, tip: .init("Разбирает слова по правилам русского произношения.",
+                LabeledContent("Язык") {
+                    QuickHelpSegments("Язык", selection: $alignLanguage, choices: [
+                        .init("Русский", .russian, tip: .init("Разбирает слова по правилам русского произношения.",
                                                              "Вставьте общий текст кириллицей, сохранив повторы.")),
-                        .init("English", .english, tip: .init("Разбирает слова по правилам английского произношения.",
+                        .init("Английский", .english, tip: .init("Разбирает слова по правилам английского произношения.",
                                                              "Вставьте точные английские слова, которые звучат в дублях."))
                     ])
                 }
             }
             if alignMode != .textless {
-                TextField("Shared lyrics", text: $transcript, axis: .vertical)
+                TextField("Общий текст лида и бэков", text: $transcript, axis: .vertical)
                     .lineLimit(2...5)
                     .quickHelp("Даёт модели слова для поиска слогов и согласных.",
                                "Вставьте общие слова точно по записи, включая повторы.")
             }
-            LabeledContent("Tightness") {
-                Slider(value: $tightness, in: 0...100, step: 1).accessibilityLabel("Tightness")
+            LabeledContent("Плотность выравнивания") {
+                Slider(value: $tightness, in: 0...100, step: 1).accessibilityLabel("Плотность выравнивания")
                     .frame(minWidth: 170, maxWidth: 300)
                 Text(tightness, format: .number.precision(.fractionLength(0)))
                     .monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 26, alignment: .trailing)
             }
             .quickHelp("Задаёт, насколько плотно бэки следуют за лидом.",
                        "Начните с 85. Снизьте, если гармонии потеряли естественную ширину.")
-            Toggle("Protect breaths", isOn: $protectBreaths)
+            Toggle("Сохранять вдохи", isOn: $protectBreaths)
                 .quickHelp("Защищает вдохи при сдвиге дублей.", "Оставьте включённым, чтобы вдохи звучали естественно.")
-            Toggle("Protect consonants", isOn: $protectConsonants)
+            Toggle("Сохранять согласные", isOn: $protectConsonants)
                 .quickHelp("Защищает согласные от деформации.", "Оставьте включённым для быстрых, резко артикулированных фраз.")
-            runButton("Align Backings", enabled: alignmentLead != nil && !backings.isEmpty &&
-                      (alignMode == .textless || !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)) {
+            runButton("Выровнять бэки", enabled: alignmentReady) {
                 guard let alignmentLead, let firstBacking = backings.first else { return }
                 submit(firstBacking, .vocalAlign(.init(
                     reference: alignmentLead, backings: Array(backings.dropFirst()), mode: alignMode,
@@ -497,18 +519,18 @@ struct VocalMixLabView: View {
     }
 
     private var mixMatcher: some View {
-        Section("Mix & Vocal Matcher") {
-            QuickHelpPicker("Mode", selection: $scope, choices: StudioPresetScope.allCases.map(\.quickHelpChoice))
-            LabFileRow(scope == .vocal ? "Dry vocal WAV" : "Dry mix WAV",
+        Section {
+            QuickHelpPicker("Режим", selection: $scope, choices: StudioPresetScope.allCases.map(\.quickHelpChoice))
+            LabFileRow(scope == .vocal ? "Сухой вокал · WAV" : "Сухой микс · WAV",
                        url: matcherInput, types: [.wav], start: model.ssdRoot,
                        tip: .init("Выбирает материал, к которому применится цепочка.",
                                   "Возьмите сухой лид или микс без финального лимитера.")) { matcherInput = $0 }
-            LabFileRow("Reference WAV", url: matcherReference, types: [.wav], start: model.ssdRoot,
+            LabFileRow("Референс · WAV", url: matcherReference, types: [.wav], start: model.ssdRoot,
                        tip: .init("Задаёт целевое звучание для подгонки.",
                                   "Для вокала дайте сольную фразу с похожей подачей. Для микса сравните одинаковые части трека.")) {
                 matcherReference = $0
             }
-            runButton("Match Reference", enabled: matcherInput != nil && matcherReference != nil) {
+            runButton("Подобрать обработку", enabled: matcherInput != nil && matcherReference != nil) {
                 guard let matcherInput, let matcherReference else { return }
                 submit(matcherInput, .mixMatcher(.init(reference: matcherReference, scope: scope)), .matcher)
             }
@@ -524,45 +546,45 @@ struct VocalMixLabView: View {
     private var creativeAI: some View {
         let generatesBGM = creativeOperation == .vocalToBGM
         let operations: [CreativeAIOperation] = commercialOnly ? [.vocalToBGM] : CreativeAIOperation.allCases
-        return Section("Creative AI") {
-            QuickHelpPicker("Operation", selection: Binding(
+        return Section {
+            QuickHelpPicker("Операция", selection: Binding(
                 get: { creativeOperation }, set: { selectedCreativeOperation = $0 }
             ), choices: operations.map(\.quickHelpChoice))
-            LabFileRow(generatesBGM ? "Dry hook WAV" : "Source WAV",
+            LabFileRow(generatesBGM ? "Сухой хук · WAV" : "Исходник · WAV",
                        url: creativeInput, types: [.wav], start: model.ssdRoot,
                        tip: generatesBGM
                            ? .init("Даёт ACE-Step вокал, под который он напишет минус.",
                                    "Загрузите до 30 с сухого припева с чётким ритмом.")
                            : .init("Выбирает запись, в которой SAM-Audio будет искать звук.",
                                    "Возьмите короткий фрагмент, где цель хорошо слышна.")) { creativeInput = $0 }
-            TextField(generatesBGM ? "Style prompt" : "Sound to separate", text: $prompt, axis: .vertical)
+            TextField(generatesBGM ? "Описание стиля" : "Описание звука", text: $prompt, axis: .vertical)
                 .lineLimit(2...4)
                 .quickHelp(generatesBGM ? "Задаёт жанр и характер минуса." : "Описывает, какой звук нужно найти.",
                            generatesBGM ? "Попробуйте dark trap, sparse piano, deep 808."
                                : "Укажите один конкретный звук, например hand claps.")
             if generatesBGM {
-                TextField("Lyrics (optional)", text: $lyrics, axis: .vertical).lineLimit(2...4)
+                TextField("Слова хука (необязательно)", text: $lyrics, axis: .vertical).lineLimit(2...4)
                     .quickHelp("Передаёт слова хука в ACE-Step.", "Вставьте текст так, как он спет в WAV, с повторами.")
                 LabeledContent("Beat Finder", value: model.beats.selectedBeat == nil
-                               ? "No beat selected" : StudioReadout.bpm(model.beats.selectedBeat?.bpm))
+                               ? "Бит не выбран" : StudioReadout.bpm(model.beats.selectedBeat?.bpm))
                     .quickHelp("Показывает BPM, который получит генератор.",
                                "Выберите бит с нужным темпом в Beat Finder перед запуском.")
                 KeyScalePicker(selection: Binding(get: { creativeKey }, set: { creativeKeyOverride = $0 }),
-                               input: $creativeInput, referenceKey: beatOrHUDKey)
+                               input: $creativeInput, referenceKey: beatOrHUDKey, noKeyLabel: "Без тональности")
             } else {
-                QuickHelpPicker("Output", selection: $samMode, choices: [
-                    .init("Isolate sound", .isolate, tip: .init("Выдаёт отдельную дорожку выбранного звука.",
+                QuickHelpPicker("Результат", selection: $samMode, choices: [
+                    .init("Выделить звук", .isolate, tip: .init("Выдаёт отдельную дорожку выбранного звука.",
                                                                "Проверьте, остались ли в ней посторонние инструменты.")),
-                    .init("Remove sound", .remove, tip: .init("Убирает выбранный звук из исходного микса.",
+                    .init("Убрать звук", .remove, tip: .init("Убирает выбранный звук из исходного микса.",
                                                              "Сверьте переходы, где удалённый звук перекрывался с вокалом или ударными."))
                 ])
             }
             if generatesBGM {
-                Label("16 GB RAM. Для ACE-Step 1.5 закройте Xcode и тяжёлые вкладки браузера.",
+                Label("Для ACE-Step 1.5 на Mac с 16 ГБ памяти закройте ресурсоёмкие приложения.",
                       systemImage: "memorychip")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            runButton("Run Creative AI", enabled: creativeInput != nil &&
+            runButton("Запустить обработку", enabled: creativeInput != nil &&
                       !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 guard let creativeInput else { return }
                 let bgm = creativeOperation == .vocalToBGM
@@ -579,15 +601,15 @@ struct VocalMixLabView: View {
 
     private var pitchEditor: some View {
         VStack(spacing: 0) {
-            LabFileRow("Mono vocal WAV", url: lab.pitchSession?.document.sourceWAV,
+            LabFileRow("Монофайл вокала · WAV", url: lab.pitchSession?.document.sourceWAV,
                        types: [.wav], start: model.ssdRoot,
                        tip: .init("Загружает моно WAV и строит ноты для редактора.",
                                   "Экспортируйте один сухой дубль с минимальным фоновым шумом.")) { url in
                 if let url { Task { await lab.openPitchTake(url, key: activeBeatKey ?? .chromatic) } }
             }
             .disabled(lab.pitchNotice?.isError == false || lab.isBusy)
-            .padding(.horizontal, 18).padding(.vertical, 8)
-            if let notice = lab.pitchNotice { NoticeLabel(notice: notice).padding(.horizontal, 18) }
+            .padding(.horizontal, 22).padding(.vertical, 10)
+            if let notice = lab.pitchNotice { NoticeLabel(notice: notice).padding(.horizontal, 22) }
             if let session = lab.pitchSession {
                 PitchEditorView(session: session, ssdRoot: unavailable ? nil : model.ssdRoot,
                                 commercialSafeOnly: commercialOnly, referenceKey: beatOrHUDKey,
@@ -595,29 +617,29 @@ struct VocalMixLabView: View {
                                 onNeuralBounce: model.renderPitchBounce)
                     .id(ObjectIdentifier(session))
             } else {
-                ContentUnavailableView("Choose a mono vocal take", systemImage: "pianokeys")
+                ContentUnavailableView("Выберите монофайл вокала", systemImage: "pianokeys")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if let notice = lab.notices[.pitch] {
-                NoticeLabel(notice: notice).padding(.horizontal, 18).padding(.vertical, 8)
+                NoticeLabel(notice: notice).padding(.horizontal, 22).padding(.vertical, 8)
             }
             if let result = lab.results[.pitch] {
                 HStack {
-                    Label("HQ bounce ready", systemImage: "checkmark.circle")
+                    Label("Баунс HQ готов", systemImage: "checkmark.circle")
                     Spacer()
                     revealButton(result)
                 }
-                .padding(.horizontal, 18).padding(.vertical, 8)
+                .padding(.horizontal, 22).padding(.vertical, 8)
             }
         }
     }
 
     @ViewBuilder private func outputs(_ result: WorkerV3Result) -> some View {
         let dryVoices = result.artifacts.filter { $0.role == "dry_voice" && $0.mediaType == .wav }.map(\.url)
-        Section("Output") {
+        Section("Результат") {
             ForEach(result.artifacts.filter { $0.role != "dry_voice" || dryVoices.count <= 1 }) { artifact in
                 LabeledContent(artifact.url.lastPathComponent) {
-                    Button("Reveal", systemImage: "folder") {
+                    Button("Показать в Finder", systemImage: "folder") {
                         NSWorkspace.shared.activateFileViewerSelecting([artifact.url])
                     }
                     .labelStyle(.iconOnly)
@@ -627,7 +649,7 @@ struct VocalMixLabView: View {
             }
             if lab.tool == .suno, lastSunoMode == .dryLead,
                let lead = result.artifacts.first(where: { $0.role == "rescued_vocal" && $0.mediaType == .wav }) {
-                Button("Send dry lead to Voice Lab", systemImage: "arrow.right.circle") {
+                Button("Открыть лид в Voice & Choir Lab", systemImage: "arrow.right.circle") {
                     lab.sendDryLeadToVoiceLab(lead.url)
                 }
                 .quickHelp("Подставляет очищенный лид как исходник Voice Lab.",
@@ -649,7 +671,7 @@ struct VocalMixLabView: View {
     }
 
     private func revealButton(_ result: WorkerV3Result) -> some View {
-        Button("Reveal Output in Finder", systemImage: "folder") {
+        Button("Открыть результаты в Finder", systemImage: "folder") {
             NSWorkspace.shared.activateFileViewerSelecting([result.outputDirectory])
         }
         .quickHelp("Открывает папку результата на SSD.", "Импортируйте связанные WAV вместе, чтобы сохранить синхронность.")
@@ -657,9 +679,9 @@ struct VocalMixLabView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Label(model.ssdTitle, systemImage: "externaldrive")
+            Label(model.ssdTitle, systemImage: model.ssdRoot == nil ? "externaldrive.badge.xmark" : "externaldrive")
                 .foregroundStyle(.secondary)
-                .quickHelp("Показывает доступность SSD для рендера.", "Меняйте корень в Settings → Storage.")
+                .quickHelp("Показывает доступность SSD для рендера.", "Папку StudioHub можно изменить в Settings → Хранилище.")
             if let tool = lab.activeTool {
                 Divider().frame(height: 14)
                 VStack(alignment: .leading, spacing: 3) {
@@ -680,18 +702,18 @@ struct VocalMixLabView: View {
                     Text(progress.fraction, format: .percent.precision(.fractionLength(0)))
                         .monospacedDigit().foregroundStyle(.secondary)
                 }
-                Button("Cancel", role: .cancel, action: lab.cancel)
+                Button("Отменить", role: .cancel, action: lab.cancel)
                     .disabled(lab.phase == .cancelling)
                     .quickHelp("Останавливает текущий рендер.", "Дождитесь окончания отмены перед повторным запуском.")
             } else {
                 Spacer()
                 if model.recordingActive {
-                    Label("DAW recording", systemImage: "record.circle").foregroundStyle(.secondary)
+                    Label("Запись в DAW", systemImage: "record.circle").foregroundStyle(.secondary)
                 }
             }
         }
         .font(.callout)
-        .padding(.horizontal, 18).padding(.vertical, 9)
+        .padding(.horizontal, 22).padding(.vertical, 9)
         .background(.bar)
     }
 
@@ -760,16 +782,16 @@ struct LabFileRow: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Button("Choose…", action: choose).accessibilityLabel("Choose \(title)")
+            Button("Выбрать…", action: choose).accessibilityLabel("Выбрать файл · \(title)")
         }
         .quickHelp(tip, detail: files.isEmpty ? nil : files.map(\.path).joined(separator: "\n"))
     }
 
     private var selectionLabel: String {
         switch files.count {
-        case 0: "No file selected"
+        case 0: "Файл не выбран"
         case 1: files[0].lastPathComponent
-        default: "\(files.count) files"
+        default: "Файлов выбрано: \(files.count)"
         }
     }
 

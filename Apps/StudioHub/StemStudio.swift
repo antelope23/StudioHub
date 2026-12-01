@@ -71,7 +71,7 @@ final class StemStudio {
                 UTType(filenameExtension: url.pathExtension)?.conforms(to: .audio) == true
         }
         for url in audio where !queue.contains(url) { queue.append(url) }
-        error = audio.count == urls.count ? nil : "Some files couldn’t be added. Choose readable audio files."
+        error = audio.count == urls.count ? nil : "Часть файлов не добавлена. Выберите доступные аудиофайлы."
         inspectPendingSources()
         return !audio.isEmpty
     }
@@ -123,7 +123,7 @@ final class StemStudio {
                             source = value
                         }
                     }
-                    outcome = source.map { .available($0) } ?? .unavailable("The worker returned no source metadata.")
+                    outcome = source.map { .available($0) } ?? .unavailable("Не удалось получить параметры исходника.")
                 } catch is CancellationError {
                     outcome = nil
                 } catch {
@@ -142,7 +142,7 @@ final class StemStudio {
     func render(using bridge: StudioMLBridge, catalog: BeatCatalog, ssdIdentity: String, keepIntermediateStems: Bool) {
         guard canRender, let first = queue.first, let inspection = inspections[first] else { return }
         guard inspection.version == sourceVersion(first) else {
-            error = "The source file changed. Review the updated render plan."
+            error = "Исходник изменился. Проверьте обновлённые этапы рендера."
             refreshSourceInspections()
             return
         }
@@ -225,9 +225,9 @@ final class StemStudio {
     private func renderError(_ error: any Error) -> String {
         switch error {
         case StudioMLBridgeError.workerExited(let status, _):
-            "Worker exited with status \(status). Export diagnostics in Settings for details."
+            "Обработка прервана (код \(status)). Журнал можно экспортировать в Settings."
         case StudioMLBridgeError.missingResult:
-            "Worker exited without a result. Export diagnostics in Settings for details."
+            "Обработка завершилась без результата. Журнал можно экспортировать в Settings."
         default: error.localizedDescription
         }
     }
@@ -263,6 +263,23 @@ final class StemStudio {
     }
 }
 
+enum StemTool: String, StudioWorkspaceTool {
+    case separation = "Разделение стемов"
+    case remake = "DAW Remake (Перебивка)"
+
+    var title: String { rawValue }
+    var systemImage: String { self == .separation ? "waveform.path" : "pianokeys" }
+
+    var tip: QuickHelpTip {
+        switch self {
+        case .separation: .init("Разделяет треки на стемы и восстанавливает исходное аудио.",
+                                "Добавьте файлы и выберите пресет для всей очереди.")
+        case .remake: .init("Рабочая область для перебивки трека по референсу.",
+                            "Подготовьте стемы референса в разделе «Разделение стемов».")
+        }
+    }
+}
+
 struct StemStudioView: View {
     let model: StudioHubModel
     @State private var choosingFiles = false
@@ -274,13 +291,44 @@ struct StemStudioView: View {
     private var stem: StemStudio { model.stem }
 
     var body: some View {
-        @Bindable var stem = stem
-        let preset = stem.options.preset
+        if model.tab == .stems {
+            workspace
+        }
+    }
+
+    private var workspace: some View {
+        @Bindable var model = model
+        let showsSeparation = model.stemTool == .separation
         let auditionTracks = stem.completed.filter { $0.hasWAVOutput && model.resolve($0.outputFolder) != nil }
         let selectedTrack = auditionTracks.first { $0.id == auditionSelection } ?? auditionTracks.first
-        let auditionDirectory = model.tab == .stems ? model.resolve(selectedTrack?.outputFolder) : nil
-        Form {
-            Section("Batch Queue") {
+        let auditionDirectory = showsSeparation ? model.resolve(selectedTrack?.outputFolder) : nil
+
+        return StudioWorkspace(sidebarLabel: "Разделы Stem & Remake", selection: $model.stemTool) {
+            EmptyView()
+        } content: {
+            switch model.stemTool {
+            case .separation: separationForm(tracks: auditionTracks, selected: selectedTrack)
+            case .remake: DAWRemakeSlotView()
+            }
+        }
+        .onChange(of: showsSeparation, initial: true) { _, visible in
+            if visible { stem.refreshSourceInspections() }
+        }
+        .task(id: auditionDirectory) {
+            guard !Task.isCancelled else { return }
+            loadAudition(auditionDirectory)
+        }
+        .onChange(of: stem.completed.isEmpty) { _, isEmpty in
+            if isEmpty { auditionSelection = nil }
+        }
+        .onDisappear { auditionPlayer.unload() }
+    }
+
+    private func separationForm(tracks: [StemStudio.CompletedTrack], selected: StemStudio.CompletedTrack?) -> some View {
+        @Bindable var stem = stem
+        let preset = stem.options.preset
+        return StudioWorkspaceForm {
+            Section("Очередь") {
                 dropzone
                 ForEach(stem.queue, id: \.self) { url in
                     HStack(spacing: 10) {
@@ -297,25 +345,25 @@ struct StemStudioView: View {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                             }
                             .buttonStyle(.borderless)
-                            .accessibilityLabel("Remove \(url.lastPathComponent)")
+                            .accessibilityLabel("Убрать из очереди \(url.lastPathComponent)")
                             .quickHelp("Убирает файл из очереди рендера.", "Добавьте его снова, если понадобится другой пресет.")
                         }
                     }
                 }
             }
-            Section("Pipeline") {
+            Section("Схема обработки") {
                 HStack(spacing: 8) {
-                    QuickHelpPicker("Preset", selection: $stem.options.preset, choices: StemStudioPreset.allCases.map {
-                        QuickHelpChoice($0.title, $0, tip: $0.quickHelpTip)
+                    QuickHelpPicker("Пресет", selection: $stem.options.preset, choices: StemStudioPreset.allCases.map {
+                        QuickHelpChoice($0.displayTitle, $0, tip: $0.quickHelpTip)
                     })
-                    StemOptionHelp(label: preset.title, tip: preset.quickHelpTip)
+                    StemOptionHelp(label: preset.displayTitle, tip: preset.quickHelpTip)
                 }
                 Text(stem.options.effectiveOptions.pipelineSummary)
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     .quickHelp("Показывает цепочку выбранного пресета.", "Перед рендером сверьте этапы и ожидаемые файлы.")
                 if preset != .fastPreview {
-                    LabeledContent("Quality") {
-                        QuickHelpSegments("Quality", selection: Binding(
+                    LabeledContent("Качество") {
+                        QuickHelpSegments("Качество", selection: Binding(
                             get: { stem.options.quality.mode },
                             set: { stem.options.quality = $0 == .balanced ? .balanced : .ultra() }
                         ), choices: [
@@ -324,44 +372,44 @@ struct StemStudioView: View {
                             .init("Ultra", .ultra, tip: .init("Даёт моделям больше времени на детали разделения.",
                                                              "Сравните на финальном релизном стеме, если Balanced потерял детали."))
                         ])
-                        StemOptionHelp(label: "Quality", tip: .init("Управляет временем и точностью разделения.",
+                        StemOptionHelp(label: "Качество", tip: .init("Управляет временем и точностью разделения.",
                                                                     "Начните с Balanced. Сравните Ultra на финальном стеме."),
                                        explanation: Self.qualityHelp)
                     }
                 }
                 switch preset {
                 case .cleanAcapella:
-                    Toggle("Also export instrumental.wav", isOn: $stem.options.includeInstrumental)
+                    Toggle("Экспортировать instrumental.wav", isOn: $stem.options.includeInstrumental)
                         .quickHelp("Добавляет минус к акапелле.", "Сохраните оба WAV с общей точки старта для повторного сведения.")
                 case .proBeat:
-                    Toggle("Export Drum-to-MIDI", isOn: Binding(
+                    Toggle("Экспортировать MIDI ударных", isOn: Binding(
                         get: { stem.options.drumOutput != .none },
                         set: { stem.options.drumOutput = $0 ? .midi() : .none }
                     ))
                     .quickHelp("Добавляет MIDI-партию ударных к стемам.", "В Logic назначьте свой набор и сверьте атаки с WAV.")
                 case .drumToMIDIOnly:
-                    Toggle("Source is already drums", isOn: $stem.options.sourceIsDrums)
+                    Toggle("Исходник содержит только ударные", isOn: $stem.options.sourceIsDrums)
                         .quickHelp("Пропускает выделение ударных из микса.", "Включите, если загружен отдельный стем ударных.")
                 default: EmptyView()
                 }
             }
             .disabled(stem.isBusy)
 
-            Section("Restoration & Cleanup") {
+            Section("Восстановление и очистка") {
                 LabeledContent("Apollo") {
                     QuickHelpSegments("Apollo", selection: $stem.options.restoration.apollo, choices: [
-                        .init("Off", .off, tip: .init("Пропускает восстановление сжатого аудио.", "Отключите для чистого источника.")),
-                        .init("Auto", .auto, tip: .init("Включает Apollo для lossy-файлов до 192 кбит/с.",
-                                                       "Начните с Auto для MP3 из чата.")),
-                        .init("On", .on, tip: .init("Обрабатывает распознанное lossy-аудио независимо от битрейта.",
-                                                   "Попробуйте на MP3, если слышите артефакты и Auto их пропустил."))
+                        .init("Выкл.", .off, tip: .init("Пропускает восстановление сжатого аудио.", "Отключите для чистого источника.")),
+                        .init("Авто", .auto, tip: .init("Включает Apollo для сжатых файлов до 192 кбит/с.",
+                                                       "Начните с «Авто» для MP3 из чата.")),
+                        .init("Вкл.", .on, tip: .init("Обрабатывает сжатое аудио независимо от битрейта.",
+                                                     "Попробуйте на MP3 с артефактами, которые пропустил режим «Авто»."))
                     ])
                     StemOptionHelp(label: "Apollo", tip: .init("Восстанавливает детали сжатого аудио.",
-                                                               "Начните с Auto для низкобитрейтного MP3."),
+                                                               "Начните с «Авто» для MP3 с низким битрейтом."),
                                    explanation: Self.apolloHelp)
                 }
                 if stem.currentInspection?.source?.lossless == true {
-                    Text("Skipped for lossless").font(.caption).foregroundStyle(.secondary)
+                    Text("Для аудио без потерь Apollo пропускается").font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle("Delimit", isOn: $stem.options.restoration.delimit)
                     .quickHelp("Возвращает атаки пережатого микса.",
@@ -374,47 +422,35 @@ struct StemStudioView: View {
             }
             .disabled(stem.isBusy)
 
-            Section("Post-FX / Phase") {
-                optionToggle("Phase Fix (STFT Phase Swapper)", isOn: $stem.options.phaseFix,
-                             unavailable: preset.supportsPhaseFix ? nil : "Needs a compatible phase reference.",
+            Section("Post-FX и фаза") {
+                optionToggle("Phase Fix", isOn: $stem.options.phaseFix,
+                             unavailable: preset.supportsPhaseFix ? nil : "Нужен совместимый фазовый референс.",
                              tip: .init("Берёт уровень частот у одной модели, фазу у другой.",
                                         "Сравните при фазовых артефактах. Послушайте, стали ли атаки и низ чище."))
                 optionToggle("DeReverb", isOn: $stem.options.postFX.dereverb,
-                             unavailable: preset.supportsVocalPostFX ? nil : "Needs a vocal stem.",
+                             unavailable: preset.supportsVocalPostFX ? nil : "Нужен вокальный стем.",
                              tip: .init("Убирает часть записанного пространства вокруг вокала.",
                                         "Включите для сухого лида. Проверьте окончания слов и дыхание."))
                 optionToggle("DeNoise / DeBleed", isOn: $stem.options.postFX.denoise,
-                             unavailable: preset.supportsDenoise ? nil : "Needs an exported audio stem.",
+                             unavailable: preset.supportsDenoise ? nil : "Нужен выходной аудиостем.",
                              tip: .init("Убирает шум и протечки соседних дорожек.", preset.supportsVocalPostFX
                                  ? "Включите, если в вокальном стеме слышен шум или просачивается бит."
                                  : "Включите на инструментале, если после разделения остались шум или вокальные призвуки."))
-                optionToggle("Karaoke Lead / Back", isOn: $stem.options.postFX.karaoke,
-                             unavailable: preset.supportsVocalPostFX ? nil : "Needs a vocal stem.",
+                optionToggle("Караоке · лид и бэки", isOn: $stem.options.postFX.karaoke,
+                             unavailable: preset.supportsVocalPostFX ? nil : "Нужен вокальный стем.",
                              tip: .init("Разделяет лид и бэки на отдельные WAV.",
                                         "Включите, чтобы сводить лид, бэки и адлибы на разных дорожках."))
             }
             .disabled(stem.isBusy)
 
-            Section("Render") { renderSection }
+            Section("Рендер") { renderSection }
             if !stem.completed.isEmpty {
                 resultsSection
             }
             if stem.completed.contains(where: { $0.output != nil }) {
-                auditionSection(tracks: auditionTracks, selected: selectedTrack)
+                auditionSection(tracks: tracks, selected: selected)
             }
         }
-        .formStyle(.grouped)
-        .onChange(of: model.tab, initial: true) { _, tab in
-            if tab == .stems { stem.refreshSourceInspections() }
-        }
-        .task(id: auditionDirectory) {
-            guard !Task.isCancelled else { return }
-            loadAudition(auditionDirectory)
-        }
-        .onChange(of: stem.completed.isEmpty) { _, isEmpty in
-            if isEmpty { auditionSelection = nil }
-        }
-        .onDisappear { auditionPlayer.unload() }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): stem.add(urls)
@@ -428,14 +464,14 @@ struct StemStudioView: View {
         Сравните детали в Ultra для финального рендера. FP32 и восемь перекрытий требуют больше времени и памяти.
         """
     private static let apolloHelp = """
-        Auto обрабатывает lossy-аудио до 192 кбит/с, например MP3 из чата.
-        On включает обработку для любого распознанного lossy-файла.
-        Off отключает Apollo. Lossless WAV и FLAC всегда пропускаются.
+        «Авто» обрабатывает аудио со сжатием до 192 кбит/с, например MP3 из чата.
+        «Вкл.» обрабатывает все распознанные файлы со сжатием с потерями.
+        «Выкл.» отключает Apollo. WAV и FLAC без потерь всегда пропускаются.
         """
 
     private var invertCleanReason: String {
-        stem.options.preset == .cleanAcapella ? "Enable instrumental export to use Invert-clean."
-            : "Needs a preset with phase subtraction."
+        stem.options.preset == .cleanAcapella ? "Включите экспорт инструментала для Invert-clean."
+            : "Нужен пресет с фазовым вычитанием."
     }
 
     private func optionToggle(_ title: String, isOn: Binding<Bool>, unavailable: String?, tip: QuickHelpTip) -> some View {
@@ -456,20 +492,20 @@ struct StemStudioView: View {
         case .available(let source):
             AudioFormatBadge(text: source.badge, highlighted: source.codec == "mp3" && source.restorationAvailable)
                 .quickHelp("Показывает формат, частоту или битрейт источника.",
-                           "Для MP3 до 192 кбит/с начните с Apollo Auto.")
+                           "Для MP3 до 192 кбит/с начните с режима «Авто» в Apollo.")
         case .unavailable(let reason):
-            AudioFormatBadge(text: "Format unavailable")
+            AudioFormatBadge(text: "Формат неизвестен")
                 .quickHelp("Воркер не смог прочитать параметры файла.",
                            "Проверьте, что файл читается и ffprobe установлен.", detail: reason)
         case nil:
             let isChecking = model.ssdRoot != nil && (!stem.isBusy || url == stem.active)
-            Text(isChecking ? "Checking format…" : "Format pending")
+            Text(isChecking ? "Проверка формата…" : "Ожидает проверки")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var resultsSection: some View {
-        Section("Results") {
+        Section("Результаты") {
             ForEach(stem.completed) { completed in
                 HStack(spacing: 10) {
                     Image(systemName: completed.output == nil ? "exclamationmark.circle" : "checkmark.circle")
@@ -484,13 +520,13 @@ struct StemStudioView: View {
                     Spacer()
                     if completed.output != nil {
                         let directory = model.resolve(completed.outputFolder)
-                        Button("Show in Finder", systemImage: "folder") {
+                        Button("Показать в Finder", systemImage: "folder") {
                             guard let directory else { return }
                             if completed.hasWAVOutput { auditionSelection = completed.id }
                             NSWorkspace.shared.activateFileViewerSelecting([directory])
                         }
                         .disabled(directory == nil)
-                        .accessibilityLabel("Show output for \(completed.input.lastPathComponent) in Finder")
+                        .accessibilityLabel("Показать результат для \(completed.input.lastPathComponent) в Finder")
                         .quickHelp("Открывает готовый результат на SSD.", "Перетащите стемы в Logic с одной общей точки старта.")
                     }
                 }
@@ -499,14 +535,14 @@ struct StemStudioView: View {
     }
 
     private func auditionSection(tracks: [StemStudio.CompletedTrack], selected: StemStudio.CompletedTrack?) -> some View {
-        Section("Audition") {
-            if tracks.count > 1 {
-                Picker("Track", selection: Binding(
-                    get: { selected?.id },
+        Section("Прослушивание") {
+            if tracks.count > 1, let selected {
+                Picker("Трек", selection: Binding(
+                    get: { selected.id },
                     set: { auditionSelection = $0 }
                 )) {
                     ForEach(tracks) { track in
-                        Text(track.input.lastPathComponent).tag(Optional(track.id))
+                        Text(track.input.lastPathComponent).tag(track.id)
                     }
                 }
                 .quickHelp("Переключает результат для прослушивания.",
@@ -516,7 +552,7 @@ struct StemStudioView: View {
             }
 
             if selected == nil && stem.completed.contains(where: \.hasWAVOutput) {
-                Text("Connect the StudioHub SSD used for these renders to audition the audio.")
+                Text("Для прослушивания подключите SSD, на котором сохранены результаты.")
                     .foregroundStyle(.secondary)
             } else if let auditionNotice {
                 NoticeLabel(notice: auditionNotice)
@@ -536,16 +572,16 @@ struct StemStudioView: View {
             try auditionPlayer.load(directory: directory)
         } catch {
             auditionPlayer.unload()
-            auditionNotice = StudioNotice(text: "Couldn’t open the WAV output. \(error.localizedDescription)", isError: true)
+            auditionNotice = StudioNotice(text: "Не удалось открыть WAV. \(error.localizedDescription)", isError: true)
         }
     }
 
     private var dropzone: some View {
         HStack(spacing: 12) {
             Image(systemName: "waveform.badge.plus").font(.title2).foregroundStyle(.secondary)
-            Text("Drop audio files here").font(.headline)
+            Text("Перетащите аудиофайлы").font(.headline)
             Spacer()
-            Button("Choose Audio…") { choosingFiles = true }
+            Button("Добавить файлы…") { choosingFiles = true }
         }
         .padding(14)
         .background(dropTargeted ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.035),
@@ -572,15 +608,15 @@ struct StemStudioView: View {
             HStack(spacing: 9) {
                 Label(model.ssdTitle, systemImage: model.ssdRoot == nil ? "externaldrive.badge.xmark" : "externaldrive")
                 if model.recordingActive {
-                    Label("DAW input active", systemImage: "pause.circle.fill").foregroundStyle(.orange)
+                    Label("Запись в DAW", systemImage: "pause.circle.fill").foregroundStyle(.orange)
                 }
                 Spacer()
                 if stem.isBusy {
-                    Button("Cancel", role: .cancel, action: stem.cancel).disabled(stem.phase == .cancelling)
+                    Button("Отменить", role: .cancel, action: stem.cancel).disabled(stem.phase == .cancelling)
                         .quickHelp("Отменяет текущий рендер и оставляет ожидающие файлы в очереди.",
                                    "Дождитесь остановки воркера перед сменой пресета.")
                 } else {
-                    Button(stem.queue.count > 1 ? "Render Queue" : "Render", systemImage: "play.fill", action: model.renderStems)
+                    Button(stem.queue.count > 1 ? "Запустить очередь" : "Рендер", systemImage: "play.fill", action: model.renderStems)
                         .buttonStyle(.borderedProminent)
                         .disabled(model.ssdRoot == nil || !stem.canRender || model.vocalMixLab.isBusy || model.isCleaningSSDCache)
                         .quickHelp("Запускает последовательный рендер очереди на SSD.",
@@ -603,10 +639,10 @@ struct StemStudioView: View {
     }
 
     private var renderSummary: String {
-        guard stem.currentInput != nil else { return "Add an audio file to preview the render." }
+        guard stem.currentInput != nil else { return "Добавьте аудиофайл, чтобы увидеть этапы рендера." }
         guard let inspection = stem.currentInspection else {
-            return model.ssdRoot == nil ? "Connect the StudioHub SSD to check the source format."
-                : "Checking the source format…"
+            return model.ssdRoot == nil ? "Подключите SSD StudioHub для проверки формата."
+                : "Проверяем формат…"
         }
         let options = stem.options.effectiveOptions
         let disposition = options.restoration.apollo.disposition(for: inspection.source)
@@ -614,7 +650,7 @@ struct StemStudioView: View {
         if disposition == .run { steps.append("Apollo") }
         if options.restoration.delimit { steps.append("Delimit") }
         if options.preset == .restoreOnly {
-            steps.append(steps.isEmpty ? "Decode only → restored.wav" : "restored.wav")
+            steps.append(steps.isEmpty ? "Декодирование → restored.wav" : "restored.wav")
         } else {
             var settings: [String] = []
             if options.preset != .fastPreview {
@@ -622,7 +658,7 @@ struct StemStudioView: View {
             }
             if options.phaseFix { settings.append("Phase Fix") }
             if options.restoration.invertClean { settings.append("Invert-clean") }
-            var pipeline = options.preset == .proBeat ? "Pro Beat 10-Stem" : options.preset.title
+            var pipeline = options.preset.displayTitle
             if !settings.isEmpty {
                 pipeline += " (\(settings.joined(separator: ", ")))"
             }
@@ -637,12 +673,12 @@ struct StemStudioView: View {
 
         let skip: String? = switch disposition {
         case .off, .run: nil
-        case .lossless: "Apollo skipped (lossless)"
-        case .unknownSource: "Apollo skipped (lossy status unknown)"
-        case .unknownBitrate: "Apollo skipped (bitrate unknown)"
-        case .aboveAutoLimit: "Apollo skipped (>192 kbps)"
+        case .lossless: "Apollo пропущен · аудио без потерь"
+        case .unknownSource: "Apollo пропущен · тип сжатия неизвестен"
+        case .unknownBitrate: "Apollo пропущен · битрейт неизвестен"
+        case .aboveAutoLimit: "Apollo пропущен · более 192 кбит/с"
         }
-        let prefix = stem.queue.count > 1 ? "Next file · " : ""
+        let prefix = stem.queue.count > 1 ? "Следующий файл · " : ""
         let plan = steps.joined(separator: " → ")
         return prefix + [skip, plan].compactMap { $0 }.joined(separator: " · ")
     }
@@ -656,43 +692,43 @@ struct StemStudioView: View {
 
     private var phaseLabel: some View {
         let track = stem.active != nil && stem.completed.count + stem.queue.count > 1
-            ? "Track \(stem.completed.count + 1)/\(stem.completed.count + stem.queue.count) · " : ""
+            ? "Трек \(stem.completed.count + 1)/\(stem.completed.count + stem.queue.count) · " : ""
         return Text(track + phaseTitle).monospacedDigit().lineLimit(1).truncationMode(.tail)
             .help(track + phaseTitle)
     }
 
     private var phaseTitle: String {
         switch stem.phase {
-        case .idle: return "Ready"
-        case .preparing: return "Preparing render…"
-        case .paused: return "Paused for DAW recording"
-        case .cancelling: return "Cancelling…"
-        case .cancelled: return "Render cancelled"
+        case .idle: return "Готово к рендеру"
+        case .preparing: return "Подготовка рендера…"
+        case .paused: return "Пауза на время записи в DAW"
+        case .cancelling: return "Отмена рендера…"
+        case .cancelled: return "Рендер отменён"
         case .finished:
             let failed = stem.completed.count { $0.output == nil }
-            return failed == 0 ? "Render complete" : "\(stem.completed.count - failed) rendered · \(failed) failed"
-        case .failed: return "Render failed"
+            return failed == 0 ? "Рендер завершён" : "Готово: \(stem.completed.count - failed) · Ошибок: \(failed)"
+        case .failed: return "Ошибка рендера"
         case .running: break
         }
         if let download = stem.download {
             let amount = megabytes(Double(download.downloadedBytes))
             let total = download.totalBytes.map { " / \(megabytes(Double($0)))" } ?? ""
-            let speed = download.speedBPS > 0 ? " · \(megabytes(download.speedBPS))/s" : ""
-            return "Downloading \(download.modelName ?? download.modelID) · \(amount)\(total)\(speed)\(etaLabel(download.etaSeconds))"
+            let speed = download.speedBPS > 0 ? " · \(megabytes(download.speedBPS))/с" : ""
+            return "Загрузка \(download.modelName ?? download.modelID) · \(amount)\(total)\(speed)\(etaLabel(download.etaSeconds))"
         }
-        guard let progress = stem.progress else { return "Starting worker…" }
+        guard let progress = stem.progress else { return "Запуск обработки…" }
         let title = progress.effect?.title ?? progress.stage.title
         guard let model = progress.modelName ?? progress.model else { return title }
-        let position = progress.totalModels.map { "Model \((progress.completedModels ?? 0) + 1)/\($0)" } ?? model
+        let position = progress.totalModels.map { "Модель \((progress.completedModels ?? 0) + 1)/\($0)" } ?? model
         guard let complete = progress.completedChunks, let total = progress.totalChunks, total > 0 else {
-            return progress.effect == nil ? "Loading \(model)…" : "\(title) · Loading \(model)…"
+            return progress.effect == nil ? "Загрузка \(model)…" : "\(title) · Загрузка \(model)…"
         }
         let percent = (Double(complete) / Double(total)).formatted(.percent.precision(.fractionLength(0)))
         return "\(title) · \(position) · \(percent)\(etaLabel(progress.etaSeconds))"
     }
 
     private func megabytes(_ bytes: Double) -> String {
-        "\((bytes / 1_000_000).formatted(.number.precision(.fractionLength(0...1)))) MB"
+        "\((bytes / 1_000_000).formatted(.number.precision(.fractionLength(0...1)))) МБ"
     }
 
     private func etaLabel(_ seconds: Double?) -> String {
@@ -701,38 +737,61 @@ struct StemStudioView: View {
     }
 }
 
+struct DAWRemakeSlotView: View {
+    var body: some View {
+        ContentUnavailableView(
+            "Перебивка по референсу",
+            systemImage: "pianokeys",
+            description: Text("Разберите трек на стемы, восстановите партии и перенесите WAV и MIDI в проект DAW. Редактор появится после подключения StudioRemakeUI.")
+        )
+    }
+}
+
 private extension StemStudioOptions {
     var pipelineSummary: String {
         switch preset {
         case .fastPreview:
-            return "BS-RoFormer-SW FP16 · 2× overlap · \(postFX.karaoke ? 7 : 6) WAV stems"
+            return "BS-RoFormer-SW FP16 · перекрытие 2× · \(postFX.karaoke ? 7 : 6) стемов WAV"
         case .cleanInstrumental:
-            return phaseFix ? "2 models · STFT Phase Swapper · instrumental.wav"
-                : "Becruily Deux · phase subtraction · instrumental.wav"
+            return phaseFix ? "Две модели · Phase Fix · instrumental.wav"
+                : "Becruily Deux · фазовое вычитание · instrumental.wav"
         case .studioInstrumental:
-            return phaseFix ? "2 models · STFT Phase Swapper · instrumental.wav"
-                : "3 models · avg_wave · instrumental.wav"
+            return phaseFix ? "Две модели · Phase Fix · instrumental.wav"
+                : "Три модели · avg_wave · instrumental.wav"
         case .cleanAcapella:
             let method = phaseFix ? "STFT Phase Swapper" : "avg_wave"
-            let vocals = postFX.karaoke ? "lead and backing vocals" : "vocals.wav"
+            let vocals = postFX.karaoke ? "лид и бэки" : "vocals.wav"
             let instrumental = includeInstrumental ? " + instrumental.wav" : ""
-            return "2 vocal models · \(method) · \(vocals)\(instrumental)"
+            return "Две модели вокала · \(method) · \(vocals)\(instrumental)"
         case .fullBeat:
-            let vocals = postFX.karaoke ? "lead, backing" : "vocals"
-            return "BS-RoFormer-SW · bass, drums, guitar, piano, \(vocals), other"
+            let vocals = postFX.karaoke ? "лид, бэки" : "вокал"
+            return "BS-RoFormer-SW · бас, ударные, гитара, фортепиано, \(vocals), прочее"
         case .proBeat:
-            let vocals = phaseFix ? "Phase-fixed vocals" : "Vocals ensemble"
+            let vocals = phaseFix ? "Вокал с Phase Fix" : "Ансамбль моделей вокала"
             let midi = drumOutput != .none ? " + MIDI" : ""
-            return "\(vocals) → drums ensemble → DrumSep · \(postFX.karaoke ? 11 : 10) WAV stems\(midi)"
+            return "\(vocals) → ансамбль моделей ударных → DrumSep · \(postFX.karaoke ? 11 : 10) стемов WAV\(midi)"
         case .drumToMIDIOnly:
-            return "\(sourceIsDrums ? "DrumSep" : "Drum isolation → DrumSep") → drums.mid"
+            return "\(sourceIsDrums ? "DrumSep" : "Выделение ударных → DrumSep") → drums.mid"
         case .restoreOnly:
-            return "Input cleanup · restored.wav"
+            return "Восстановление исходника · restored.wav"
         }
     }
 }
 
 private extension StemStudioPreset {
+    var displayTitle: String {
+        switch self {
+        case .fastPreview: "Быстрое прослушивание"
+        case .cleanInstrumental: "Чистый инструментал"
+        case .studioInstrumental: "Студийный инструментал"
+        case .cleanAcapella: "Чистая акапелла"
+        case .fullBeat: "Бит · 6 стемов"
+        case .proBeat: "Бит и ударные · 10 стемов"
+        case .drumToMIDIOnly: "Только MIDI ударных"
+        case .restoreOnly: title
+        }
+    }
+
     var quickHelpTip: QuickHelpTip {
         switch self {
         case .fastPreview:
@@ -751,7 +810,7 @@ private extension StemStudioPreset {
                   "Сведите ударные по отдельности. Добавьте MIDI для замены сэмплов.")
         case .drumToMIDIOnly:
             .init("Переводит удары в ноты MIDI.",
-                  "Для готового стема ударных включите Source is already drums и проверьте сетку в Logic.")
+                  "Для готового стема включите «Исходник содержит только ударные» и проверьте сетку в Logic.")
         case .restoreOnly:
             .init("Обрабатывает цельный микс и сохраняет restored.wav.",
                   "Включите Apollo для сжатого источника или Delimit, если потерялись атаки.")
@@ -770,7 +829,7 @@ private struct StemOptionHelp: View {
             Image(systemName: "info.circle").foregroundStyle(.secondary)
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel("About \(label)")
+        .accessibilityLabel("Справка · \(label)")
         .quickHelp(tip)
         .popover(isPresented: $isPresented, arrowEdge: .trailing) {
             Text(explanation ?? "\(tip.summary)\n\n\(tip.advice)")
@@ -815,7 +874,7 @@ private extension WorkerEffect {
         case .delimit: "Delimit"
         case .dereverb: "DeReverb"
         case .denoise: "DeNoise / DeBleed"
-        case .karaoke: "Karaoke Lead / Back"
+        case .karaoke: "Караоке · лид и бэки"
         }
     }
 }
@@ -823,15 +882,15 @@ private extension WorkerEffect {
 private extension WorkerStage {
     var title: String {
         switch self {
-        case .decode: "Decode source"
-        case .restoration: "Restore mix"
-        case .vocals: "Separate vocals"
-        case .instrumental: "Separate instrumental"
-        case .drums: "Separate drums"
-        case .remaining: "Separate instruments"
-        case .fullMix: "Separate full mix"
-        case .drumsep: "Split drum kit"
-        case .drumToMIDI: "Export Drum-to-MIDI"
+        case .decode: "Декодирование исходника"
+        case .restoration: "Восстановление микса"
+        case .vocals: "Выделение вокала"
+        case .instrumental: "Выделение инструментала"
+        case .drums: "Выделение ударных"
+        case .remaining: "Выделение инструментов"
+        case .fullMix: "Разделение микса"
+        case .drumsep: "Разделение установки"
+        case .drumToMIDI: "Экспортировать MIDI ударных"
         }
     }
 }

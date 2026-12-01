@@ -62,7 +62,7 @@ final class CampTools {
 
     func sendBounce() {
         guard let bot else {
-            bounceNotice = StudioNotice(text: "Choose the Logic Bounces folder in Camp Tools.", isError: true)
+            bounceNotice = StudioNotice(text: "Укажите папку баунсов Logic в Camp Tools.", isError: true)
             return
         }
         guard let delivery = beginDelivery() else { return }
@@ -77,7 +77,7 @@ final class CampTools {
     private func beginDelivery() -> CampBounceDelivery? {
         guard !isSending else { return nil }
         guard !chatID.isEmpty else {
-            bounceNotice = StudioNotice(text: "Set the camp chat ID in Settings.", isError: true)
+            bounceNotice = StudioNotice(text: "Укажите ID чата кэмпа в Settings.", isError: true)
             return nil
         }
         isSending = true
@@ -89,7 +89,7 @@ final class CampTools {
         isSending = false
         switch result {
         case .success(let receipt):
-            bounceNotice = StudioNotice(text: "Sent \(receipt.bounce.lastPathComponent) to Telegram.")
+            bounceNotice = StudioNotice(text: "Файл \(receipt.bounce.lastPathComponent) отправлен в Telegram.")
         case .failure(let error):
             bounceNotice = StudioNotice(text: error.localizedDescription, isError: true)
         }
@@ -159,15 +159,14 @@ struct CampToolsView: View {
     var body: some View {
         VStack(spacing: 0) {
             QuickHelpSegments("Camp Tools", selection: $section, choices: [
-                .init("Bounce & Lyrics", .bounceAndLyrics, tip: .init("Отправляет баунсы и показывает текст артисту.",
+                .init("Баунсы и тексты", .bounceAndLyrics, tip: .init("Отправляет баунсы и показывает текст артисту.",
                                                                      "Заранее выберите папку баунсов и папку текущей сессии.")),
-                .init("Session Passport", .passport, tip: .init("Сохраняет параметры сессии для следующего захода.",
+                .init("Паспорт сессии", .passport, tip: .init("Сохраняет параметры сессии для следующего захода.",
                                                                "Запишите тракт и сделайте снимок нужного окна до закрытия проекта."))
             ])
-            .frame(maxWidth: 820, alignment: .leading)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             Divider()
 
@@ -186,7 +185,7 @@ struct CampToolsView: View {
                         bpm: model.capture.bpm,
                         sampleRate: model.capture.effectiveSampleRate
                     )
-                    .frame(maxWidth: 820, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .opacity(section == .passport ? 1 : 0)
                     .disabled(section != .passport)
                     .allowsHitTesting(section == .passport)
@@ -218,35 +217,35 @@ private struct CampBounceLyricsView: View {
         @Bindable var camp = camp
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                GroupBox("Camp Bounce Bot") {
+                GroupBox("Баунсы в Telegram") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            folderLabel("Bounces", url: model.resolve(model.preferences.bounces))
+                            folderLabel("Папка баунсов", url: model.resolve(model.preferences.bounces))
                             Spacer()
-                            Button("Choose Bounces…", action: model.chooseBounces)
+                            Button("Выбрать папку…", action: model.chooseBounces)
                                 .disabled(model.isCleaningSSDCache)
                                 .quickHelp("Задаёт папку с готовыми баунсами Logic.",
                                            "Укажите ту же папку, куда Logic экспортирует WAV.")
                         }
-                        Text(camp.readyBounce?.lastPathComponent ?? "Waiting for a finished WAV bounce")
+                        Text(camp.readyBounce?.lastPathComponent ?? "Ожидаем готовый баунс WAV")
                             .font(.headline).lineLimit(1).truncationMode(.middle)
                             .quickHelp("Показывает последний готовый WAV для отправки.",
                                        "Сверьте имя версии и дождитесь, пока Logic допишет файл.")
-                        Text("Measures key, tempo and integrated LUFS from the WAV when you send.")
+                        Text("Перед отправкой определяет тональность, BPM и интегральные LUFS.")
                             .font(.callout).foregroundStyle(.secondary)
-                        TextField("Optional note", text: $camp.bounceNote)
+                        TextField("Заметка к баунсу (необязательно)", text: $camp.bounceNote)
                             .textFieldStyle(.roundedBorder)
                             .quickHelp("Добавляет пометку к сообщению в чате кэмпа.",
                                        "Укажите версию и что послушать, например «v3, новый припев».")
                         HStack {
-                            Button("Send Latest Bounce", systemImage: "paperplane", action: camp.sendBounce)
+                            Button("Отправить последний баунс", systemImage: "paperplane", action: camp.sendBounce)
                                 .buttonStyle(.borderedProminent)
                                 .disabled(camp.isSending || camp.readyBounce == nil)
                                 .quickHelp("Отправляет M4A текущего баунса в Telegram.",
                                            "Проверьте имя файла и настроенный чат перед отправкой или нажатием ⌘⇧B.")
                             if camp.isSending {
                                 ProgressView().controlSize(.small)
-                                Text("Sending…").foregroundStyle(.secondary)
+                                Text("Отправка…").foregroundStyle(.secondary)
                             } else {
                                 Text("⌘⇧B").foregroundStyle(.secondary)
                             }
@@ -260,9 +259,9 @@ private struct CampBounceLyricsView: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            folderLabel("Project folder", url: camp.lyrics?.project.folder)
+                            folderLabel("Папка проекта", url: camp.lyrics?.project.folder)
                             Spacer()
-                            Button("Choose Project…", action: model.chooseLyricsProject)
+                            Button("Выбрать проект…", action: model.chooseLyricsProject)
                                 .disabled(model.isCleaningSSDCache)
                                 .quickHelp("Выбирает папку, в которой сохраняется текст.",
                                            "Укажите папку сессии и выберите нужный бит для отдельного черновика.")
@@ -274,33 +273,31 @@ private struct CampBounceLyricsView: View {
                         if let session = camp.lyrics, camp.lyricsAvailable {
                             CampLyricsEditor(session: session)
                             if let index = session.punchInLine, session.lines.indices.contains(index) {
-                                Label(session.lines[index].isEmpty ? "Punch-in on blank line" : session.lines[index],
+                                Label(session.lines[index].isEmpty ? "Панч-ин на пустой строке" : session.lines[index],
                                       systemImage: "record.circle")
                                     .font(.callout.weight(.medium))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(10)
                                     .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
-                                    .accessibilityLabel("Punch-in line \(index + 1), \(session.lines[index])")
+                                    .accessibilityLabel("Панч-ин со строки \(index + 1), \(session.lines[index])")
                                     .quickHelp("Показывает строку, с которой начнётся дубль.",
                                                "Выберите первую строку нужной фразы перед записью.")
                                     .padding([.horizontal, .bottom], 8)
                             }
                         } else if camp.lyrics != nil {
-                            Text("Reconnect the project folder to resume editing and sharing.")
+                            Text("Подключите папку проекта, чтобы вернуться к тексту и телесуфлёру.")
                                 .foregroundStyle(.secondary).padding(8)
                         } else {
-                            Text("Choose the project folder to edit lyrics and share the teleprompter.")
+                            Text("Выберите папку проекта для редактирования текста и доступа к телесуфлёру.")
                                 .foregroundStyle(.secondary)
                                 .padding(8)
                         }
                     }
                 } label: {
-                    Label("Camp Lyrics Sync", systemImage: "text.alignleft")
+                    Label("Текст и телесуфлёр", systemImage: "text.alignleft")
                 }
             }
-            .frame(maxWidth: 820)
-            .padding(18)
-            .frame(maxWidth: .infinity)
+            .padding(22)
         }
     }
 

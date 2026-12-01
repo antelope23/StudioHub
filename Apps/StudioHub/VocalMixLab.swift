@@ -17,10 +17,10 @@ final class VocalMixLab {
     }
 
     enum Phase: String {
-        case preparing = "Preparing"
-        case running = "Running"
-        case paused = "Paused for DAW recording"
-        case cancelling = "Cancelling"
+        case preparing = "Подготовка"
+        case running = "Обработка"
+        case paused = "Пауза на время записи в DAW"
+        case cancelling = "Отмена"
     }
 
     var tool = Tool.suno
@@ -55,7 +55,7 @@ final class VocalMixLab {
     }
 
     func openPitchTake(_ input: URL, key: PitchKey) async {
-        pitchNotice = StudioNotice(text: "Analyzing pitch…")
+        pitchNotice = StudioNotice(text: "Анализируем высоту нот…")
         let analysis = Task.detached(priority: .userInitiated) {
             try PitchEditorDocument.openWAV(at: input)
         }
@@ -107,7 +107,7 @@ final class VocalMixLab {
                     }
                 }
             } catch is CancellationError {
-                report("Render cancelled.", for: tool, isError: false)
+                report("Рендер отменён.", for: tool, isError: false)
             } catch {
                 report(error.localizedDescription, for: tool)
             }
