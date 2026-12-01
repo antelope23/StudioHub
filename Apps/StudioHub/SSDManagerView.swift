@@ -17,13 +17,13 @@ struct SSDManagerView: View {
 
     var body: some View {
         let protectedFolder = model.hasConfiguredFolderInTemp
-        Section("SSD Model & Cache Manager") {
+        Section("Модели и кэш на SSD") {
             HStack(alignment: .top, spacing: 16) {
                 ForEach(SSDStorageInventory.Folder.allCases, id: \.self) { folder in
                     usage(folder)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Button("Refresh SSD usage", systemImage: "arrow.clockwise") { refresh += 1 }
+                Button("Обновить данные SSD", systemImage: "arrow.clockwise") { refresh += 1 }
                     .labelStyle(.iconOnly)
                     .disabled(scanning || model.isCleaningSSDCache)
                     .quickHelp("Заново считает место и ищет локальные модели.",
@@ -35,7 +35,7 @@ struct SSDManagerView: View {
             if let scanError {
                 Text(scanError).font(.callout).foregroundStyle(.secondary)
             }
-            DisclosureGroup("RVC Voices (.pth) · \(inventory?.rvcVoices.count ?? 0)") {
+            DisclosureGroup("Голоса RVC (.pth) · \(inventory?.rvcVoices.count ?? 0)") {
                 if model.ssdRoot == nil {
                     Text("Подключите SSD, чтобы увидеть локальные голоса.").foregroundStyle(.secondary)
                 } else if let inventory {
@@ -50,7 +50,7 @@ struct SSDManagerView: View {
             }
             .quickHelp("Показывает локальные голоса RVC.", "Для голоса с нестандартным энкодером добавьте manifest.json.")
 
-            DisclosureGroup("NAM Profiles (.nam) · \(namProfiles.count + (inventory?.namProfiles.count ?? 0))") {
+            DisclosureGroup("Профили NAM (.nam) · \(namProfiles.count + (inventory?.namProfiles.count ?? 0))") {
                 if namProfiles.isEmpty && inventory?.namProfiles.isEmpty != false {
                     Text("Импортируйте .nam через AUv3 Vocal Strip или добавьте модель на SSD.")
                         .foregroundStyle(.secondary)
@@ -66,12 +66,12 @@ struct SSDManagerView: View {
                        "Импортируйте поддерживаемый A1/A2 в Vocal Strip и сравните на равной громкости.")
 
             HStack {
-                openFolder("Open RVC Voices Folder", inventory?.rvcVoicesDirectory,
+                openFolder("Папка голосов RVC", inventory?.rvcVoicesDirectory,
                            tip: .init("Открывает models/rvc_voices/ в Finder.", "Храните голос с манифестом в отдельной папке."))
-                openFolder("Open Outputs Folder", inventory?.folders[.outputs]?.directory,
+                openFolder("Папка результатов", inventory?.folders[.outputs]?.directory,
                            tip: .init("Открывает outputs/ в Finder.", "Результаты Vocal & Mix Lab находятся в outputs/v3/."))
                 Spacer()
-                Button("Clean Temp Cache (tmp/)", systemImage: "trash", action: model.cleanSSDTempCache)
+                Button("Очистить кэш (tmp/)", systemImage: "trash", action: model.cleanSSDTempCache)
                     .disabled(model.renderInProgress || model.isCleaningSSDCache ||
                               inventory?.folders[.temp] == nil || protectedFolder)
                     .quickHelp("Очищает временные файлы StudioHub на SSD.",

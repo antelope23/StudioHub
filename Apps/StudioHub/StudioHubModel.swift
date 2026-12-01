@@ -22,6 +22,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     let vocalStrip = VocalStripSettings()
 
     var tab: StudioTab = .beats
+    var stemTool: StemTool = .separation
     private(set) var preferences = StudioPreferences.load()
     private(set) var ssdStatus: SSDStatus = .offline
     private(set) var recordingActive = false
@@ -64,9 +65,9 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     var ssdTitle: String {
         switch ssdStatus {
-        case .offline: "SSD Offline"
-        case .unmounted: "SSD Offline · Unmounted"
-        case .online: "SSD Online"
+        case .offline: "SSD не настроен"
+        case .unmounted: "SSD отключён"
+        case .online: "SSD подключён"
         }
     }
 
@@ -114,7 +115,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func chooseSSD() {
-        chooseFolder(title: "Choose the StudioHub SSD root", startingAt: ssdRoot) { [weak self] folder in
+        chooseFolder(title: "Выберите папку StudioHub на SSD", startingAt: ssdRoot) { [weak self] folder in
             guard let self, !renderInProgress, !isCleaningSSDCache else { return }
             do {
                 let location = try SSDBookmark(root: folder)
@@ -131,11 +132,11 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     func chooseBeats() {
         guard let root = ssdRoot else { return }
-        chooseFolder(title: "Choose the Beats folder on the SSD", startingAt: beatsFolder) { [weak self] folder in
+        chooseFolder(title: "Выберите папку битов на SSD", startingAt: beatsFolder) { [weak self] folder in
             guard let self, ssdRoot == root, !stem.isBusy, !isCleaningSSDCache else { return }
             guard let relative = StudioFolder.relativePath(of: folder, in: root), !relative.isEmpty,
                   (try? SSDBookmark(root: folder).volumeUUID) == preferences.ssd?.volumeUUID else {
-                settingsNotice = StudioNotice(text: "Choose a folder inside the StudioHub SSD root.", isError: true)
+                settingsNotice = StudioNotice(text: "Выберите папку внутри каталога StudioHub на SSD.", isError: true)
                 return
             }
             preferences.beatsRelativePath = relative
@@ -150,7 +151,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func chooseDownloads() {
-        chooseFolder(title: "Choose Telegram Downloads", startingAt: resolve(preferences.downloads)) { [weak self] folder in
+        chooseFolder(title: "Выберите папку загрузок Telegram", startingAt: resolve(preferences.downloads)) { [weak self] folder in
             guard let self, !stem.isBusy, !isCleaningSSDCache else { return }
             preferences.downloads = remember(folder)
             preferences.save()
@@ -160,7 +161,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func chooseBounces() {
-        chooseFolder(title: "Choose the Logic Bounces folder", startingAt: resolve(preferences.bounces)) { [weak self] folder in
+        chooseFolder(title: "Выберите папку баунсов Logic", startingAt: resolve(preferences.bounces)) { [weak self] folder in
             guard let self, !isCleaningSSDCache else { return }
             preferences.bounces = remember(folder)
             preferences.save()
@@ -185,7 +186,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         guard !exportingDiagnostics else { return }
         exportingDiagnostics = true
         let panel = NSSavePanel()
-        panel.title = "Export Diagnostics Log"
+        panel.title = "Экспорт журнала диагностики"
         panel.nameFieldStringValue = "StudioHub Diagnostics.log"
         panel.begin { [weak self] response in
             guard let self else { return }
@@ -197,16 +198,16 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
                 defer { exportingDiagnostics = false }
                 do {
                     try await StudioDiagnostics.export(to: destination)
-                    settingsNotice = StudioNotice(text: "Saved \(destination.lastPathComponent)")
+                    settingsNotice = StudioNotice(text: "Сохранён файл \(destination.lastPathComponent)")
                 } catch {
-                    settingsNotice = StudioNotice(text: "Could not export diagnostics. \(error.localizedDescription)", isError: true)
+                    settingsNotice = StudioNotice(text: "Не удалось экспортировать журнал. \(error.localizedDescription)", isError: true)
                 }
             }
         }
     }
 
     func chooseLyricsProject() {
-        chooseFolder(title: "Choose the Lyrics project folder", startingAt: camp.lyrics?.project.folder) { [weak self] folder in
+        chooseFolder(title: "Выберите папку проекта для текстов", startingAt: camp.lyrics?.project.folder) { [weak self] folder in
             guard let self, !isCleaningSSDCache, camp.setProjectFolder(folder) else { return }
             preferences.lyrics = remember(folder)
             preferences.save()
@@ -217,12 +218,12 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         let channel = channel.trimmingCharacters(in: .whitespacesAndNewlines)
         let campChat = campChat.trimmingCharacters(in: .whitespacesAndNewlines)
         guard channel.isEmpty || (Int64(channel).map { $0 < 0 } == true) else {
-            settingsNotice = StudioNotice(text: "Enter the beats channel’s negative numeric chat ID.", isError: true)
+            settingsNotice = StudioNotice(text: "Введите отрицательный числовой ID канала битов.", isError: true)
             return false
         }
         guard campChat.isEmpty || Int64(campChat).map({ $0 != 0 }) == true ||
                 campChat.wholeMatch(of: /@[a-zA-Z0-9_]+/) != nil else {
-            settingsNotice = StudioNotice(text: "Enter the camp’s numeric chat ID or @username.", isError: true)
+            settingsNotice = StudioNotice(text: "Введите числовой ID чата кэмпа или @username.", isError: true)
             return false
         }
         let updatedToken = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -237,7 +238,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         preferences.save()
         camp.configure(chatID: campChat)
         beats.setTelegramChannel(Int64(channel), tokenStore: tokenStore)
-        settingsNotice = StudioNotice(text: updatedToken ? "Telegram settings saved. The token is in Keychain." : "Telegram settings saved.")
+        settingsNotice = StudioNotice(text: updatedToken ? "Настройки Telegram сохранены. Токен записан в Связку ключей." : "Настройки Telegram сохранены.")
         return true
     }
 
@@ -263,6 +264,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     func sendToStemStudio(_ track: BeatTrack) {
         guard !stem.isBusy else { return }
         stem.add([URL(fileURLWithPath: track.path)])
+        stemTool = .separation
         tab = .stems
     }
 
@@ -347,7 +349,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     func openUserGuide() {
         guard let url = Bundle.main.url(forResource: "StudioHub-Guide-RU", withExtension: "html"),
               NSWorkspace.shared.open(url) else {
-            settingsNotice = StudioNotice(text: "Couldn’t open the StudioHub user guide.", isError: true)
+            settingsNotice = StudioNotice(text: "Не удалось открыть руководство StudioHub.", isError: true)
             return
         }
     }

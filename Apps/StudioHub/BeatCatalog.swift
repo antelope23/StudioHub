@@ -11,7 +11,7 @@ final class BeatCatalog {
     private(set) var revision = 0
     private(set) var opening = false
     private(set) var notice: StudioNotice?
-    private(set) var telegramStatus = "Configure a beats channel in Settings"
+    private(set) var telegramStatus = "Укажите канал в Settings"
     private(set) var telegramHasError = false
 
     @ObservationIgnored private var generation = UUID()
@@ -133,14 +133,14 @@ final class BeatCatalog {
                     try await watcher.run()
                 } catch {
                     guard !Task.isCancelled, let self, self.generation == generation else { return }
-                    notice = StudioNotice(text: "Beat folder watch failed. \(error.localizedDescription)", isError: true)
+                    notice = StudioNotice(text: "Не удалось отслеживать папку битов. \(error.localizedDescription)", isError: true)
                 }
             }
             startTelegram()
         } catch {
             guard generation == self.generation, !Task.isCancelled else { return }
             opening = false
-            notice = StudioNotice(text: "Could not open the Beat Finder catalog. \(error.localizedDescription)", isError: true)
+            notice = StudioNotice(text: "Не удалось открыть каталог битов. \(error.localizedDescription)", isError: true)
         }
     }
 
@@ -151,7 +151,7 @@ final class BeatCatalog {
             revision += 1
         case .failed(let url, let error):
             let reason = (error as? SSDBeatAnalysisError) == .pythonUnavailable
-                ? "Set up the SSD Python environment before indexing." : error.localizedDescription
+                ? "Настройте окружение Python на SSD перед индексацией." : error.localizedDescription
             notice = StudioNotice(text: "\(url.lastPathComponent) · \(reason)", isError: true)
         }
     }
@@ -168,14 +168,14 @@ final class BeatCatalog {
         let previous = stopTelegram()
         let generation = syncGeneration
         guard let channel else {
-            telegramStatus = "Configure a beats channel in Settings"
+            telegramStatus = "Укажите канал в Settings"
             return
         }
         guard let root, let library, let indexer else {
-            telegramStatus = opening ? "Opening beat library…" : "Waiting for the SSD"
+            telegramStatus = opening ? "Открываем каталог…" : "Ожидаем SSD"
             return
         }
-        telegramStatus = "Connecting to channel…"
+        telegramStatus = "Подключаемся к каналу…"
         let sync = TelegramBeatSync(ssdRoot: root, channelID: channel, library: library, indexer: indexer,
                                     tokenStore: tokenStore, mode: mode, beatsDirectory: folder)
         telegramTask = Task { [weak self] in
@@ -186,11 +186,11 @@ final class BeatCatalog {
                     Task { @MainActor in
                         guard let self, self.syncGeneration == generation else { return }
                         switch status {
-                        case .listening: self.telegramStatus = "Listening for channel posts"
+                        case .listening: self.telegramStatus = "Ожидаем публикации"
                         case .downloaded(let count):
-                            self.telegramStatus = "Downloaded \(count) · indexing"
+                            self.telegramStatus = "Загружено: \(count) · индексация"
                             self.revision += 1
-                        case .retrying: self.telegramStatus = "Connection interrupted · retrying"
+                        case .retrying: self.telegramStatus = "Связь прервана · переподключение"
                         }
                     }
                 }
@@ -206,16 +206,16 @@ final class BeatCatalog {
 func telegramError(_ error: any Error) -> String {
     guard let error = error as? TelegramBeatSyncError else { return error.localizedDescription }
     switch error {
-    case .invalidChannel: return "Enter the channel’s negative numeric chat ID."
-    case .invalidToken: return "The Telegram bot token is invalid."
-    case .keychain(errSecItemNotFound): return "Save the bot token in Settings."
-    case .keychain(let status): return "Keychain could not access the bot token (\(status))."
-    case .alreadyRunning: return "Channel sync is already running."
-    case .transportFailure: return "Telegram could not be reached."
-    case .invalidResponse: return "Telegram returned an invalid response."
-    case .requestFailed(code: 401, retryAfter: _): return "Telegram rejected the token. Update it in Settings."
-    case .requestFailed(code: 409, retryAfter: _): return "Another service is polling this bot or using a webhook."
-    case .requestFailed(let code, _): return "Telegram rejected channel sync (\(code))."
-    case .fileTooLarge: return "Use Telegram Downloads for audio files larger than 20 MB."
+    case .invalidChannel: return "Введите отрицательный числовой ID канала."
+    case .invalidToken: return "Токен Telegram-бота недействителен."
+    case .keychain(errSecItemNotFound): return "Сохраните токен бота в Settings."
+    case .keychain(let status): return "Не удалось прочитать токен из Связки ключей (код \(status))."
+    case .alreadyRunning: return "Синхронизация канала уже запущена."
+    case .transportFailure: return "Не удалось подключиться к Telegram."
+    case .invalidResponse: return "Telegram вернул некорректный ответ."
+    case .requestFailed(code: 401, retryAfter: _): return "Telegram отклонил токен. Обновите его в Settings."
+    case .requestFailed(code: 409, retryAfter: _): return "Бота уже опрашивает другой сервис или настроен вебхук."
+    case .requestFailed(let code, _): return "Telegram отклонил синхронизацию (код \(code))."
+    case .fileTooLarge: return "Для аудиофайлов больше 20 МБ используйте папку загрузок Telegram."
     }
 }

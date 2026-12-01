@@ -49,22 +49,33 @@ enum VocalRecipe: String, CaseIterable, Identifiable {
 
     func licenseHint(commercialOnly: Bool) -> String? {
         guard commercialOnly, let feature = personalCampFeature else { return nil }
-        return "Для \(feature) выберите Personal / Camp в Settings → AI Models."
+        return "Для \(feature) выберите Personal / Camp в Settings → Модели ИИ."
     }
 }
 
-extension VocalMixLab.Tool {
-    var quickHelpChoice: QuickHelpChoice<Self> {
-        let tip: QuickHelpTip
+extension VocalMixLab.Tool: StudioWorkspaceTool {
+    var title: String { rawValue }
+
+    var systemImage: String {
         switch self {
-        case .suno: tip = .init("Отделяет и очищает вокал из Suno.", "Начните с WAV одного припева и сравните согласные с исходником.")
-        case .voice: tip = .init("Переносит тембр на лид и собирает гармонии.", "Подготовьте сухой лид и короткие сольные референсы.")
-        case .align: tip = .init("Подтягивает бэки по времени к лиду.", "Экспортируйте все дорожки из Logic с одной начальной позиции.")
-        case .pitch: tip = .init("Правит высоту и длительность отдельных нот.", "Загрузите моно WAV сухого дубля и сначала прослушайте исходник.")
-        case .matcher: tip = .init("Подбирает обработку под звук референса.", "Сравнивайте похожие фразы или участки с одинаковой плотностью.")
-        case .creative: tip = .init("Создаёт минус под хук или выделяет звук по описанию.", "Проверьте результат на коротком фрагменте перед длинным рендером.")
+        case .suno: "waveform.badge.magnifyingglass"
+        case .voice: "person.2.wave.2"
+        case .align: "align.horizontal.left"
+        case .pitch: "pianokeys"
+        case .matcher: "slider.horizontal.3"
+        case .creative: "sparkles"
         }
-        return .init(rawValue, self, tip: tip)
+    }
+
+    var tip: QuickHelpTip {
+        switch self {
+        case .suno: .init("Отделяет и очищает вокал из Suno.", "Начните с WAV одного припева и сравните согласные с исходником.")
+        case .voice: .init("Переносит тембр на лид и собирает гармонии.", "Подготовьте сухой лид и короткие сольные референсы.")
+        case .align: .init("Подтягивает бэки по времени к лиду.", "Экспортируйте все дорожки из Logic с одной начальной позиции.")
+        case .pitch: .init("Правит высоту и длительность отдельных нот.", "Загрузите моно WAV сухого дубля и сначала прослушайте исходник.")
+        case .matcher: .init("Подбирает обработку под звук референса.", "Сравнивайте похожие фразы или участки с одинаковой плотностью.")
+        case .creative: .init("Создаёт минус под хук или выделяет звук по описанию.", "Проверьте результат на коротком фрагменте перед длинным рендером.")
+        }
     }
 }
 
@@ -75,10 +86,10 @@ extension SunoRescueMode {
             .init("Suno Spectral Rescue", self, tip: .init("Разделяет лид и бэки из Suno и восстанавливает верх лида.",
                                                          "Для пропетого припева начните с полного WAV и De-Sand 12 kHz."))
         case .dryLead:
-            .init("Dry Lead Extract", self, tip: .init("Готовит сухой лид для смены тембра.",
+            .init("Выделение сухого лида", self, tip: .init("Готовит сухой лид для смены тембра.",
                                                       "Добавьте DeEffect, если после очистки слышны эхо или дубли."))
         case .dryRap:
-            .init("Dry Rap / Speech Rescue", self, tip: .init("MossFormer2 очищает рэп и речь.",
+            .init("Очистка рэпа и речи", self, tip: .init("MossFormer2 очищает рэп и речь.",
                                                                "Только для рэпа и речи. Протяжное пение может вырезать."))
         }
     }
@@ -88,11 +99,11 @@ extension SunoDeSand {
     var quickHelpChoice: QuickHelpChoice<Self> {
         switch self {
         case .standard:
-            .init("De-Sand 12 kHz", self, tip: .init("Смягчает шипящий верх перед восстановлением.",
-                                                   "Начните с 12 kHz и сравните согласные и дыхание с исходником."))
+            .init("12 кГц", self, tip: .init("Смягчает шипящий верх перед восстановлением.",
+                                            "Начните с 12 кГц и сравните согласные и дыхание с исходником."))
         case .heavy:
-            .init("Heavy 8 kHz", self, tip: .init("Сильнее срезает верх перед восстановлением.",
-                                                 "Включайте 8 kHz при сильном металлическом песке Suno."))
+            .init("8 кГц · сильнее", self, tip: .init("Сильнее срезает верх перед восстановлением.",
+                                                     "Включайте 8 кГц при сильном металлическом песке Suno."))
         }
     }
 }
@@ -119,13 +130,13 @@ extension VoiceLabModel {
 extension VoiceLabChoirPreset {
     var quickHelpChoice: QuickHelpChoice<Self> {
         switch self {
-        case .tightDoubles: .init("Tight Doubles", self, tip: .init("Добавляет 2–4 плотных дубля к лиду.",
+        case .tightDoubles: .init("Плотные даблы", self, tip: .init("Добавляет 2–4 плотных дубля к лиду.",
                                                                   "Для рэпа начните с двух дублей и разведите их по панораме."))
-        case .wideHarmonies: .init("Wide Harmonies", self, tip: .init("Строит шесть широких голосовых партий.",
+        case .wideHarmonies: .init("Широкие гармонии", self, tip: .init("Строит шесть широких голосовых партий.",
                                                                      "Укажите тональность бита и проверьте гармонию под аккорды."))
-        case .gospel: .init("Gospel Choir", self, tip: .init("Собирает восемь партий в духе госпела.",
+        case .gospel: .init("Госпел-хор", self, tip: .init("Собирает восемь партий в духе госпела.",
                                                           "Смешайте разные сухие тембры и добавьте пространство на шине хора."))
-        case .folkCossack: .init("Folk / Cossack Choir (Казачий хор)", self,
+        case .folkCossack: .init("Казачий хор", self,
                                tip: .init("Строит 6–8 партий с басовой октавой, квинтами и верхним голосом.",
                                           "Начните с 6 партий и экспортируйте сухие WAV для сведения в Logic."))
         }
@@ -136,14 +147,15 @@ extension VocalAlignMode {
     var quickHelpChoice: QuickHelpChoice<Self> {
         switch self {
         case .textless:
-            .init("Textless SSL-DTW", self, tip: .init("Подгоняет бэки по звуку без текста.",
+            .init("Без текста · SSL-DTW", self, tip: .init("Подгоняет бэки по звуку без текста.",
                                                       "Выберите SSL-DTW без текста или для женских бэков под мужской лид."))
         case .hubert:
-            .init("HubertFA (EN)", self, tip: .init("Выравнивает английское пение по произношению слов.",
+            .init("Английский · HubertFA", self, tip: .init("Выравнивает английское пение по произношению слов.",
                                                     "Вставьте точный английский текст, общий для обоих дублей."))
         case .mms:
-            .init("MMS-300M (RU/EN)", self, tip: .init("Сводит согласные и слоги по тексту на русском или английском.",
-                                                       "Для быстрого русского рэпа выберите Russian и вставьте общие слова."))
+            .init("Русский и английский · MMS-300M", self,
+                  tip: .init("Сводит согласные и слоги по тексту на русском или английском.",
+                             "Для быстрого русского рэпа выберите русский язык и вставьте общие слова."))
         }
     }
 }
@@ -151,9 +163,9 @@ extension VocalAlignMode {
 extension StudioPresetScope {
     var quickHelpChoice: QuickHelpChoice<Self> {
         switch self {
-        case .vocal: .init("Vocal Chain (DiffVox)", self, tip: .init("Подбирает настройки цепочки под звучание вокала.",
+        case .vocal: .init("Цепочка вокала · DiffVox", self, tip: .init("Подбирает настройки цепочки под звучание вокала.",
                                                                    "Дайте сухой лид и обработанную сольную фразу с похожей подачей."))
-        case .mix: .init("Mastering (46-param White-Box)", self, tip: .init("Подгоняет обработку полного микса под референс.",
+        case .mix: .init("Мастеринг · 46 параметров", self, tip: .init("Подгоняет обработку полного микса под референс.",
                                                                            "Вырежьте сопоставимые фрагменты по 15–30 с и сверьте громкость."))
         }
     }
@@ -163,10 +175,10 @@ extension CreativeAIOperation {
     var quickHelpChoice: QuickHelpChoice<Self> {
         switch self {
         case .vocalToBGM:
-            .init("ACE-Step 1.5 Vocal-to-BGM", self, tip: .init("Генерирует минус под загруженный вокальный хук.",
+            .init("Минус под вокал · ACE-Step 1.5", self, tip: .init("Генерирует минус под загруженный вокальный хук.",
                                                               "Загрузите до 30 с сухого WAV и задайте жанр, инструменты и настроение."))
         case .samAudio:
-            .init("SAM-Audio", self, tip: .init("Выделяет или убирает звук по короткому описанию.",
+            .init("Поиск звука · SAM-Audio", self, tip: .init("Выделяет или убирает звук по короткому описанию.",
                                                "Назовите один слышимый звук, например hand claps."))
         }
     }
