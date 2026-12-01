@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "separation": {
+    "model": "bs-roformer-sw-fp16",
+    "drum_model": "drumsep",
+    "sample_rate": 44100,
+    "batch_size": 1,
+    "overlap": 2,
+    "roformer_max_window_frames": 131072,
+    "mdx23c_max_window_frames": 130560,
+    "mdx23c_materialize_blocks": true
+  },
+  "basic_pitch": {
+    "file": "models/daw_remake/basic_pitch/nmp.onnx",
+    "url": "https://raw.githubusercontent.com/spotify/basic-pitch/9991303bba609a3b93089d13ec80d1d495083596/basic_pitch/saved_models/icassp_2022/nmp.onnx",
+    "sha256": "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec",
+    "license": "Apache-2.0"
+  }
+}
