@@ -75,3 +75,9 @@
   - Signed Debug build, seven Swift packages and the SSD Worker suite pass. Both Audio Units pass strict auval. The signed sandboxed Vocal Strip renders both Matcher preset scopes sample for sample against the native preview after latency compensation.
   - Russian MMS-300M and textless alignment rendered through Signalsmith. The Metal dry-rap chain published 48 kHz Float32 WAV after MossFormer2 and UniverSR.
 - [ ] **Release 3 live acceptance**. Run buffer and sample-rate stress with offline bounce and PDC in Logic Pro 13. Exercise HQ Neural Bounce after installing measured external-F0 SoulX profiles. The Metal SoulX stage ran on Z Slim. The final Voice Lab cascade and both Creative AI smoke jobs hit the macOS memory-pressure guard. pluginval 2.0.0 reports `No types found` for both registered AUv3 components at strictness 5.
+
+## Release 4 · DAW Remake (Перебивка для Logic Pro 13 и FL Studio)
+
+- [x] **T4.1 · Сборка**. `daw_remake` работает через общий SSD-лок, отдаёт прогресс и ETA по NDJSON, публикует комплект и `RemakeManifest` атомарно. Basic Pitch работает через ONNX Runtime. Гейт DrumSep фильтрует тихие ложные удары до расчёта MIDI velocity.
+- [x] **T4.2 · Охват и перенос**. **Hook Loop** использует `Chorus` из Beat Finder в режиме **Авто**. **Full Track** сохраняет трек от первого даунбита. Logic открывает мастер **Tempo Map** с исходными по времени WAV. FL получает мастер **Constant-BPM** и выровненные WAV.
+- [x] **T4.3 · Работа с набором**. Чипы MIDI, WAV и ваншотов можно прослушать и перетащить в DAW, в том числе из панели **Плавающая палитра**. Выровненный вокал передаётся в Suno Rescue и Voice & Choir Lab с BPM и Key. Исходный трек доступен как референс Mix & Vocal Matcher. [Руководство DAW Remake](docs/StudioHub-Guide-RU.html#daw-remake)

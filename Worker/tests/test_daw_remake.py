@@ -1,3 +1,4 @@
+import io
 import json
 import math
 import os
@@ -285,6 +286,7 @@ def deterministic_models(monkeypatch):
 
 
 def test_pipeline_publishes_manifest_contract_and_reuses_full_stems_for_hook(ssd, tmp_path, deterministic_models):
+    from studio_worker import worker
     from studio_worker.daw_remake import run_remake
 
     # Constant exact-length source makes the stretch an identity.
@@ -292,12 +294,23 @@ def test_pipeline_publishes_manifest_contract_and_reuses_full_stems_for_hook(ssd
     beats = [0.25 + 0.5 * i for i in range(37)]
     options = {"beat_finder": {"audio": {"musicalKey": "G minor"}, "structure": {
         "beats": beats, "downbeats": beats[::4],
-        "segments": [{"startSeconds": 0.0, "endSeconds": 18.25, "label": "chorus"}],
+        "segments": [{"startSeconds": 4.25, "endSeconds": 18.257, "label": "chorus"}],
     }}}
     full = run_remake(source, options=options | {"scope": "full_track"}, ssd=ssd)
-    hook = run_remake(source, options=options | {"start_sec": 2.25, "end_sec": 18.25}, ssd=ssd)
+    protocol = io.StringIO()
+    request = {"id": "hook", "action": "v3", "module": "daw_remake", "input": str(source),
+               "options": options | {"use_chorus_range": True}}
+    worker.serve([json.dumps(request)], protocol, ssd)
+    events = [json.loads(line) for line in protocol.getvalue().splitlines()]
+    assert all((e["id"], e["action"], e["module"]) == ("hook", "v3", "daw_remake") for e in events)
+    assert events[-1]["event"] == "result", events
+    hook = Path(events[-1]["manifest_path"])
+    assert events[-1]["artifacts"] == [{"role": "remake_manifest", "path": str(hook), "media_type": "application/json"}]
+    progress = [e for e in events if e["event"] == "progress"]
+    assert [e["progress"] for e in progress] == sorted(e["progress"] for e in progress)
+    assert any(e.get("eta_sec", 0) > 0 for e in progress)
     assert len(deterministic_models) == 1
-    for path, scope, hit, bars, offset in ((full, "full_track", False, 9, 0.25), (hook, "hook_loop", True, 8, 2.25)):
+    for path, scope, hit, bars, offset in ((full, "full_track", False, 9, 0.25), (hook, "hook_loop", True, 7, 4.25)):
         assert path.name == "remake_manifest.json"
         doc = json.loads(path.read_text())
         assert set(doc) == {"schema_version", "track_title", "source_path", "scope", "bpm",
@@ -328,6 +341,67 @@ def test_pipeline_publishes_manifest_contract_and_reuses_full_stems_for_hook(ssd
                 assert sf.info(file).samplerate == GUIDE_RATE
         for chord in doc["chord_progression"]:
             assert set(chord) == {"bar", "beat", "chord", "duration_beats"}
+
+
+def test_remake_reserves_the_shared_inference_lock_and_can_cancel_while_waiting(ssd, tmp_path, monkeypatch):
+    from studio_worker.daw_remake import pipeline
+    from studio_worker.release3.contracts import V3Error
+    from studio_worker.storage import inference_lock_fds
+
+    source = pulse_hits(tmp_path / "source.wav", [], length=1)
+    called = False
+
+    def run(_source, _options, _runner, _work, destination, _emit):
+        nonlocal called
+        called = True
+        assert inference_lock_fds()
+        with pytest.raises(RuntimeError, match="already running"):
+            with ssd.inference_lock():
+                pytest.fail("Remake and another inference job acquired the SSD together")
+        return destination / "remake_manifest.json"
+
+    monkeypatch.setattr(pipeline, "_run", run)
+    checks = 0
+
+    def cancel():
+        nonlocal checks
+        checks += 1
+        if checks == 3:
+            raise V3Error("cancelled", "cancelled in the SSD queue")
+
+    with ssd.inference_lock(), pytest.raises(V3Error, match="cancelled in the SSD queue"):
+        pipeline.run_remake(source, ssd=ssd, check_cancelled=cancel)
+    assert not called
+    pipeline.run_remake(source, ssd=ssd)
+    assert called
+
+
+def test_worker_cancel_before_terminal_publication_removes_completed_kit(ssd, tmp_path, monkeypatch):
+    from studio_worker import worker
+    from studio_worker.daw_remake import pipeline
+    from studio_worker.release3.runtime import Cancellation
+
+    def render(_source, _options, _runner, _work, destination, _emit):
+        destination.mkdir()
+        manifest = destination / "remake_manifest.json"
+        manifest.write_text("{}")
+        return manifest
+
+    class CancelAtPublication(Cancellation):
+        def check(self):
+            if list((ssd.root / "outputs/daw_remake").glob("*/remake_manifest.json")):
+                assert not list((ssd.root / "tmp/daw_remake").iterdir())
+                self.requested = True
+            super().check()
+
+    monkeypatch.setattr(pipeline, "_run", render)
+    source = pulse_hits(tmp_path / "source.wav", [], length=1)
+    request = {"id": "hook", "action": "v3", "module": "daw_remake", "input": str(source), "options": {}}
+    protocol = io.StringIO()
+    worker.serve([json.dumps(request)], protocol, ssd, CancelAtPublication())
+    events = [json.loads(line) for line in protocol.getvalue().splitlines()]
+    assert events[-1]["event"] == "error" and events[-1]["code"] == "cancelled"
+    assert not list((ssd.root / "outputs/daw_remake").iterdir())
 
 
 def test_child_does_not_finish_after_crossing_combined_memory_limit(ssd, monkeypatch):
@@ -425,6 +499,22 @@ def test_drumsep_percussion_keeps_tom_and_cymbal_classes_after_audio_mix(ssd, tm
     hits = drum_hits(stems, percussion=pipeline._cached_percussion(stems["perc"], ssd, 0.2, 0.7))["perc"]
     assert {note for _, note, _ in hits} == {45, 51}
     assert [time for time, note, _ in hits if note == 45][0] == pytest.approx(0.0, abs=0.005)
+
+
+def test_remake_drum_gate_drops_bleed_but_keeps_quiet_hits(tmp_path):
+    from studio_worker.daw_remake.midi_extract import drum_hits, drum_parts
+
+    kick = pulse_hits(tmp_path / "kick.wav", [(0.25, 55, 0.8, 0.12), (0.50, 55, 0.024, 0.12),
+                                             (0.75, 55, 0.12, 0.12), (1.0, 55, 0.005, 0.12)])
+    snare = pulse_hits(tmp_path / "snare.wav", [(0.5, 230, 0.005, 0.08)])
+    silent = pulse_hits(tmp_path / "silent.wav", [])
+    hits = drum_hits(dict(kick=kick, snare=snare, hihat=silent, perc=silent),
+                     percussion=[(0.25, 45, 0.3), (0.5, 45, 0.015), (0.75, 51, 0.007), (1.0, 49, 0.003)])
+    parts = drum_parts(hits, make_grid([n * 0.5 for n in range(9)]))
+    assert [note.start for note in parts["kick_midi"]] == [0.5, 1.5]
+    assert parts["kick_midi"][1].velocity < parts["kick_midi"][0].velocity
+    assert not parts["snare_midi"]
+    assert [(note.start, note.pitch) for note in parts["perc_midi"]] == [(0.5, 45), (1.5, 51)]
 
 
 def test_swiftf0_splits_same_note_808_retriggers_over_a_voiced_tail(tmp_path):

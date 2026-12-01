@@ -40,10 +40,10 @@ import UniformTypeIdentifiers
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            QuickHelpSegments("Session Passport", selection: $page, choices: [
-                .init("New Passport", .newPassport, tip: .init("Открывает форму паспорта сессии.",
+            QuickHelpSegments("Паспорт сессии", selection: $page, choices: [
+                .init("Новый паспорт", .newPassport, tip: .init("Открывает форму паспорта сессии.",
                                                               "Сохраните темп, частоту и тракт перед завершением записи.")),
-                .init("History", .history, tip: .init("Открывает паспорта с подключённого SSD.",
+                .init("История", .history, tip: .init("Открывает паспорта с подключённого SSD.",
                                                       "Ищите по названию трека, чтобы восстановить настройки прошлой сессии."))
             ])
             .padding(.horizontal, 20)
@@ -82,18 +82,18 @@ import UniformTypeIdentifiers
                 projectFields
                 recordingFields
                 captureFields
-                Section("Recall notes") {
-                    TextField("UAD chain", text: $draft.uadNotes, axis: .vertical).lineLimit(1...4)
+                Section("Заметки к сессии") {
+                    TextField("Цепочка UAD", text: $draft.uadNotes, axis: .vertical).lineLimit(1...4)
                         .quickHelp("Записывает цепочку мониторинга для истории сессии.",
                                    "Укажите названия и порядок плагинов, которые использовали в записи.")
-                    TextField("DAW chain", text: $draft.dawNotes, axis: .vertical).lineLimit(1...4)
+                    TextField("Цепочка в DAW", text: $draft.dawNotes, axis: .vertical).lineLimit(1...4)
                         .quickHelp("Сохраняет заметки о цепочке в Logic.", "Укажите ключевые настройки, которые нужно восстановить.")
-                    TextField("Delivery notes", text: $draft.deliveryNotes, axis: .vertical).lineLimit(1...4)
+                    TextField("Заметки по сдаче", text: $draft.deliveryNotes, axis: .vertical).lineLimit(1...4)
                         .quickHelp("Хранит договорённости по сдаче.", "Запишите формат стемов, версию и что требуется проверить.")
                 }
                 if let lyrics = lyricsSession?.text, !lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
-                        DisclosureGroup("Camp Lyrics snapshot") {
+                        DisclosureGroup("Текст из Camp Lyrics") {
                             ScrollView {
                                 Text(lyrics)
                                     .textSelection(.enabled)
@@ -125,10 +125,10 @@ import UniformTypeIdentifiers
     }
 
     private var projectFields: some View {
-        Section("Project") {
-            TextField("Track title", text: autofill($draft.title, with: suggestedTitle))
+        Section("Проект") {
+            TextField("Название трека", text: autofill($draft.title, with: suggestedTitle))
                 .quickHelp("Задаёт имя паспорта в истории.", "Добавьте имя проекта или версию, чтобы потом легко найти дубль.")
-            LabeledContent("Project folder") {
+            LabeledContent("Папка проекта") {
                 HStack {
                     if let projectFolder {
                         Text(projectFolder.lastPathComponent)
@@ -136,7 +136,7 @@ import UniformTypeIdentifiers
                             .truncationMode(.middle)
                             .help(projectFolder.path)
                     }
-                    Button(projectFolder == nil ? "Choose Folder…" : "Change Folder…") {
+                    Button(projectFolder == nil ? "Выбрать папку…" : "Сменить папку…") {
                         choosingFolder = true
                     }
                     .quickHelp("Указывает, куда сохранить паспорт.", "Выберите папку с проектом Logic, к которому относится запись.")
@@ -146,28 +146,28 @@ import UniformTypeIdentifiers
     }
 
     private var recordingFields: some View {
-        Section("Recording") {
-            TextField("Key", text: autofill($draft.key, with: key ?? ""), prompt: Text("e.g. F♯ minor"))
+        Section("Запись") {
+            TextField("Тональность (Key)", text: autofill($draft.key, with: key ?? ""), prompt: Text("Например, F♯ минор"))
                 .quickHelp("Записывает тональность сессии.", "Сверьте её с битом, если детектор слушал только вокал.")
-            TextField("Tempo (BPM)", text: autofill($draft.bpm, with: bpm.map { $0.formatted(Self.numberFormat) } ?? ""))
+            TextField("Темп (BPM)", text: autofill($draft.bpm, with: bpm.map { $0.formatted(Self.numberFormat) } ?? ""))
                 .quickHelp("Записывает темп сессии.", "Используйте BPM проекта Logic, особенно если счёт в половинном темпе.")
-            TextField("Sample rate (Hz)", text: autofill(
+            TextField("Частота дискретизации (Гц)", text: autofill(
                 $draft.sampleRate, with: sampleRate.map { $0.formatted(Self.numberFormat) } ?? ""
             ))
             .quickHelp("Записывает частоту дискретизации сессии.", "Возьмите значение из проекта для экспорта в той же частоте.")
-            TextField("Microphone", text: $draft.micModel)
+            TextField("Микрофон", text: $draft.micModel)
                 .quickHelp("Сохраняет модель микрофона.", "Укажите также позицию или расстояние в заметках, если важно повторить звук.")
-            TextField("Preamp gain", text: $draft.preampGain, prompt: Text("e.g. +34 dB"))
+            TextField("Гейн предусилителя", text: $draft.preampGain, prompt: Text("Например, +34 дБ"))
                 .quickHelp("Сохраняет гейн предусилителя.", "Запишите фактическое значение в дБ для следующего дубля.")
         }
     }
 
     private var captureFields: some View {
-        Section("Window screenshot") {
-            Picker("Capture window", selection: $selectedWindow) {
-                Text("No screenshot").tag(nil as SessionPassportWindow?)
+        Section("Снимок окна") {
+            Picker("Окно для снимка", selection: $selectedWindow) {
+                Text("Без снимка").tag(nil as SessionPassportWindow?)
                 if let selectedWindow, !windows.contains(selectedWindow) {
-                    Text("\(selectedWindow.applicationName) — \(selectedWindow.title) (Unavailable)")
+                    Text("\(selectedWindow.applicationName) — \(selectedWindow.title) (недоступно)")
                         .tag(Optional(selectedWindow))
                 }
                 ForEach(windows) { window in
@@ -182,25 +182,25 @@ import UniformTypeIdentifiers
                 Label(windowError.localizedDescription, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.secondary)
             } else if windows.isEmpty && !refreshingWindows {
-                Text("Open the UAD Console, Logic Pro, or another window, then refresh.")
+                Text("Откройте нужное окно UAD Console, Logic Pro или другого приложения и обновите список.")
                     .foregroundStyle(.secondary)
             }
 
             HStack {
                 if (windowError as? SessionPassportCaptureError) == .permissionDenied {
-                    Button("Request Access") {
+                    Button("Запросить доступ") {
                         _ = captureService.requestPermission()
                         Task { await refreshWindowList() }
                     }
                     .quickHelp("Запрашивает у macOS доступ к снимку окна.",
                                "Разрешите запись экрана для StudioHub, затем обновите список.")
                 }
-                Button("Refresh Windows", systemImage: "arrow.clockwise") {
+                Button("Обновить список окон", systemImage: "arrow.clockwise") {
                     Task { await refreshWindowList() }
                 }
                 .quickHelp("Перечитывает список доступных окон.", "Откройте нужное окно перед обновлением списка.")
                 if refreshingWindows {
-                    ProgressView().controlSize(.small).accessibilityLabel("Refreshing windows")
+                    ProgressView().controlSize(.small).accessibilityLabel("Обновляем список окон")
                 }
             }
             .disabled(refreshingWindows)
@@ -212,18 +212,18 @@ import UniformTypeIdentifiers
             if let saveStatus {
                 switch saveStatus {
                 case .saved(let track):
-                    Label("Saved \(track)", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                    Label("Паспорт «\(track)» сохранён", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                 case .failed(let message):
                     Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
                 }
             } else if ssdRoot == nil {
-                Text("Connect the StudioHub SSD to save passports.").foregroundStyle(.secondary)
+                Text("Подключите SSD StudioHub для сохранения паспорта.").foregroundStyle(.secondary)
             }
             Spacer()
             if isSaving {
-                ProgressView().controlSize(.small).accessibilityLabel("Saving passport")
+                ProgressView().controlSize(.small).accessibilityLabel("Сохраняем паспорт")
             }
-            Button("Save Passport", systemImage: "square.and.arrow.down") { save() }
+            Button("Сохранить паспорт", systemImage: "square.and.arrow.down") { save() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(isSaving || refreshingWindows || ssdRoot == nil || projectFolder == nil || trackTitle.isEmpty)
@@ -294,7 +294,7 @@ import UniformTypeIdentifiers
                 saveStatus = .saved(saved.trackTitle)
             } catch let error as SessionPassportCaptureError {
                 windowError = error
-                saveStatus = .failed("Passport could not be saved. Check the window screenshot settings.")
+                saveStatus = .failed("Не удалось сохранить паспорт. Проверьте настройки снимка окна.")
             } catch {
                 saveStatus = .failed(error.localizedDescription)
             }

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from pathlib import Path
 
 from ..release3.runtime import pressure
@@ -152,15 +152,7 @@ class StageRunner:
         self.report(name or Path(command[0]).name, peak)
 
     def stage(self, name, payload, work, *, model=False):
-        lock = self.ssd.model_stage_lock(self.check) if model else nullcontext()
-        with lock:
-            self._stage(name, payload, work, model)
-
-    def model_stage(self, name, payload, work):
-        # The caller already owns the shared lock while resolving or converting model assets.
-        self._stage(name, payload, work, True)
-
-    def _stage(self, name, payload, work, model):
+        # run_remake holds the shared SSD lock and call passes it on to the child.
         with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=work) as directory:
             request = Path(directory) / "stage.json"
             request.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")

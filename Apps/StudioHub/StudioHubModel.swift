@@ -4,6 +4,7 @@ import StudioAudioCapture
 import StudioLibrary
 import StudioMLBridge
 import StudioPitchEditor
+import StudioRemakeUI
 import Synchronization
 
 struct StudioNotice {
@@ -30,6 +31,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     private(set) var exportingDiagnostics = false
     private(set) var isHUDVisible = false
     private(set) var isCleaningSSDCache = false
+    private(set) var isRenderingRemake = false
     private(set) var cacheNotice: StudioNotice?
     private var pitchBouncesPreparing = 0
 
@@ -42,9 +44,13 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     @ObservationIgnored private var hudPanel: NSPanel?
     @ObservationIgnored private var isQuitting = false
     @ObservationIgnored private var cacheCleanupTask: Task<Void, Never>?
+    @ObservationIgnored lazy var remake = RemakeViewModel { [weak self] request, report in
+        guard let self else { throw CancellationError() }
+        return try await self.renderRemake(request, progress: report)
+    }
 
     var commercialSafeOnly: Bool { preferences.commercialSafeOnly ?? false }
-    var renderInProgress: Bool { stem.isBusy || vocalMixLab.isBusy || pitchBouncesPreparing > 0 }
+    var renderInProgress: Bool { stem.isBusy || vocalMixLab.isBusy || isRenderingRemake || pitchBouncesPreparing > 0 }
 
     var hasConfiguredFolderInTemp: Bool {
         guard let ssdRoot else { return false }
@@ -98,12 +104,14 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         isQuitting = true
         camp.prepareToQuit()
         stem.cancel()
+        remake.cancelBuild()
         stem.connectInspector(nil)
         ssdTask?.cancel()
         recordingTask?.cancel()
         recordingRoute.install(nil)
         beats.connect(root: nil, folder: nil, downloads: nil, recording: false)
         await vocalMixLab.cancelAndWait()
+        await remake.waitForBuild()
         await beats.waitForConnection()
         await stem.waitForRender()
         await stem.waitForInspection()
@@ -268,11 +276,90 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         tab = .stems
     }
 
+    func sendToDAWRemake(_ track: BeatTrack, segments: [BeatSegment]) async {
+        var segments = segments
+        let root = ssdRoot
+        if segments.isEmpty, let id = track.id, let library = beats.library {
+            segments = (try? await library.segments(for: id)) ?? []
+        }
+        guard !Task.isCancelled, tab == .beats, ssdRoot == root, beats.selectedBeat?.path == track.path,
+              !remake.isBuilding else { return }
+        let pitchKey = track.musicalKey.flatMap(PitchKey.init(beatFinderKey:))
+        let key = pitchKey.flatMap { $0.scale == .minor || $0.scale == .major ? $0.workerName : nil }
+        let metadata = RemakeSourceMetadata(title: track.title, bpm: track.bpm, key: key, segments: segments.map {
+            .init(startSeconds: $0.startSeconds, endSeconds: $0.endSeconds, label: $0.label)
+        })
+        let url = URL(fileURLWithPath: track.path)
+        guard remake.selectSource(url, metadata: metadata) else {
+            beats.reportUnavailableAudio(url)
+            return
+        }
+        remake.scope = .hookLoop
+        remake.hookBars = nil
+        stemTool = .remake
+        tab = .stems
+    }
+
+    func openRemakeVocal(_ url: URL, in tool: VocalMixLab.Tool) {
+        guard !vocalMixLab.isBusy, let manifest = remake.manifest, manifest.vocalBridgeURL == url else { return }
+        let metadata = VocalMixLab.RemakeVocalMetadata(input: url, bpm: manifest.bpm,
+                                                        key: PitchKey(beatFinderKey: manifest.key))
+        switch tool {
+        case .suno: vocalMixLab.sendRemakeVocalToSuno(metadata)
+        case .voice: vocalMixLab.sendDryLeadToVoiceLab(url, metadata: metadata)
+        default: return
+        }
+        tab = .vocalMix
+    }
+
+    func openRemakeOriginalInMatcher(_ url: URL) {
+        guard !vocalMixLab.isBusy, remake.manifest?.sourceURL == url else { return }
+        vocalMixLab.matcherReference = url
+        vocalMixLab.matcherScope = .mix
+        vocalMixLab.tool = .matcher
+        tab = .vocalMix
+    }
+
     func renderStems() {
-        guard !isQuitting, !isCleaningSSDCache, !vocalMixLab.isBusy, let bridge, ssdRoot != nil,
+        guard !isQuitting, !isCleaningSSDCache, !isRenderingRemake, !vocalMixLab.isBusy, let bridge, ssdRoot != nil,
               let identity = preferences.ssd?.identity else { return }
         stem.render(using: bridge, catalog: beats, ssdIdentity: identity,
                     keepIntermediateStems: preferences.keepIntermediateStems ?? false)
+    }
+
+    private func renderRemake(
+        _ request: RemakeRequestConfig, progress: @escaping @Sendable (RemakeBuildProgress) async -> Void
+    ) async throws -> RemakeManifest {
+        guard !isQuitting, let bridge, let root = ssdRoot else { throw StudioMLBridgeError.ssdOffline }
+        guard !renderInProgress, !isCleaningSSDCache else { throw StudioMLBridgeError.busy }
+        isRenderingRemake = true
+        stem.connectInspector(nil)
+        await stem.waitForInspection()
+        await beats.setSeparationActive(true)
+        let result: Result<RemakeManifest, Error>
+        do {
+            guard self.bridge === bridge, ssdRoot == root else { throw StudioMLBridgeError.ssdOffline }
+            let options = RemakeOptions(scope: request.scope, hookBars: request.hookBars, metadata: request.metadata)
+            result = .success(try await bridge.buildRemake(input: request.sourceURL, options: options) { update in
+                switch update {
+                case .running: await progress(.init())
+                case .pausedForRecording: await progress(.init(status: "Пауза на время записи в DAW"))
+                case .cancelling: break
+                case .event(let event):
+                    if case .v3Progress(let value) = event.payload {
+                        let status = value.stage == "daw_remake.waiting_for_ssd" ? "Ожидаем освобождения SSD…" : nil
+                        await progress(.init(fractionCompleted: value.fraction, estimatedTimeRemaining: value.etaSeconds,
+                                             status: status))
+                    }
+                }
+            })
+        } catch { result = .failure(error) }
+        await beats.setSeparationActive(false)
+        isRenderingRemake = false
+        if !isQuitting, ssdRoot != nil { stem.connectInspector(self.bridge) }
+        let manifest = try result.get()
+        guard self.bridge === bridge, ssdRoot == root else { throw StudioMLBridgeError.ssdOffline }
+        return manifest
     }
 
     func setCommercialSafeOnly(_ enabled: Bool) {
@@ -320,7 +407,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
             cleanup()
             return
         }
-        guard !vocalMixLab.isBusy, !stem.isBusy, !isCleaningSSDCache else {
+        guard !vocalMixLab.isBusy, !stem.isBusy, !isRenderingRemake, !isCleaningSSDCache else {
             vocalMixLab.report(StudioMLBridgeError.busy.localizedDescription, for: tool)
             cleanup()
             return
@@ -400,10 +487,11 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     private func updateSSD(_ status: SSDStatus) {
         if status != ssdStatus {
             vocalMixLab.clearSSDResults()
+            remake.clearResult()
             cacheNotice = nil
         }
         ssdStatus = status
-        stem.connectInspector(ssdRoot == nil || vocalMixLab.isBusy || isCleaningSSDCache ? nil : bridge)
+        stem.connectInspector(ssdRoot == nil || vocalMixLab.isBusy || isRenderingRemake || isCleaningSSDCache ? nil : bridge)
         capture.ssdRoot = ssdRoot
         configureBeats()
         configureBounce()

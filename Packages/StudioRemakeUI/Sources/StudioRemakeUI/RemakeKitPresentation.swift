@@ -1,4 +1,5 @@
 import Foundation
+import StudioMLBridge
 
 public struct RemakeChipGroup: Identifiable, Equatable, Sendable {
     public let category: RemakeChip.Category
@@ -33,16 +34,16 @@ extension RemakeManifest {
         return "\(tempoAndKeyText) · \(barsCount) \(barUnit)"
     }
 
-    /// The unaligned vocal when available, otherwise the bar-aligned vocal guide.
+    /// The constant-BPM vocal guide, with the original-timing export as a fallback for older kits.
     public var vocalBridgeURL: URL? {
-        (chips.first { $0.role == .vocalLogicRaw } ?? chips.first { $0.role == .vocalBar1 })?.fileURL
+        (chips.first { $0.role == .vocalBar1 } ?? chips.first { $0.role == .vocalLogicRaw })?.fileURL
     }
 
     public func chipGroups(for target: DAWTargetMode) -> [RemakeChipGroup] {
         let preferred: RemakeChip.Category = target == .logicPro ? .masterMIDI : .midi
         let alternate: RemakeChip.Category = target == .logicPro ? .midi : .masterMIDI
         let categories: [RemakeChip.Category] = [preferred, alternate, .audioGuide, .oneShot]
-        let matchingChips = chips.filter { $0.dawHint.matches(target) }
+        let matchingChips = chips.filter { $0.dawHint == .both || $0.dawHint.rawValue == target.rawValue }
 
         return categories.compactMap { category in
             let chips = matchingChips.filter { $0.category == category }

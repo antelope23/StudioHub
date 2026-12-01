@@ -153,7 +153,7 @@ public struct PitchEditorView: View {
             }, set: {
                 keySelection = $0
                 session.setKey($0.key)
-            }), input: .constant(session.document.sourceWAV), referenceKey: referenceKey, noKeyLabel: "Chromatic")
+            }), input: .constant(session.document.sourceWAV), referenceKey: referenceKey, noKeyLabel: "Хроматический")
             Button("Snap to Key") {
                 session.snapToKey(noteID: session.selectedNoteID)
                 auditionSelection()

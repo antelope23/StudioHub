@@ -89,6 +89,27 @@ import Testing
     #expect(throws: DecodingError.self) { try truncated.finish() }
 }
 
+@Test func remakeRequestCarriesBeatFinderMetadataAndPrefillsOnlyTheAutomaticHook() throws {
+    let input = URL(fileURLWithPath: "/Volumes/Z Slim/Beat.mp3")
+    let metadata = RemakeSourceMetadata(title: "Beat", bpm: 142.5, key: "G# minor", segments: [
+        .init(startSeconds: 0, endSeconds: 16, label: "Intro"),
+        .init(startSeconds: 16, endSeconds: 32, label: "Chorus"),
+    ])
+    let selections: [(RemakeScope, RemakeHookBars?)] = [(.hookLoop, nil), (.hookLoop, .eight), (.fullTrack, .sixteen)]
+    for (scope, bars) in selections {
+        let request = WorkerV3Request(input: input, operation: .dawRemake(.init(scope: scope, hookBars: bars, metadata: metadata)))
+        let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        let options = try #require(json["options"] as? [String: Any])
+        #expect(json["module"] as? String == "daw_remake")
+        #expect(json["input"] as? String == input.path)
+        #expect(options["bpm"] as? Double == 142.5)
+        #expect(options["key"] as? String == "G# minor")
+        #expect((options["segments"] as? [[String: Any]])?.count == 2)
+        #expect(options["use_chorus_range"] as? Bool == (scope == .hookLoop && bars == nil ? true : nil))
+        #expect(options["bars"] as? Int == (scope == .hookLoop ? bars?.rawValue : nil))
+    }
+}
+
 @Test(arguments: [
     ("mp3", Optional(320_000), true, ApolloMode.Disposition.aboveAutoLimit, ApolloMode.Disposition.run),
     ("opus", nil as Int?, true, .unknownBitrate, .run),

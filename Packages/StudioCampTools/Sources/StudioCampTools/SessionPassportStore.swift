@@ -17,15 +17,15 @@ public enum SessionPassportStoreError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .ssdUnavailable: "The StudioHub SSD is unavailable. Connect it and try again."
-        case .projectFolderUnavailable: "The project folder is unavailable. Choose an existing project folder."
-        case .emptyTrackTitle: "Enter a track title."
-        case .invalidBPM: "Enter a tempo greater than zero in BPM."
-        case .invalidSampleRate: "Enter a sample rate greater than zero in Hz."
-        case .invalidPNG: "The screenshot is unreadable. Capture the window again."
-        case .exportLocationOccupied: "A file or folder conflicts with the SessionPassport export in this project."
-        case .alreadySaved: "This passport is already saved."
-        case .restoreFailed(let path): "The previous passport export could not be restored. Its backup is at \(path)."
+        case .ssdUnavailable: "Подключите SSD StudioHub и повторите попытку."
+        case .projectFolderUnavailable: "Папка проекта недоступна. Выберите существующую папку."
+        case .emptyTrackTitle: "Введите название трека."
+        case .invalidBPM: "Введите темп больше 0 BPM."
+        case .invalidSampleRate: "Введите частоту дискретизации больше 0 Гц."
+        case .invalidPNG: "Не удалось прочитать снимок окна. Сделайте его заново."
+        case .exportLocationOccupied: "Место для экспорта SessionPassport в проекте занято другим файлом или папкой."
+        case .alreadySaved: "Этот паспорт уже сохранён."
+        case .restoreFailed(let path): "Не удалось восстановить предыдущий экспорт. Резервная копия находится в \(path)."
         }
     }
 }

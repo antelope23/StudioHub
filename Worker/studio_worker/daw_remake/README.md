@@ -6,7 +6,7 @@ From the repository root, use the existing StudioHub SSD worker environment.
 export STUDIOHUB_SSD_ROOT='/Volumes/Z Slim/StudioHub'
 Scripts/setup_remake_deps.sh
 cd Worker
-"$STUDIOHUB_SSD_ROOT/.venv/bin/python" -B -m studio_worker.daw_remake
+"$STUDIOHUB_SSD_ROOT/.venv/bin/python" -B -m studio_worker.worker
 ```
 
 Send one JSON request on stdin.
@@ -18,8 +18,9 @@ Send one JSON request on stdin.
 The terminal NDJSON result includes `manifest_path`. The manifest and exports
 are published together under `outputs/daw_remake/<job_uuid>/`. The Python
 entry point `run_remake(source, options=...)` returns the same manifest path.
-The standalone entry point supervises recording and the external volume.
-In an already-supervised job, pass the caller's SSD and cancellation check.
+`python -B -m studio_worker.daw_remake` also accepts the same request as a
+standalone entry point. In an already-supervised job, pass the caller's SSD
+and cancellation check.
 
 ## Options
 
@@ -37,7 +38,9 @@ In an already-supervised job, pass the caller's SSD and cancellation check.
   `segments`, `bpm` and `key` also work. Segment times use seconds in the
   original source. Both Harmonix `start` / `end` and Swift `startSeconds` /
   `endSeconds` are accepted. `beat_offset` anchors the grid when downbeats
-  are unavailable. `bpm` serves as a tracking hint.
+  are unavailable. `bpm` serves as a tracking hint. In automatic hook mode,
+  `use_chorus_range` selects the first labeled chorus and clips its end to the
+  decoded source duration before snapping to bars.
 - `bpm_step` is 0.5 by default. Set it to 1 for integer FL Studio tempos.
   `track_title` overrides the display name in the manifest.
 
@@ -64,8 +67,9 @@ fingerprints and exact source-frame bounds. A full-track bundle can serve
 multiple hook selections. A cache miss for a hook separates the selected bars
 with 350 ms of context on each available side.
 
-The model stages serialize on the existing StudioHub model lock. Each stage
-runs in a fresh process with a combined parent/child memory watchdog and MLX
-cache clearing. Progress events expose the measured stage peak as
-`peak_bytes`. The native stretch CLI is required for nonidentity maps.
+The whole job holds the shared StudioHub model lock through publication.
+Each model stage runs in a fresh process with a combined parent/child memory
+watchdog and MLX cache clearing. NDJSON progress includes an estimated
+`eta_sec` and the measured `peak_bytes` of finished stages. The native stretch
+CLI is required for nonidentity maps.
 Basic Pitch runs the pinned ONNX graph directly in ONNX Runtime. [Spotify Basic Pitch](https://github.com/spotify/basic-pitch/tree/9991303bba609a3b93089d13ec80d1d495083596)

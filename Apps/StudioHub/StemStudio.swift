@@ -3,6 +3,7 @@ import Observation
 import StudioLibrary
 import StudioMLBridge
 import StudioQuickHelp
+import StudioRemakeUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -275,7 +276,7 @@ enum StemTool: String, StudioWorkspaceTool {
         case .separation: .init("Разделяет треки на стемы и восстанавливает исходное аудио.",
                                 "Добавьте файлы и выберите пресет для всей очереди.")
         case .remake: .init("Рабочая область для перебивки трека по референсу.",
-                            "Подготовьте стемы референса в разделе «Разделение стемов».")
+                            "Добавьте исходное аудио и выберите луп припева или весь трек.")
         }
     }
 }
@@ -287,6 +288,7 @@ struct StemStudioView: View {
     @State private var auditionPlayer = MultiStemAuditionPlayer()
     @State private var auditionSelection: URL?
     @State private var auditionNotice: StudioNotice?
+    @Environment(QuickHelp.self) private var quickHelp: QuickHelp?
 
     private var stem: StemStudio { model.stem }
 
@@ -308,7 +310,7 @@ struct StemStudioView: View {
         } content: {
             switch model.stemTool {
             case .separation: separationForm(tracks: auditionTracks, selected: selectedTrack)
-            case .remake: DAWRemakeSlotView()
+            case .remake: remakeView
             }
         }
         .onChange(of: showsSeparation, initial: true) { _, visible in
@@ -322,6 +324,32 @@ struct StemStudioView: View {
             if isEmpty { auditionSelection = nil }
         }
         .onDisappear { auditionPlayer.unload() }
+    }
+
+    private var remakeView: some View {
+        let canTransfer = !model.vocalMixLab.isBusy
+        let toSuno: ((URL) -> Void)? = canTransfer ? { model.openRemakeVocal($0, in: .suno) } : nil
+        let toVoice: ((URL) -> Void)? = canTransfer ? { model.openRemakeVocal($0, in: .voice) } : nil
+        let toMatcher: ((URL) -> Void)? = canTransfer ? { model.openRemakeOriginalInMatcher($0) } : nil
+        return DAWRemakeView(
+            viewModel: model.remake,
+            buildUnavailable: remakeUnavailable,
+            onVocalToSunoRescue: toSuno,
+            onVocalToVoiceAndChoirLab: toVoice,
+            onOriginalToMixMatcher: toMatcher,
+            onHoverHelp: { source, tip in
+                if let tip { quickHelp?.enter(source, tip: .init(tip.title, tip.advice)) }
+                else { quickHelp?.leave(source) }
+            }
+        )
+    }
+
+    private var remakeUnavailable: String? {
+        if model.ssdRoot == nil { return "Подключите SSD StudioHub, чтобы собрать набор." }
+        if model.renderInProgress || model.isCleaningSSDCache {
+            return "Сборку можно запустить после завершения текущей задачи на SSD."
+        }
+        return nil
     }
 
     private func separationForm(tracks: [StemStudio.CompletedTrack], selected: StemStudio.CompletedTrack?) -> some View {
@@ -618,7 +646,8 @@ struct StemStudioView: View {
                 } else {
                     Button(stem.queue.count > 1 ? "Запустить очередь" : "Рендер", systemImage: "play.fill", action: model.renderStems)
                         .buttonStyle(.borderedProminent)
-                        .disabled(model.ssdRoot == nil || !stem.canRender || model.vocalMixLab.isBusy || model.isCleaningSSDCache)
+                        .disabled(model.ssdRoot == nil || !stem.canRender || model.vocalMixLab.isBusy ||
+                                  model.isRenderingRemake || model.isCleaningSSDCache)
                         .quickHelp("Запускает последовательный рендер очереди на SSD.",
                                    "Проверьте пресет и сводку. Во время записи в DAW рендер подождёт.")
                 }
@@ -734,16 +763,6 @@ struct StemStudioView: View {
     private func etaLabel(_ seconds: Double?) -> String {
         guard let seconds, seconds.isFinite, seconds > 0 else { return "" }
         return " · ~\(StudioReadout.clock(seconds.rounded(.up)))"
-    }
-}
-
-struct DAWRemakeSlotView: View {
-    var body: some View {
-        ContentUnavailableView(
-            "Перебивка по референсу",
-            systemImage: "pianokeys",
-            description: Text("Разберите трек на стемы, восстановите партии и перенесите WAV и MIDI в проект DAW. Редактор появится после подключения StudioRemakeUI.")
-        )
     }
 }
 

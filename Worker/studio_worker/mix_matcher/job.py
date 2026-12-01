@@ -228,7 +228,20 @@ def run(request, ctx):
     options = request.options
     reference = options.get("reference")
     if type(reference) is not str or not Path(reference).is_absolute() or not Path(request.input).is_absolute():
-        raise MatcherError("invalid_request", "mix_matcher requires absolute input and reference WAV paths")
+        raise MatcherError("invalid_request", "mix_matcher requires absolute input and reference audio paths")
+    try:
+        info = sf.info(reference)
+    except (OSError, sf.LibsndfileError):
+        info = None
+    if info is None or info.format not in ("WAV", "WAVEX", "RF64"):
+        from ..suno_rescue.audio import transcode
+
+        channels = 1 if info is not None and info.channels == 1 else 2
+        try:
+            reference = transcode(reference, ctx.work_dir / "reference.wav", SAMPLE_RATE, channels,
+                                  check=ctx.check_cancelled)
+        except (OSError, ValueError, sf.LibsndfileError) as exc:
+            raise MatcherError("invalid_request", f"Cannot decode the reference audio: {reference}") from exc
     result = match_wavs(request.input, reference, Path(ctx.work_dir) / "mix_matcher", scope=options.get("scope"),
                         ssd_root=ctx.ssd_root, target_lufs=options.get("target_lufs"), preview=options.get("preview", False),
                         preset_id=f"reference-fit-{uuid4().hex}",

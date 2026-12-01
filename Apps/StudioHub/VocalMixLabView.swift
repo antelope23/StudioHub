@@ -61,8 +61,6 @@ struct VocalMixLabView: View {
     let model: StudioHubModel
     @State private var activeRecipe: VocalRecipe?
 
-    @State private var sunoInput: URL?
-    @State private var suno = SunoRescueOptions()
     @State private var lastSunoMode: SunoRescueMode?
 
     @State private var selectedVoiceMode = VoiceMode.conversion
@@ -86,8 +84,6 @@ struct VocalMixLabView: View {
     @State private var protectConsonants = true
 
     @State private var matcherInput: URL?
-    @State private var matcherReference: URL?
-    @State private var scope = StudioPresetScope.vocal
 
     @State private var creativeInput: URL?
     @State private var selectedCreativeOperation = CreativeAIOperation.vocalToBGM
@@ -97,7 +93,9 @@ struct VocalMixLabView: View {
     @State private var samMode = SAMAudioMode.isolate
 
     private var lab: VocalMixLab { model.vocalMixLab }
-    private var unavailable: Bool { model.ssdRoot == nil || lab.isBusy || model.stem.isBusy || model.isCleaningSSDCache }
+    private var unavailable: Bool {
+        model.ssdRoot == nil || lab.isBusy || model.stem.isBusy || model.isRenderingRemake || model.isCleaningSSDCache
+    }
     private var commercialOnly: Bool { model.commercialSafeOnly }
     private var activeBeatKey: PitchKey? {
         guard let name = model.beats.selectedBeat?.musicalKey,
@@ -114,7 +112,7 @@ struct VocalMixLabView: View {
         return PitchKey(beatFinderKey: name)
     }
     private var voiceKey: KeyScaleSelection {
-        voiceKeyOverride?.forInput(lab.voiceInput) ?? .chosen(activeBeatKey ?? .chromatic)
+        voiceKeyOverride?.forInput(lab.voiceInput) ?? .chosen(lab.voiceRemakeMetadata?.key ?? activeBeatKey ?? .chromatic)
     }
     private var creativeKey: KeyScaleSelection {
         creativeKeyOverride?.forInput(creativeInput) ?? .chosen(activeBeatKey ?? .chromatic)
@@ -176,6 +174,7 @@ struct VocalMixLabView: View {
             if activeRecipe?.tool != tool { activeRecipe = nil }
             if previous == .voice { lab.audition.pause() }
         }
+        .onChange(of: lab.voiceRemakeMetadata) { _, _ in voiceKeyOverride = nil }
         .onChange(of: choir) { _, _ in
             if layers != layerCount { layers = layerCount }
         }
@@ -214,21 +213,21 @@ struct VocalMixLabView: View {
 
     private func hasRecipeInputs(_ recipe: VocalRecipe) -> Bool {
         switch recipe {
-        case .suno: sunoInput != nil
+        case .suno: lab.sunoInput != nil
         case .choir, .conversion: voiceReady
         case .align: alignmentReady
-        case .matcher: matcherInput != nil && matcherReference != nil
+        case .matcher: matcherInput != nil && lab.matcherReference != nil
         }
     }
 
     private func matches(_ recipe: VocalRecipe) -> Bool {
         guard lab.tool == recipe.tool, recipe.licenseHint(commercialOnly: commercialOnly) == nil else { return false }
         switch recipe {
-        case .suno: return sunoOptions.mode == .spectral && suno.deSand == .standard && !suno.sourceIsVocals
+        case .suno: return sunoOptions.mode == .spectral && sunoOptions.deSand == .standard && !sunoOptions.sourceIsVocals
         case .choir: return voiceMode == .choir && choir == .folkCossack && layerCount == 6 && dryExports
         case .conversion: return voiceMode == .conversion && voiceModel == recommendedVoiceModel && postDSP
         case .align: return alignMode == .mms && alignLanguage == .russian && protectBreaths && protectConsonants
-        case .matcher: return scope == .vocal
+        case .matcher: return lab.matcherScope == .vocal
         }
     }
 
@@ -241,7 +240,7 @@ struct VocalMixLabView: View {
         guard recipe.licenseHint(commercialOnly: commercialOnly) == nil else { return }
         switch recipe {
         case .suno:
-            suno = SunoRescueOptions(mode: .spectral, deSand: .standard)
+            lab.sunoSettings = SunoRescueOptions(mode: .spectral, deSand: .standard)
         case .choir:
             selectedVoiceMode = .choir
             selectedVoiceModel = recommendedVoiceModel
@@ -258,12 +257,12 @@ struct VocalMixLabView: View {
             protectBreaths = true
             protectConsonants = true
         case .matcher:
-            scope = .vocal
+            lab.matcherScope = .vocal
         }
     }
 
     private var sunoOptions: SunoRescueOptions {
-        var options = suno
+        var options = lab.sunoSettings
         if commercialOnly {
             options.mode = .dryRap
             options.deEffect = false
@@ -272,45 +271,49 @@ struct VocalMixLabView: View {
     }
 
     private var sunoRescue: some View {
+        @Bindable var lab = lab
         let mode = sunoOptions.mode
         return Section {
-            LabFileRow("Исходное аудио", url: sunoInput, types: [.audio], start: model.ssdRoot,
+            LabFileRow("Исходное аудио", url: lab.sunoInput, types: [.audio], start: model.ssdRoot,
                        tip: .init("Выбирает запись для очистки.", "Начните с WAV одного припева или короткого сухого рэп-куплета.")) {
-                sunoInput = $0
+                lab.sunoInput = $0
             }
-            QuickHelpPicker("Режим", selection: Binding(get: { sunoOptions.mode }, set: { suno.mode = $0 }),
+            if let metadata = lab.sunoRemakeMetadata {
+                LabeledContent("DAW Remake", value: metadata.readout)
+            }
+            QuickHelpPicker("Режим", selection: Binding(get: { sunoOptions.mode }, set: { lab.sunoSettings.mode = $0 }),
                             choices: (commercialOnly ? [.dryRap] : SunoRescueMode.allCases).map(\.quickHelpChoice))
             if mode == .dryRap {
                 Label("MossFormer2 подходит только для рэпа и речи. Протяжное пение может вырезать.",
                       systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(.orange)
-                QuickHelpPicker("Материал", selection: $suno.speechContent, choices: [
+                QuickHelpPicker("Материал", selection: $lab.sunoSettings.speechContent, choices: [
                     .init("Сухой рэп-вокал", .rap, tip: .init("Подбирает очистку для ритмичного рэп-вокала.",
                                                      "Проверьте резкие согласные и короткие окончания слов.")),
                     .init("Речь", .speech, tip: .init("Подбирает очистку для разговорного голоса.",
                                                         "Начните с фрагмента, где голос хорошо слышен на фоне шума."))
                 ])
-                Toggle("Восстановить верх · UniverSR", isOn: $suno.enhanceSpeechBandwidth)
+                Toggle("Восстановить верх · UniverSR", isOn: $lab.sunoSettings.enhanceSpeechBandwidth)
                     .quickHelp("Восстанавливает верхние частоты после очистки.",
                                "Включите, если голос потерял яркость, и проверьте шипящие на коротком кусочке.")
             } else {
-                Toggle("Исходник уже отделён от минуса", isOn: $suno.sourceIsVocals)
+                Toggle("Исходник уже отделён от минуса", isOn: $lab.sunoSettings.sourceIsVocals)
                     .quickHelp("Пропускает отделение вокала от минуса.", "Включите для готовой акапеллы или вокальной шины.")
-                Toggle("DeEffect", isOn: $suno.deEffect)
+                Toggle("DeEffect", isOn: $lab.sunoSettings.deEffect)
                     .quickHelp("Уменьшает остатки эха и дублей.", "Добавьте, если они слышны после очистки, и проверьте окончания слов.")
             }
-            if mode == .spectral || (mode == .dryRap && suno.enhanceSpeechBandwidth) {
+            if mode == .spectral || (mode == .dryRap && sunoOptions.enhanceSpeechBandwidth) {
                 LabeledContent("De-Sand") {
-                    QuickHelpSegments("De-Sand", selection: $suno.deSand, choices: SunoDeSand.allCases.map(\.quickHelpChoice))
+                    QuickHelpSegments("De-Sand", selection: $lab.sunoSettings.deSand, choices: SunoDeSand.allCases.map(\.quickHelpChoice))
                 }
             }
             if commercialOnly {
                 Text("Для спектрального восстановления и выделения лида выберите Personal / Camp.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            runButton("Запустить очистку", enabled: sunoInput != nil) {
-                guard let sunoInput else { return }
+            runButton("Запустить очистку", enabled: lab.sunoInput != nil) {
+                guard let sunoInput = lab.sunoInput else { return }
                 let options = sunoOptions
                 lastSunoMode = options.mode
                 submit(sunoInput, .sunoRescue(options), .suno)
@@ -362,6 +365,9 @@ struct VocalMixLabView: View {
             LabFileRow("Сухой вокал · WAV", url: lab.voiceInput, types: [.wav], start: model.ssdRoot,
                        tip: .init("Выбирает партию, которую нужно исполнить другим голосом.",
                                   "Возьмите один сухой дубль с чёткой интонацией и без бэков.")) { lab.voiceInput = $0 }
+            if let metadata = lab.voiceRemakeMetadata {
+                LabeledContent("DAW Remake", value: metadata.readout)
+            }
             QuickHelpPicker("Режим", selection: Binding(get: { voiceMode }, set: { mode in
                 selectedVoiceMode = mode
                 if mode == .fineTune { selectedVoiceModel = .seedVC }
@@ -519,19 +525,21 @@ struct VocalMixLabView: View {
     }
 
     private var mixMatcher: some View {
-        Section {
-            QuickHelpPicker("Режим", selection: $scope, choices: StudioPresetScope.allCases.map(\.quickHelpChoice))
+        @Bindable var lab = lab
+        let scope = lab.matcherScope
+        return Section {
+            QuickHelpPicker("Режим", selection: $lab.matcherScope, choices: StudioPresetScope.allCases.map(\.quickHelpChoice))
             LabFileRow(scope == .vocal ? "Сухой вокал · WAV" : "Сухой микс · WAV",
                        url: matcherInput, types: [.wav], start: model.ssdRoot,
                        tip: .init("Выбирает материал, к которому применится цепочка.",
                                   "Возьмите сухой лид или микс без финального лимитера.")) { matcherInput = $0 }
-            LabFileRow("Референс · WAV", url: matcherReference, types: [.wav], start: model.ssdRoot,
+            LabFileRow("Аудиореференс", url: lab.matcherReference, types: [.audio], start: model.ssdRoot,
                        tip: .init("Задаёт целевое звучание для подгонки.",
                                   "Для вокала дайте сольную фразу с похожей подачей. Для микса сравните одинаковые части трека.")) {
-                matcherReference = $0
+                lab.matcherReference = $0
             }
-            runButton("Подобрать обработку", enabled: matcherInput != nil && matcherReference != nil) {
-                guard let matcherInput, let matcherReference else { return }
+            runButton("Подобрать обработку", enabled: matcherInput != nil && lab.matcherReference != nil) {
+                guard let matcherInput, let matcherReference = lab.matcherReference else { return }
                 submit(matcherInput, .mixMatcher(.init(reference: matcherReference, scope: scope)), .matcher)
             }
             .quickHelp("Рассчитывает цепочку и делает контрольный рендер.",
@@ -735,7 +743,7 @@ struct VocalMixLabView: View {
 
     private func enforceLicenseMode() {
         if commercialOnly {
-            if suno.mode != .dryRap || suno.deEffect { suno = sunoOptions }
+            if lab.sunoSettings.mode != .dryRap || lab.sunoSettings.deEffect { lab.sunoSettings = sunoOptions }
             if selectedVoiceMode == .fineTune { selectedVoiceMode = voiceMode }
             if selectedAlignMode == .mms { selectedAlignMode = alignMode }
             if selectedCreativeOperation == .samAudio { selectedCreativeOperation = creativeOperation }

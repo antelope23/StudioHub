@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#191b1e">
-  <meta name="description" content="Руководство StudioHub на русском. Beat Finder, Stem Studio, Vocal &amp; Mix Lab, Camp Tools и Logic Pro.">
+  <meta name="description" content="Руководство StudioHub на русском. Beat Finder, Stem Studio, DAW Remake, Vocal &amp; Mix Lab и Camp Tools.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
   <title>Руководство StudioHub</title>
   <!-- Содержание синхронизировано с USER_GUIDE.md. Фото взято из локального руководства StudioHub. -->
@@ -135,8 +135,9 @@
         <li><a href="#quick">Шпаргалка</a></li>
         <li><a href="#beat-finder">Beat Finder Pro</a></li>
         <li><a href="#stem-studio">Stem Studio</a><ul><li><a href="#presets">Матрица пресетов</a></li><li><a href="#restoration">Restoration &amp; Cleanup</a></li><li><a href="#post-fx">Post-FX / Phase</a></li><li><a href="#midi">Drum-to-MIDI</a></li></ul></li>
+        <li><a href="#daw-remake">DAW Remake для Logic Pro 13 и FL Studio</a></li>
         <li><a href="#metering">Metering HUD и Menu Bar</a></li>
-        <li><a href="#camp">Camp Tools</a><ul><li><a href="#bounce">Bounce Bot</a></li><li><a href="#lyrics">Lyrics Sync</a></li><li><a href="#passport">Session Passport</a></li></ul></li>
+        <li><a href="#camp">Camp Tools</a><ul><li><a href="#bounce">Bounce Bot</a></li><li><a href="#lyrics">Lyrics Sync</a></li><li><a href="#passport">Паспорт сессии</a></li></ul></li>
         <li><a href="#auv3">AUv3 в Logic Pro 13</a></li>
         <li><a href="#v3">AI Vocal &amp; Mix Lab</a>
           <ul>
@@ -188,6 +189,10 @@
 <td><strong>Stem Studio → Batch Queue</strong> → пресет → сводка перед <strong>Render</strong>.</td>
 </tr>
 <tr>
+<td>Перебить припев или весь трек</td>
+<td><strong>Beat Finder → В DAW Remake</strong> → <strong>Собрать Remake Kit</strong>.</td>
+</tr>
+<tr>
 <td>Обработать весь микс</td>
 <td><strong>Restore Only</strong> сохраняет один <code>restored.wav</code>.</td>
 </tr>
@@ -218,7 +223,7 @@
 <li>При открытии вкладки плеер ждёт команды. Щёлкните строку бита, чтобы запустить его с начала, или нажмите <strong>Play</strong> для текущей позиции. Предпрослушивание доступно и во время анализа.</li>
 <li>Щёлкните по волне или перетащите курсор для скраббинга. На паузе меняется только позиция. Клик по цветному сегменту (<strong>Intro</strong>, <strong>Verse</strong>, <strong>Chorus</strong> и другие) запускает воспроизведение с его начала. Кнопка <strong>Drop</strong> появляется, когда известна позиция дропа.</li>
 <li>Слайдер громкости и кнопка <strong>Mute</strong> управляют уровнем предпрослушивания. <strong>Auto-Gain</strong> приближает его к −14 LUFS с учётом запаса до True Peak. <strong>½×</strong> и <strong>×2</strong> переключают счёт BPM в каталоге. Аудио воспроизводится с исходной скоростью.</li>
-<li>Потяните <strong>Drag to Logic</strong> в проект Logic Pro, нажмите <strong>Send to Stem Studio</strong> для разделения или <strong>Send to AUv3 A/B Reference</strong> для сравнения с миксом. StudioHub скопирует выбранный бит в App Group и рассчитает его громкость.</li>
+<li>Перетащите файл в проект через <strong>Перетащите в Logic</strong>. Для обработки используйте <strong>Добавить в очередь стемов</strong> или <strong>В DAW Remake</strong>. Кнопка <strong>Добавить референс A/B в AUv3</strong> копирует бит в App Group и рассчитывает его громкость.</li>
 </ul>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Клавиши Beat Finder"><table>
 <thead>
@@ -330,6 +335,23 @@
 <p>Чтобы использовать свою модель, положите <code>BS-RoFormer-DrumSep-5stem.ckpt</code> и её конфиг <code>.yaml</code> или <code>.yml</code> с тем же именем в <code>/Volumes/Z Slim/StudioHub/models/custom/</code>. Для конфига требуется <code>audio.sample_rate: 44100</code>. Оба пресета с DrumSep автоматически подхватят этот чекпойнт. Для MDX23C-DrumSep используется FP32. В Pro Beat его райд и крэш сводятся в один WAV <code>cymbals.wav</code>, а для MIDI анализируются отдельно.</p>
 </section>
 
+<section id="daw-remake" aria-labelledby="daw-remake-title">
+<h2 id="daw-remake-title">DAW Remake (Перебивка для Logic Pro 13 и FL Studio)</h2>
+<p>После базовой настройки SSD и установки инструментов Release 3 выполните команду из корня репозитория. Она подготовит ONNX Runtime, <code>mido</code>, <code>pretty_midi</code> и проверенные веса Basic Pitch ONNX на Z Slim. Сборка использует <code>studio-stretch-cli</code> из папки <code>bin/</code> на SSD.</p>
+<pre><code>STUDIOHUB_SSD_ROOT="/Volumes/Z Slim/StudioHub" Scripts/setup_remake_deps.sh</code></pre>
+<ol>
+<li>Откройте <strong>Stem &amp; Remake → DAW Remake (Перебивка)</strong> и добавьте референс. Кнопка <strong>В DAW Remake</strong> в Beat Finder сразу подставляет аудио, доступные BPM, Key и секции.</li>
+<li><strong>Hook Loop</strong> (<strong>Быстрый луп припева</strong>) берёт диапазон <code>Chorus</code> из Beat Finder в режиме <strong>Авто</strong> и округляет границы до целых тактов. Если диапазон не найден, сборщик выбирает луп по секциям и энергии. Кнопки <strong>8 тактов</strong> и <strong>16 тактов</strong> задают длину вручную. <strong>Full Track</strong> (<strong>Весь трек</strong>) сохраняет весь материал от первого даунбита, включая неполный последний такт.</li>
+<li>Нажмите <strong>Собрать Remake Kit</strong>. Сборка показывает прогресс и оценку оставшегося времени. Во время записи в DAW она ждёт освобождения входа. MIDI, аудиогиды WAV 48 кГц и ваншоты сохраняются в <code>outputs/daw_remake/</code> на SSD.</li>
+<li>Нажмите <strong>▶</strong> на чипе для прослушки MIDI, WAV или ваншота. Перетащите сам чип в нужную область DAW. <strong>Плавающая палитра</strong> держит эти чипы и аккорды поверх окна DAW, когда вы переключаетесь в Logic или FL Studio.</li>
+</ol>
+<ul>
+<li><strong>Logic Pro 13 · Tempo Map.</strong> Откройте <code>Master_ALL_….mid</code> через <strong>Файл → Открыть</strong>. В новом проекте появятся карта темпа, маркеры и партии. Поставьте оба <code>*_logic_raw_bar1.wav</code> на <strong>1.1.1</strong> с выключенным <strong>Flex &amp; Follow</strong>. <a href="https://support.apple.com/en-tm/guide/logicpro/lgcpdf6a3851/mac">Импорт MIDI в Logic Pro</a></li>
+<li><strong>FL Studio · Constant-BPM.</strong> Импортируйте <code>Master_FL_….mid</code> через <strong>File → Import → MIDI file</strong> с опцией <strong>Import time signatures and tempo</strong>. Этот мастер использует один BPM. Поставьте оба <code>*_guide_bar1.wav</code> в начало Playlist с исходной длиной, так как они уже выровнены под этот темп. <a href="https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/automation_midiimport.htm">Импорт MIDI в FL Studio</a></li>
+</ul>
+<p>Отдельные MIDI-партии используют темп открытого проекта. Кнопки <strong>Вокал → Suno Rescue</strong> и <strong>Вокал → Voice &amp; Choir Lab</strong> передают выровненный вокал вместе с BPM и Key. <strong>Оригинал → Mix &amp; Vocal Matcher</strong> подставляет исходный трек как референс микса.</p>
+</section>
+
 <section id="metering" aria-labelledby="metering-title">
 <h2 id="metering-title">Metering HUD и Menu Bar</h2>
 <p>Иконка волны в строке меню macOS показывает тональность и BPM, когда они определены. По клику открывается панель с показаниями, статусом SSD, кнопками <strong>ShadowPlay</strong>, <strong>Bounce to Telegram</strong> и <strong>Open StudioHub</strong>.</p>
@@ -408,12 +430,12 @@ PY
 <li>Нажмите <strong>Share Teleprompter</strong> и разрешите StudioHub доступ к локальной сети, если macOS спросит. Откройте <strong>Камеру</strong> на iPhone, наведите её на QR-код в окне StudioHub и коснитесь ссылки, чтобы открыть телесуфлёр в Safari. Оставьте StudioHub запущенным на Mac. Правки текста и выбранная строка обновляются на iPhone.</li>
 <li>Если ссылка не открывается в гостевой сети, подключите оба устройства к основной сети студии. На Mac проверьте <strong>Системные настройки → Конфиденциальность и безопасность → Локальная сеть → StudioHub</strong>, затем перезапустите показ через <strong>Stop Sharing</strong> и <strong>Share Teleprompter</strong>. По окончании сессии нажмите <strong>Stop Sharing</strong>.</li>
 </ol>
-<h3 id="passport">Session Passport</h3>
+<h3 id="passport">Паспорт сессии</h3>
 <ol>
-<li>Подключите StudioHub SSD и откройте <strong>Camp Tools → Session Passport → New Passport</strong>. Из активного <strong>Camp Lyrics Sync</strong> подставляются папка проекта, название и текст. Папку можно указать вручную через <strong>Choose Folder…</strong>.</li>
-<li>Проверьте <strong>Key</strong>, <strong>Tempo (BPM)</strong> и <strong>Sample rate (Hz)</strong>. Они заполняются текущими показаниями Live Capture при наличии сигнала и подтверждённой частоты. Можно вписать свои значения, модель микрофона, гейн предусилителя и заметки по цепочке и сдаче.</li>
-<li>Для снимка откройте нужное окно Logic Pro или UAD Console. При запросе разрешите запись экрана, нажмите <strong>Refresh Windows</strong> и выберите окно в <strong>Capture window</strong>. Для паспорта без снимка выберите <strong>No screenshot</strong>.</li>
-<li>Нажмите <strong>Save Passport</strong>. В папке проекта появится <code>SessionPassport/</code> с <code>passport.json</code>, карточкой <code>README.md</code> и доступными <code>chain.png</code> и <code>lyrics.txt</code>. Вкладка <strong>History</strong> показывает сохранённые записи из индекса на SSD.</li>
+<li>Подключите StudioHub SSD и откройте <strong>Camp Tools → Паспорт сессии → Новый паспорт</strong>. Из активного <strong>Camp Lyrics Sync</strong> подставляются папка проекта, название и текст. Папку можно указать вручную через <strong>Выбрать папку…</strong>.</li>
+<li>Проверьте <strong>Тональность (Key)</strong>, <strong>Темп (BPM)</strong> и <strong>Частоту дискретизации (Гц)</strong>. Они заполняются текущими показаниями Live Capture при наличии сигнала и подтверждённой частоты. Можно вписать свои значения, модель микрофона, гейн предусилителя и заметки по цепочке и сдаче.</li>
+<li>Для снимка откройте нужное окно Logic Pro или UAD Console. При запросе разрешите запись экрана, нажмите <strong>Обновить список окон</strong> и укажите <strong>Окно для снимка</strong>. Чтобы сохранить только параметры и заметки, выберите <strong>Без снимка</strong>.</li>
+<li>Нажмите <strong>Сохранить паспорт</strong>. В папке проекта появится <code>SessionPassport/</code> с <code>passport.json</code>, карточкой <code>README.md</code> и доступными <code>chain.png</code> и <code>lyrics.txt</code>. Вкладка <strong>История</strong> показывает сохранённые записи из индекса на SSD.</li>
 </ol>
 </section>
 
@@ -484,7 +506,7 @@ PY
 </table></div>
 <ol>
 <li>В <strong>Choir &amp; Doubles (2–8 WAV)</strong> выберите <strong>Folk / Cossack Choir (Казачий хор)</strong>. Этот пресет строит 6–8 партий с басовой октавой, открытыми квинтами и верхним голосом. Для рэп-дублей есть <strong>Tight Doubles</strong>, для широкой гармонии <strong>Wide Harmonies</strong>, для госпел-партий <strong>Gospel Choir</strong>.</li>
-<li>Для хора можно выбрать несколько референсов или файлов .pth. При меньшем числе голосов источники повторяются по партиям. Выберите <strong>Root</strong> и <strong>Scale</strong> или нажмите <strong>From Beat/HUD</strong>, чтобы взять тональность выбранного бита или открытого Metering HUD. <strong>Auto</strong> оценивает тональность загруженного WAV и показывает уверенность. Для сухого вокала при уверенности ниже 65% сверьте результат с битом. Оставьте <strong>Export individual dry 48k WAVs</strong> включённым и нажмите <strong>Render Choir</strong>.</li>
+<li>Для хора можно выбрать несколько референсов или файлов .pth. При меньшем числе голосов источники повторяются по партиям. Выберите <strong>Тоника</strong> и <strong>Лад</strong> или нажмите <strong>Из Beat Finder / HUD</strong>, чтобы взять тональность выбранного бита или открытого Metering HUD. <strong>Определить Key</strong> оценивает тональность загруженного WAV и показывает уверенность. Для сухого вокала при уверенности ниже 65% сверьте результат с битом. Оставьте <strong>Export individual dry 48k WAVs</strong> включённым и нажмите <strong>Render Choir</strong>.</li>
 <li>После рендера включите <strong>Solo</strong> или <strong>Mute</strong> у отдельных партий в плеере и сравните их с общим миксом. В папке результата доступны сухие <code>voice_01.wav</code>, <code>voice_02.wav</code> и далее, а <code>voice_layers.json</code> описывает партии, уровни и панораму. Суммарный микс сохраняется как <code>voice_mix.wav</code>.</li>
 <li>Перетащите сухие mono WAV 48 кГц в Logic на одну стартовую позицию. Каждый голос начинается с нулевого кадра. Так можно выставить панораму и добавить реверберацию и компрессию на шине хора. <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/studio_worker/voice_lab/README.md">Профили, пресеты и формат экспорта Voice Lab</a>.</li>
 </ol>
@@ -497,12 +519,12 @@ PY
 <h3 id="v3-pitch">Pitch Editor</h3>
 <ol>
 <li>Откройте моно WAV в <strong>Pitch Editor</strong>. Редактор показывает нотные блоки и измеренную кривую высоты. Для локального анализа без контура SwiftF0 доступен YIN.</li>
-<li>Перетащите блок вверх или вниз для изменения ноты. Удерживайте <strong>Option</strong> для плавного сдвига. Передвиньте край блока, чтобы поправить длительность. Установите тональность через <strong>Root</strong> и <strong>Scale</strong>, <strong>From Beat/HUD</strong> или <strong>Auto</strong>. Нажмите <strong>Snap to Key</strong> для выбранной ноты или всех незаблокированных нот при пустом выделении.</li>
+<li>Перетащите блок вверх или вниз для изменения ноты. Удерживайте <strong>Option</strong> для плавного сдвига. Передвиньте край блока, чтобы поправить длительность. Установите тональность через <strong>Тоника</strong> и <strong>Лад</strong>, <strong>Из Beat Finder / HUD</strong> или <strong>Определить Key</strong>. Нажмите <strong>Snap to Key</strong> для выбранной ноты или всех незаблокированных нот при пустом выделении.</li>
 <li>Используйте <strong>Preview</strong> для проверки правок и регуляторы формант и уровня для локального прослушивания. <strong>HQ Neural Bounce</strong> доступен, когда высота озвученной ноты сдвинута больше чем на два полутона. <strong>SoulX-Singer Clean</strong> пересинтезирует исходник по отредактированной кривой F0, применяет временную карту и сохраняет <code>pitch_bounce.wav</code> на SSD. <a href="https://github.com/antelope23/StudioHub/blob/main/Packages/StudioPitchEditor/README.md">Контракты Pitch Editor</a>.</li>
 </ol>
 <h3 id="v3-creative">Creative AI</h3>
 <ul>
-<li><strong>ACE-Step 1.5 Vocal-to-BGM</strong>. Выберите сухой хук длиной до 30 секунд и заполните <strong>Style prompt</strong>, например <code>dark trap, sparse piano, deep 808</code>. BPM берётся из Beat Finder. Тональность можно выбрать через <strong>Root</strong> и <strong>Scale</strong>, <strong>From Beat/HUD</strong> или <strong>Auto</strong>. Можно добавить текст в <strong>Lyrics (optional)</strong>. Нажмите <strong>Run Creative AI</strong>. При наличии весов Turbo использует хук как условие по времени и гармонии и создаёт <code>background_music.wav</code>. Проверьте вступления и ритм по фразам перед переносом в Logic.</li>
+<li><strong>ACE-Step 1.5 Vocal-to-BGM</strong>. Выберите сухой хук длиной до 30 секунд и заполните <strong>Style prompt</strong>, например <code>dark trap, sparse piano, deep 808</code>. BPM берётся из Beat Finder. Тональность можно выбрать через <strong>Тоника</strong> и <strong>Лад</strong>, <strong>Из Beat Finder / HUD</strong> или <strong>Определить Key</strong>. Можно добавить текст в <strong>Lyrics (optional)</strong>. Нажмите <strong>Run Creative AI</strong>. При наличии весов Turbo использует хук как условие по времени и гармонии и создаёт <code>background_music.wav</code>. Проверьте вступления и ритм по фразам перед переносом в Logic.</li>
 <li><strong>SAM-Audio</strong>. Введите короткое описание звука в <strong>Sound to separate</strong>, например <code>hand claps</code>. Выберите <strong>Isolate sound</strong> для выделения цели или <strong>Remove sound</strong> для её удаления. В папке результата доступны <code>target.wav</code> и <code>residual.wav</code> при наличии совместимого MLX-профиля. Условия SAM License относят этот профиль к Personal/Camp. <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/studio_worker/creative_ai/README.md">Модели и подготовка Creative AI</a>.</li>
 </ul>
 <p>Чтобы заранее загрузить закреплённые веса Vocal-to-BGM на SSD, выполните из корня репозитория.</p>
@@ -515,7 +537,7 @@ PYTHONPATH=&quot;$PWD/Worker&quot; &quot;$STUDIOHUB_SSD_ROOT/.venv/bin/python&qu
 <ol>
 <li>Откройте подписанный <strong>StudioHub.app</strong>. В <strong>Settings → AUv3 Vocal Strip (Logic Pro)</strong> нажмите <strong>Refresh Status</strong>. В микшере Logic (<strong>X</strong>) откройте слот <strong>Audio FX → Audio Units → StudioHub → Vocal Strip</strong>. При ошибке проверки в <strong>Logic Pro → Settings → Plug-In Manager</strong> выберите только <strong>StudioHub: Vocal Strip</strong> и нажмите <strong>Reset &amp; Rescan Selection</strong>. Идентификатор Vocal Strip для диагностики — <code>aufx / STVS / STHB</code>. <a href="https://support.apple.com/guide/logicpro/lgcp9e26ef17/mac">Plug-In Manager в Logic Pro</a>.</li>
 <li>Для сатурации нажмите <strong>Import .nam…</strong> в настройках StudioHub. Поддерживаются моно WaveNet A1/A2 до 16 МиБ и с lookback до 32 768 сэмплов. Файл попадает в <code>nam_profiles/</code> общего контейнера. Заново вставьте <strong>Vocal Strip</strong> и выберите файл в <strong>NAM Profile</strong>. Настройте drive через <strong>Input Gain</strong>, затем сравняйте громкость через <strong>Output Gain</strong>. На стереоканале одна модель применяется независимо к каждому каналу. <a href="https://github.com/antelope23/StudioHub/blob/main/Packages/StudioVocalDSP/README.md">Совместимость .nam</a>.</li>
-<li>В <strong>Mix &amp; Vocal Matcher</strong> выберите <strong>Vocal Chain (DiffVox)</strong> для лида или <strong>Mastering (46-param White-Box)</strong> для полного микса. Укажите исходник и <strong>Reference WAV</strong>, затем нажмите <strong>Match Reference</strong>. Для мастеринга используйте сопоставимые 15–30-секундные участки. Если AFx-Rep ещё отсутствует на SSD, поместите закреплённый <code>afx-rep.ckpt</code> в <code>models/mix_matcher/</code>. Обоим режимам для эталонного предпросмотра нужен <code>studio-preset-render-cli</code>. <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/studio_worker/mix_matcher/afx-rep.manifest.json">Ревизия и контрольная сумма AFx-Rep</a>.</li>
+<li>В <strong>Mix &amp; Vocal Matcher</strong> выберите <strong>Vocal Chain (DiffVox)</strong> для лида или <strong>Mastering (46-param White-Box)</strong> для полного микса. Укажите исходник и <strong>Аудиореференс</strong>, затем нажмите <strong>Match Reference</strong>. Для мастеринга используйте сопоставимые 15–30-секундные участки. Если AFx-Rep ещё отсутствует на SSD, поместите закреплённый <code>afx-rep.ckpt</code> в <code>models/mix_matcher/</code>. Обоим режимам для эталонного предпросмотра нужен <code>studio-preset-render-cli</code>. <a href="https://github.com/antelope23/StudioHub/blob/main/Worker/studio_worker/mix_matcher/afx-rep.manifest.json">Ревизия и контрольная сумма AFx-Rep</a>.</li>
 <li>Нажмите <strong>Save Preset to AUv3</strong>. Валидированный <code>StudioHubPresetJSON</code> версии <code>1</code> копируется из результата на SSD в <code>~/Library/Group Containers/&lt;TeamID&gt;.com.studiohub.shared/vocal_presets/&lt;id&gt;.json</code> для <strong>Vocal Chain</strong> или <code>~/Library/Group Containers/&lt;TeamID&gt;.com.studiohub.shared/presets/&lt;id&gt;.json</code> для <strong>Mastering</strong>. <code>&lt;TeamID&gt;</code> соответствует вашей Personal Team. После импорта заново вставьте Vocal Strip и выберите имя в <strong>White-Box Preset</strong>. <strong>Manual</strong> возвращает ручную цепь Vocal Strip.</li>
 </ol>
 <p>Откройте <strong>Fitted Parameters &amp; Measurements</strong>, чтобы увидеть параметры подгонки и замеры эталонного рендера, включая полную 46-параметрическую модель мастеринга. <strong>AUv3 Preset Parameters</strong> показывает JSON, который будет загружен в плагин. Сравните LUFS и true peak предпросмотра с референсом.</p>

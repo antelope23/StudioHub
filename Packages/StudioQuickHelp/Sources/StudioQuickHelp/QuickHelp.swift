@@ -17,7 +17,7 @@ public final class QuickHelp {
 
     public init() {}
 
-    func enter(_ source: UUID, tip: QuickHelpTip) {
+    public func enter(_ source: UUID, tip: QuickHelpTip) {
         self.source = source
         self.tip = tip
     }
@@ -26,7 +26,7 @@ public final class QuickHelp {
         if self.source == source { self.tip = tip }
     }
 
-    func leave(_ source: UUID) {
+    public func leave(_ source: UUID) {
         guard self.source == source else { return }
         self.source = nil
         tip = nil

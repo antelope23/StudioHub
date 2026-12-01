@@ -116,24 +116,24 @@ struct SessionPassportExport {
         var lines = [
             "# \(markdownInline(passport.trackTitle))",
             "",
-            "- **Captured** \(passport.createdAt.formatted(.iso8601))",
+            "- **Дата сохранения** \(passport.createdAt.formatted(.iso8601))",
         ]
-        if let key = passport.key { lines.append("- **Key** \(markdownInline(key))") }
+        if let key = passport.key { lines.append("- **Тональность (Key)** \(markdownInline(key))") }
         let number = FloatingPointFormatStyle<Double>.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never)
-        if let bpm = passport.bpm { lines.append("- **Tempo** \(bpm.formatted(number)) BPM") }
-        if let rate = passport.sampleRate { lines.append("- **Sample rate** \(rate.formatted(number)) Hz") }
-        if !passport.micModel.isEmpty { lines.append("- **Microphone** \(markdownInline(passport.micModel))") }
-        if !passport.preampGain.isEmpty { lines.append("- **Preamp gain** \(markdownInline(passport.preampGain))") }
+        if let bpm = passport.bpm { lines.append("- **Темп** \(bpm.formatted(number)) BPM") }
+        if let rate = passport.sampleRate { lines.append("- **Частота дискретизации** \(rate.formatted(number)) Гц") }
+        if !passport.micModel.isEmpty { lines.append("- **Микрофон** \(markdownInline(passport.micModel))") }
+        if !passport.preampGain.isEmpty { lines.append("- **Гейн предусилителя** \(markdownInline(passport.preampGain))") }
 
         for (heading, notes) in [
-            ("UAD chain", passport.uadChainNotes),
-            ("DAW chain", passport.dawChainNotes),
-            ("Delivery notes", passport.deliveryNotes),
+            ("Цепочка UAD", passport.uadChainNotes),
+            ("Цепочка в DAW", passport.dawChainNotes),
+            ("Заметки по сдаче", passport.deliveryNotes),
         ] where !notes.isEmpty {
             lines += ["", "## \(heading)", "", notes]
         }
-        if let lyrics = passport.linkedLyricsFilename { lines += ["", "[Lyrics](\(lyrics))"] }
-        if let screenshot = passport.screenshotFilename { lines += ["", "![Chain screenshot](\(screenshot))"] }
+        if let lyrics = passport.linkedLyricsFilename { lines += ["", "[Текст сессии](\(lyrics))"] }
+        if let screenshot = passport.screenshotFilename { lines += ["", "![Снимок цепочки плагинов](\(screenshot))"] }
         return lines.joined(separator: "\n") + "\n"
     }
 

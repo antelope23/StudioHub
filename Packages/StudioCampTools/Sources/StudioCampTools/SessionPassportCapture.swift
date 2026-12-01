@@ -33,11 +33,11 @@ public enum SessionPassportCaptureError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .permissionDenied:
-            "Allow StudioHub in System Settings → Privacy & Security → Screen & System Audio Recording, then refresh the window list."
+            "Разрешите StudioHub запись экрана в разделе «Системные настройки → Конфиденциальность и безопасность → Запись экрана и системного аудио». Затем обновите список окон."
         case .windowUnavailable:
-            "The selected window is unavailable. Restore it and refresh the window list, or choose another window."
+            "Выбранное окно недоступно. Откройте его и обновите список или выберите другое окно."
         case .screenshotEncodingFailed:
-            "The window screenshot could not be encoded as PNG."
+            "Не удалось сохранить снимок окна в PNG."
         }
     }
 }
@@ -58,7 +58,7 @@ public struct ScreenCaptureKitWindowCaptureService: SessionPassportWindowCapturi
             return SessionPassportWindow(
                 id: window.windowID, processID: application.processID,
                 applicationName: application.applicationName.isEmpty ? application.bundleIdentifier : application.applicationName,
-                title: title.isEmpty ? "Untitled window (\(window.windowID))" : title
+                title: title.isEmpty ? "Окно без названия (\(window.windowID))" : title
             )
         }.sorted {
             let lhs = "\($0.applicationName) \($0.title)"

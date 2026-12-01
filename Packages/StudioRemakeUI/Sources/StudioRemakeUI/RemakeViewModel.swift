@@ -1,11 +1,7 @@
 import Combine
 import Foundation
+import StudioMLBridge
 import UniformTypeIdentifiers
-
-public enum RemakeHookBars: Int, CaseIterable, Sendable {
-    case eight = 8
-    case sixteen = 16
-}
 
 public struct RemakeRequestConfig: Equatable, Sendable {
     public let sourceURL: URL
@@ -13,22 +9,27 @@ public struct RemakeRequestConfig: Equatable, Sendable {
     public let dawTarget: DAWTargetMode
     /// A nil value lets the builder choose the hook length.
     public let hookBars: RemakeHookBars?
+    public let metadata: RemakeSourceMetadata?
 
-    public init(sourceURL: URL, scope: RemakeScope, dawTarget: DAWTargetMode, hookBars: RemakeHookBars? = nil) {
+    public init(sourceURL: URL, scope: RemakeScope, dawTarget: DAWTargetMode, hookBars: RemakeHookBars? = nil,
+                metadata: RemakeSourceMetadata? = nil) {
         self.sourceURL = sourceURL
         self.scope = scope
         self.dawTarget = dawTarget
         self.hookBars = scope == .hookLoop ? hookBars : nil
+        self.metadata = metadata
     }
 }
 
 public struct RemakeBuildProgress: Equatable, Sendable {
     public let fractionCompleted: Double?
     public let estimatedTimeRemaining: TimeInterval?
+    public let status: String?
 
-    public init(fractionCompleted: Double? = nil, estimatedTimeRemaining: TimeInterval? = nil) {
+    public init(fractionCompleted: Double? = nil, estimatedTimeRemaining: TimeInterval? = nil, status: String? = nil) {
         self.fractionCompleted = fractionCompleted.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
         self.estimatedTimeRemaining = estimatedTimeRemaining.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        self.status = status
     }
 }
 
@@ -42,6 +43,7 @@ public typealias RemakeBuildHandler = @Sendable (
 @MainActor
 public final class RemakeViewModel: ObservableObject {
     @Published public private(set) var sourceURL: URL?
+    @Published public private(set) var sourceMetadata: RemakeSourceMetadata?
     @Published public var scope: RemakeScope
     @Published public var dawTarget: DAWTargetMode
     @Published public var hookBars: RemakeHookBars?
@@ -54,6 +56,7 @@ public final class RemakeViewModel: ObservableObject {
     private let build: RemakeBuildHandler
     private var buildTask: Task<Void, Never>?
     private var buildID: UUID?
+    private var acceptsBuildResult = true
 
     public init(
         sourceURL: URL? = nil,
@@ -75,25 +78,31 @@ public final class RemakeViewModel: ObservableObject {
 
     public var canBuild: Bool { sourceURL != nil && !isBuilding }
 
-    public func selectSource(_ url: URL) {
-        guard !isBuilding else { return }
+    @discardableResult
+    public func selectSource(_ url: URL, metadata: RemakeSourceMetadata? = nil) -> Bool {
+        guard !isBuilding else { return false }
         guard url.isFileURL,
               let values = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey]),
               values.isRegularFile == true,
               (values.contentType ?? UTType(filenameExtension: url.pathExtension))?.conforms(to: .audio) == true else {
             errorMessage = "Выберите доступный локальный аудиофайл."
-            return
+            return false
         }
+        if sourceURL != url { clearResult() }
         sourceURL = url
+        sourceMetadata = metadata
         errorMessage = nil
+        return true
     }
 
     public func startBuild() {
         guard canBuild, let sourceURL else { return }
-        let request = RemakeRequestConfig(sourceURL: sourceURL, scope: scope, dawTarget: dawTarget, hookBars: hookBars)
+        let request = RemakeRequestConfig(sourceURL: sourceURL, scope: scope, dawTarget: dawTarget, hookBars: hookBars,
+                                          metadata: sourceMetadata)
         let id = UUID()
         let startedAt = ContinuousClock.now
         buildID = id
+        acceptsBuildResult = true
         isBuilding = true
         progress = RemakeBuildProgress()
         errorMessage = nil
@@ -120,6 +129,13 @@ public final class RemakeViewModel: ObservableObject {
         buildTask?.cancel()
     }
 
+    public func waitForBuild() async { await buildTask?.value }
+
+    public func clearResult() {
+        acceptsBuildResult = false
+        manifest = nil
+    }
+
     func reportInputError(_ message: String) {
         if !isBuilding { errorMessage = message }
     }
@@ -129,7 +145,8 @@ public final class RemakeViewModel: ObservableObject {
         if update.estimatedTimeRemaining == nil, let fraction = update.fractionCompleted, fraction > 0 {
             let elapsed = startedAt.duration(to: .now).components
             let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-            progress = RemakeBuildProgress(fractionCompleted: fraction, estimatedTimeRemaining: seconds * (1 - fraction) / fraction)
+            progress = RemakeBuildProgress(fractionCompleted: fraction, estimatedTimeRemaining: seconds * (1 - fraction) / fraction,
+                                           status: update.status)
         } else {
             progress = update
         }
@@ -138,7 +155,7 @@ public final class RemakeViewModel: ObservableObject {
     private func finish(_ id: UUID, manifest: RemakeManifest? = nil, message: String? = nil) {
         guard buildID == id else { return }
         if !isCancelling {
-            if let manifest { self.manifest = manifest }
+            if acceptsBuildResult, let manifest { self.manifest = manifest }
             errorMessage = message
         }
         buildTask = nil

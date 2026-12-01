@@ -16,7 +16,7 @@ ROUTES = {
     "vocal_rescue": "suno_rescue", "suno_rescue": "suno_rescue",
     "auto_aligner": "vocal_align", "vocal_align": "vocal_align",
     "voice_lab": "voice_lab", "mix_matcher": "mix_matcher", "creative_ai": "creative_ai",
-    "pitch_editor": "release3.pitch_editor",
+    "pitch_editor": "release3.pitch_editor", "daw_remake": "daw_remake",
 }
 
 
@@ -120,9 +120,20 @@ def _remove(ssd, directory):
     shutil.rmtree(directory, ignore_errors=True)
 
 
-def run_job(raw_request, ssd, emit, check_cancelled, *, supervise_disk=False):
+def run_job(raw_request, ssd, emit, check_cancelled, *, supervise_disk=False, on_remake_result=None):
     request = _parse(raw_request)
     check_cancelled()
+    if request.module == "daw_remake":
+        # The manifest and the MIDI/WAV kit need to be published in one rename.
+        from ..daw_remake import result_payload, run_remake
+
+        def publish(path):
+            on_remake_result(result_payload(path))
+
+        manifest = run_remake(request.input, options=request.options, ssd=ssd, emit=emit,
+                              check_cancelled=check_cancelled, supervise_disk=supervise_disk,
+                              on_publish=publish if on_remake_result is not None else None)
+        return result_payload(manifest) if on_remake_result is None else None
     with ssd.temporary_workspace():
         return _run_job(request, ssd, emit, check_cancelled, supervise_disk=supervise_disk)
 

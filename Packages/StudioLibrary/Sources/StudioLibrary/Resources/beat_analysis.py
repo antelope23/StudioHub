@@ -1,10 +1,12 @@
 """Beat analysis entry point for the SSD Python environment."""
 
+import fcntl
 import gc
 from importlib import import_module
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 
 
@@ -156,19 +158,31 @@ def main():
             print(json.dumps({"type": "analysis", "audio": audio_metadata(source)}, allow_nan=False),
                   file=events)
             return
-        import mlx.core as mx
-
-        mx.set_cache_limit(0)
+        root = Path(os.environ["STUDIOHUB_SSD_ROOT"])
+        # The worker's model gate also holds this SSD-wide lock. A separate
+        # command-line render can run alongside the host's scheduling queue.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        lock = os.open(root / ".studiohub-inference.lock", flags, 0o600)
         try:
-            if stage == "demix":
-                demix(source)
-            elif stage == "structure":
-                structure(source, options)
-            else:
-                raise ValueError("Unknown analysis stage")
+            info = os.fstat(lock)
+            if not stat.S_ISREG(info.st_mode) or info.st_dev != root.stat().st_dev:
+                raise ValueError("Invalid StudioHub inference lock.")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            import mlx.core as mx
+
+            mx.set_cache_limit(0)
+            try:
+                if stage == "demix":
+                    demix(source)
+                elif stage == "structure":
+                    structure(source, options)
+                else:
+                    raise ValueError("Unknown analysis stage")
+            finally:
+                mx.clear_cache()
+                gc.collect()
         finally:
-            mx.clear_cache()
-            gc.collect()
+            os.close(lock)
 
 
 if __name__ == "__main__":

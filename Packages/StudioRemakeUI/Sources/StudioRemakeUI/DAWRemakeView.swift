@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+public typealias RemakeHoverHelp = @MainActor (UUID, (title: String, advice: String)?) -> Void
+
 @MainActor
 public struct DAWRemakeView: View {
     @ObservedObject private var viewModel: RemakeViewModel
@@ -14,19 +16,22 @@ public struct DAWRemakeView: View {
     private let onVocalToSunoRescue: ((URL) -> Void)?
     private let onVocalToVoiceAndChoirLab: ((URL) -> Void)?
     private let onOriginalToMixMatcher: ((URL) -> Void)?
-    private let onHoverHelp: ((String, String) -> Void)?
+    private let onHoverHelp: RemakeHoverHelp?
+    private let buildUnavailable: String?
 
-    /// Quick Help receives a short title and an instruction in the UI's language.
+    /// Quick Help receives a control ID and its tip. A nil tip ends that control's hover.
     public init(
         viewModel: RemakeViewModel,
         auditionPlayer: RemakeChipAuditionPlayer? = nil,
+        buildUnavailable: String? = nil,
         onVocalToSunoRescue: ((URL) -> Void)? = nil,
         onVocalToVoiceAndChoirLab: ((URL) -> Void)? = nil,
         onOriginalToMixMatcher: ((URL) -> Void)? = nil,
-        onHoverHelp: ((String, String) -> Void)? = nil
+        onHoverHelp: RemakeHoverHelp? = nil
     ) {
         self.viewModel = viewModel
         _player = StateObject(wrappedValue: auditionPlayer ?? RemakeChipAuditionPlayer())
+        self.buildUnavailable = buildUnavailable
         self.onVocalToSunoRescue = onVocalToSunoRescue
         self.onVocalToVoiceAndChoirLab = onVocalToVoiceAndChoirLab
         self.onOriginalToMixMatcher = onOriginalToMixMatcher
@@ -36,9 +41,6 @@ public struct DAWRemakeView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("DAW Remake · Перебивка")
-                    .font(.system(size: 26, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
                 launchSection
                 if let manifest = viewModel.manifest {
                     projectCard(manifest)
@@ -66,6 +68,7 @@ public struct DAWRemakeView: View {
         .onChange(of: viewModel.manifest) {
             chordsCopied = false
             player.stop()
+            if viewModel.manifest == nil { palette.close() }
         }
         .onChange(of: viewModel.dawTarget) { _, target in
             if let active = player.activeChipID, let manifest = viewModel.manifest,
@@ -105,8 +108,11 @@ public struct DAWRemakeView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(RemakeStyle.action)
                 .controlSize(.large)
-                .disabled(!viewModel.canBuild)
+                .disabled(!viewModel.canBuild || buildUnavailable != nil)
                 .remakeHelp("Собрать Remake Kit", "Подготовьте MIDI, аудиогиды и ваншоты из выбранного аудио.", onHoverHelp)
+                if let buildUnavailable {
+                    Text(buildUnavailable).font(.callout).foregroundStyle(.secondary)
+                }
             }
             if let message = viewModel.errorMessage { errorLabel(message) }
         }
@@ -158,6 +164,13 @@ public struct DAWRemakeView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                if let metadata = viewModel.sourceMetadata, metadata.bpm != nil || metadata.key != nil {
+                    let bpm = metadata.bpm.map { "\($0.formatted(.number.precision(.fractionLength(0...2)))) BPM" }
+                    let key = metadata.key.map { "Key \($0)" }
+                    Text([bpm, key].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -173,12 +186,12 @@ public struct DAWRemakeView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Охват").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Picker("Охват", selection: $viewModel.scope) {
-                Text("Быстрый луп припева (8–16 тактов)").tag(RemakeScope.hookLoop)
+                Text("Быстрый луп припева").tag(RemakeScope.hookLoop)
                 Text("Весь трек").tag(RemakeScope.fullTrack)
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .remakeHelp("Охват", "Выберите луп припева на 8–16 тактов или перебивку всего трека.", onHoverHelp)
+            .remakeHelp("Охват", "Выберите луп припева или перебивку всего трека.", onHoverHelp)
 
             if viewModel.scope == .hookLoop {
                 Picker("Длина лупа", selection: $viewModel.hookBars) {
@@ -190,6 +203,13 @@ public struct DAWRemakeView: View {
                 .controlSize(.small)
                 .fixedSize()
                 .remakeHelp("Длина лупа", "Задайте 8 или 16 тактов либо доверьте выбор сборщику.", onHoverHelp)
+                if viewModel.hookBars == nil, let chorus = viewModel.sourceMetadata?.chorus {
+                    let start = Duration.seconds(chorus.startSeconds).formatted(.time(pattern: .minuteSecond))
+                    let end = Duration.seconds(chorus.endSeconds).formatted(.time(pattern: .minuteSecond))
+                    Text("Припев из Beat Finder · \(start)–\(end)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -234,7 +254,9 @@ public struct DAWRemakeView: View {
 
     private var progressTitle: String {
         if viewModel.isCancelling { return "Отмена сборки…" }
-        guard let remaining = viewModel.progress?.estimatedTimeRemaining else { return "Сборка… Оценка времени уточняется" }
+        guard let remaining = viewModel.progress?.estimatedTimeRemaining else {
+            return viewModel.progress?.status ?? "Сборка… Оценка времени уточняется"
+        }
         let seconds = min(remaining.rounded(.up), 359_999)
         let pattern: Duration.TimeFormatStyle.Pattern = seconds >= 3_600 ? .hourMinuteSecond : .minuteSecond
         return "Осталось ≈ \(Duration.seconds(seconds).formatted(.time(pattern: pattern)))"
@@ -314,11 +336,11 @@ public struct DAWRemakeView: View {
     @ViewBuilder
     private func bridgeActions(_ manifest: RemakeManifest) -> some View {
         bridgeButton("Вокал → Suno Rescue", url: manifest.vocalBridgeURL, action: onVocalToSunoRescue,
-                     help: "Передайте выделенный вокал в Suno Rescue.")
+                     help: "Откройте выровненный вокал с BPM и Key для очистки.")
         bridgeButton("Вокал → Voice & Choir Lab", url: manifest.vocalBridgeURL, action: onVocalToVoiceAndChoirLab,
-                     help: "Передайте выделенный вокал в Voice & Choir Lab.")
-        bridgeButton("Оригинал → Mix Matcher (AUv3)", url: manifest.sourceURL, action: onOriginalToMixMatcher,
-                     help: "Передайте исходный трек как референс для Mix Matcher.")
+                     help: "Откройте выровненный вокал с BPM и Key для смены тембра или построения хора.")
+        bridgeButton("Оригинал → Mix & Vocal Matcher", url: manifest.sourceURL, action: onOriginalToMixMatcher,
+                     help: "Подставьте исходный трек как референс для подбора обработки микса.")
     }
 
     private func bridgeButton(_ title: String, url: URL?, action: ((URL) -> Void)?, help: String) -> some View {

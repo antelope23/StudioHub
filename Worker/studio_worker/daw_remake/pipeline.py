@@ -5,8 +5,9 @@ import os
 import shutil
 import sys
 import tempfile
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 import soundfile as sf
@@ -32,7 +33,7 @@ _CONTEXT_FRAMES = round(0.35 * SAMPLE_RATE)
 _PERCUSSION_HITS = "perc_hits.json"
 _PROGRESS = {"decode": 0.03, "roformer": 0.26, "convert": 0.32, "drumsep": 0.48,
              "beat_grid": 0.13, "harmonix": 0.51, "swiftf0": 0.62, "basic_pitch": 0.72,
-             "stretch": 0.88}
+             "export": 0.80, "stretch": 0.88}
 
 
 def _options(options):
@@ -52,7 +53,13 @@ def _options(options):
             values[label] = []
         if not isinstance(values[label], (list, tuple)):
             raise ValueError(f"{label} must be an array.")
-    parse_segments(values["segments"])
+    segments = parse_segments(values["segments"])
+    use_chorus = options.get("use_chorus_range", False)
+    if type(use_chorus) is not bool:
+        raise ValueError("use_chorus_range must be a boolean.")
+    values["chorus_range"] = None
+    if use_chorus:
+        values["chorus_range"] = next((segment for segment in segments if segment.label.casefold() == "chorus"), None)
     key = options.get("key", audio.get("musicalKey", meta.get("musicalKey")))
     values["key"] = key_label(key) if key is not None else None
     values["scope"] = options.get("scope", "hook_loop")
@@ -76,20 +83,18 @@ def _model_identity(model, check):
 
 def _predict(runner, catalog, spec, stage, resolved, source, output):
     output.mkdir()
-    with runner.ssd.model_stage_lock(runner.check):
-        model = catalog.materialize(resolved)
-        if model.converted is not None and not model.converted.is_file():
-            converted = output / "converted.safetensors"
-            runner.model_stage("convert", {"weights": str(model.weights), "config": str(model.config),
-                                           "architecture": model.model.architecture,
-                                           "output": str(converted)}, output)
-            converted.replace(runner.ssd.path(model.converted))
-        window = spec["mdx23c_max_window_frames"] if model.model.architecture == "mdx23c" else spec["roformer_max_window_frames"]
-        runner.model_stage(stage, {"id": model.model.id, "architecture": model.model.architecture,
-                                   "backend": model.model.backend, "weights": str(model.inference_weights),
-                                   "config": str(model.config), "input": str(source), "output": str(output),
-                                   "stems": None, "max_frames": window,
-                                   "materialize_mdx_blocks": spec["mdx23c_materialize_blocks"]}, output)
+    model = catalog.materialize(resolved)
+    if model.converted is not None and not model.converted.is_file():
+        converted = output / "converted.safetensors"
+        runner.stage("convert", {"weights": str(model.weights), "config": str(model.config),
+                                "architecture": model.model.architecture, "output": str(converted)}, output, model=True)
+        converted.replace(runner.ssd.path(model.converted))
+    window = spec["mdx23c_max_window_frames"] if model.model.architecture == "mdx23c" else spec["roformer_max_window_frames"]
+    runner.stage(stage, {"id": model.model.id, "architecture": model.model.architecture,
+                         "backend": model.model.backend, "weights": str(model.inference_weights),
+                         "config": str(model.config), "input": str(source), "output": str(output),
+                         "stems": None, "max_frames": window,
+                         "materialize_mdx_blocks": spec["mdx23c_materialize_blocks"]}, output, model=True)
     return {path.stem: path for path in output.glob("*.wav")}
 
 
@@ -153,6 +158,12 @@ def _grid(runner, mix, work, options, duration, *, stems=None, emit):
     beats = options["beats"]
     downbeats = options["downbeats"]
     sections = options["segments"]
+    start, end = options["start_sec"], options["end_sec"]
+    chorus = options["chorus_range"]
+    if (scope == "hook_loop" and options["bars"] is None and start is None and end is None
+            and chorus is not None and chorus.start < duration):
+        # Harmonix can round the last segment up to its next frame boundary.
+        start, end = chorus.start, min(chorus.end, duration)
     # Reuse the full-track separation as the input to the existing single-fold
     # analyzer. Four external stems bypass its Demucs model entirely.
     origin = options["beat_offset"]
@@ -183,7 +194,7 @@ def _grid(runner, mix, work, options, duration, *, stems=None, emit):
 
     need_track = not beats
     energy = ()
-    if need_track or (scope == "hook_loop" and options["start_sec"] is None):
+    if need_track or (scope == "hook_loop" and start is None):
         result = work / "beats.json"
         runner.stage("beat_grid", {"source": str(mix), "output": str(result), "track": need_track,
                                   "bpm": options["bpm"], "beat_offset": options["beat_offset"]}, work)
@@ -196,8 +207,8 @@ def _grid(runner, mix, work, options, duration, *, stems=None, emit):
         emit({"event": "warning", "code": "estimated_grid",
               "message": "Beat tracking did not find a reliable grid. Using the BPM hint or 120 BPM."})
     return select_grid(duration=duration, scope=scope, beats=beats, downbeats=downbeats,
-                       segments=sections, energy=energy,
-                       **{name: options[name] for name in ("bpm", "bpm_step", "bars", "start_sec", "end_sec", "beat_offset")})
+                       segments=sections, energy=energy, start_sec=start, end_sec=end,
+                       **{name: options[name] for name in ("bpm", "bpm_step", "bars", "beat_offset")})
 
 
 def _guides(runner, grid, clips, work, output):
@@ -315,6 +326,7 @@ def _run(source, options, runner, work, destination, emit):
     bass_notes, root = bass_part(bass, grid, key)
     hits = drum_hits(clips, percussion=_cached_percussion(stems["perc"], runner.ssd, start, stop))
     parts = {"bass_808": bass_notes, "chords": chords, "melody": melody, **drum_parts(hits, grid)}
+    runner.report("export")
     output = work / "publish"
     output.mkdir()
     midi = write_midi(output, grid, key, parts)
@@ -328,8 +340,9 @@ def _run(source, options, runner, work, destination, emit):
     return destination / name
 
 
-def run_remake(source, *, options=None, ssd=None, emit=lambda _: None, check_cancelled=lambda: None):
-    """Return the published manifest path. A supplied SSD is owned by the caller."""
+def run_remake(source, *, options=None, ssd=None, emit=lambda _: None, check_cancelled=lambda: None,
+               supervise_disk=None, on_publish=None):
+    """Return the published manifest path. A supplied SSD may already be supervised."""
     source = Path(source).expanduser().resolve(strict=True)
     if not source.is_file():
         raise ValueError("DAW Remake input must be an audio file.")
@@ -339,7 +352,8 @@ def run_remake(source, *, options=None, ssd=None, emit=lambda _: None, check_can
     if managed:
         ssd.path(Path(sys.executable).resolve(strict=True))
         ssd.path(Path(sys.prefix).resolve(strict=True))
-    with ssd.temporary_workspace(), (supervise(ssd) if managed else nullcontext()) as supervisor:
+    supervise_disk = managed if supervise_disk is None else supervise_disk
+    with ssd.temporary_workspace(), (supervise(ssd) if supervise_disk else nullcontext()) as supervisor:
         def checkpoint():
             check_cancelled()
             try:
@@ -350,18 +364,38 @@ def run_remake(source, *, options=None, ssd=None, emit=lambda _: None, check_can
             except (OSError, RuntimeError, ValueError) as exc:
                 raise RemakeError("ssd_unavailable", str(exc)) from exc
 
-        progress = 0.0
+        emit({"event": "progress", "stage": "daw_remake.waiting_for_ssd", "progress": 0.0})
+        with ssd.model_stage_lock(checkpoint):
+            started = monotonic()
+            progress = 0.0
 
-        def report(stage, peak):
-            nonlocal progress
-            progress = max(progress, _PROGRESS[stage])
-            emit({"event": "progress", "stage": f"daw_remake.{stage}", "progress": progress, "peak_bytes": peak})
+            def report(stage, peak=None):
+                nonlocal progress
+                progress = max(progress, _PROGRESS[stage])
+                event = {"event": "progress", "stage": f"daw_remake.{stage}", "progress": progress,
+                         "eta_sec": (monotonic() - started) * (1 - progress) / progress}
+                if peak is not None:
+                    event["peak_bytes"] = peak
+                emit(event)
 
-        jobs = ssd.path("tmp/daw_remake")
-        outputs = ssd.path("outputs/daw_remake")
-        jobs.mkdir(parents=True, exist_ok=True)
-        outputs.mkdir(parents=True, exist_ok=True)
-        destination = ssd.path(outputs / str(uuid4()))
-        runner = StageRunner(ssd, checkpoint, lambda: daw_input_active(supervisor), report)
-        with tempfile.TemporaryDirectory(prefix="remake-", dir=jobs) as directory:
-            return _run(source, options, runner, Path(directory), destination, emit)
+            emit({"event": "progress", "stage": "daw_remake.preparing", "progress": 0.0})
+            jobs = ssd.path("tmp/daw_remake")
+            outputs = ssd.path("outputs/daw_remake")
+            jobs.mkdir(parents=True, exist_ok=True)
+            outputs.mkdir(parents=True, exist_ok=True)
+            destination = ssd.path(outputs / str(uuid4()))
+            runner = StageRunner(ssd, checkpoint, lambda: daw_input_active(supervisor), report)
+            manifest = None
+            try:
+                with tempfile.TemporaryDirectory(prefix="remake-", dir=jobs) as directory:
+                    manifest = _run(source, options, runner, Path(directory), destination, emit)
+                checkpoint()
+                # The terminal result commits the kit before releasing the SSD lock.
+                if on_publish is not None:
+                    on_publish(manifest)
+            except Exception:
+                if manifest is not None:
+                    with suppress(OSError, ValueError):
+                        shutil.rmtree(ssd.path(destination))
+                raise
+            return manifest

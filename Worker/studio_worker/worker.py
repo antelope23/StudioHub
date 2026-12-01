@@ -1,4 +1,4 @@
-"""Serve legacy and Release 3 requests as NDJSON."""
+"""Serve Stem Studio, Vocal & Mix Lab and DAW Remake requests as NDJSON."""
 
 import json
 import os
@@ -194,11 +194,12 @@ def _destination(ssd, requested, track, preset):
     return ssd.path(path)
 
 
-def run_job(request, ssd, emit, *, check_cancelled=lambda: None, supervise_v3=False):
+def run_job(request, ssd, emit, *, check_cancelled=lambda: None, supervise_v3=False, on_remake_result=None):
     if isinstance(request, dict) and request.get("action") == "v3":
         from .release3.router import run_job as run_v3_job
 
-        return run_v3_job(request, ssd, emit, check_cancelled, supervise_disk=supervise_v3)
+        return run_v3_job(request, ssd, emit, check_cancelled, supervise_disk=supervise_v3,
+                          on_remake_result=on_remake_result)
     if not isinstance(request, dict) or not isinstance(request.get("input"), str) or not request["input"]:
         raise ValueError("Request must include an input audio path.")
     track = Path(request["input"]).expanduser()
@@ -350,6 +351,9 @@ def serve(requests, protocol, ssd, cancellation=None, *, supervise_v3=False):
         def emit(event):
             print(json.dumps({**event, **envelope}, allow_nan=False), file=protocol, flush=True)
 
+        def finish(result):
+            emit({"event": "result", "progress": 1.0, **result})
+
         try:
             request = json.loads(line)
             if isinstance(request, dict):
@@ -361,8 +365,10 @@ def serve(requests, protocol, ssd, cancellation=None, *, supervise_v3=False):
                 if request_id is not None and not isinstance(request_id, str):
                     raise ValueError("id must be a string.")
                 envelope["id"] = request_id
-            result = run_job(request, ssd, emit, check_cancelled=cancellation.check, supervise_v3=supervise_v3)
-            emit({"event": "result", "progress": 1.0, **result})
+            result = run_job(request, ssd, emit, check_cancelled=cancellation.check, supervise_v3=supervise_v3,
+                             on_remake_result=finish)
+            if result is not None:
+                finish(result)
         except Exception as exc:
             error = {"event": "error", "message": str(exc) or type(exc).__name__}
             if cancellation.active:

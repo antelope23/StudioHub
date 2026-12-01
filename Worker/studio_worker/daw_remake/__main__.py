@@ -5,7 +5,7 @@ import os
 import signal
 import sys
 
-from . import run_remake
+from . import result_payload, run_remake
 from .runtime import RemakeError
 
 
@@ -30,6 +30,9 @@ def main():
         def emit(event):
             print(json.dumps(envelope | event, ensure_ascii=False, allow_nan=False), file=protocol, flush=True)
 
+        def publish(path):
+            emit({"event": "result", "progress": 1.0, **result_payload(path)})
+
         try:
             request = json.loads(sys.stdin.readline())
             if not isinstance(request, dict) or not isinstance(request.get("id"), str) or not request["id"].strip():
@@ -40,11 +43,7 @@ def main():
             source = request.get("input")
             if not isinstance(source, str) or not os.path.isabs(source):
                 raise ValueError("input must be an absolute audio path.")
-            path = run_remake(source, options=request.get("options"), emit=emit, check_cancelled=check)
-            emit({"event": "result", "progress": 1.0, "output_dir": str(path.parent),
-                  "manifest_path": str(path), "artifacts": [
-                      {"role": "remake_manifest", "path": str(path), "media_type": "application/json"},
-                  ]})
+            run_remake(source, options=request.get("options"), emit=emit, check_cancelled=check, on_publish=publish)
         except Exception as exc:
             code = getattr(exc, "code", "memory_budget_exceeded" if isinstance(exc, MemoryError)
                            else "invalid_request" if isinstance(exc, (ValueError, FileNotFoundError)) else "stage_failed")

@@ -458,6 +458,12 @@ private struct BeatDetail: View {
                         .disabled(model.stem.isBusy)
                         .quickHelp("Добавляет бит в очередь разделения стемов.",
                                    "Для первой проверки выберите «Быстрое прослушивание» или Balanced.")
+                    Button("В DAW Remake", systemImage: "pianokeys") {
+                        Task { await model.sendToDAWRemake(track, segments: sections.map(\.segment)) }
+                    }
+                    .disabled(model.isRenderingRemake || track.isMissing)
+                    .quickHelp("Открывает перебивку с выбранным битом, BPM и Key.",
+                               "Если Beat Finder нашёл припев, его диапазон подставится в быстрый луп.")
                     Spacer()
                     Label("Перетащите в Logic", systemImage: "arrow.up.right.square")
                         .padding(6)

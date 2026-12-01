@@ -7,6 +7,7 @@ public enum WorkerV3Module: String, Codable, Sendable {
     case mixMatcher = "mix_matcher"
     case creativeAI = "creative_ai"
     case pitchEditor = "pitch_editor"
+    case dawRemake = "daw_remake"
 
     public init(from decoder: any Decoder) throws {
         let value = try decoder.singleValueContainer()
@@ -317,6 +318,7 @@ public enum WorkerV3Operation: Encodable, Sendable {
     case mixMatcher(MixMatcherOptions)
     case creativeAI(CreativeAIOptions)
     case pitchEditor(PitchNeuralBounceOptions)
+    case dawRemake(RemakeOptions)
 
     public var module: WorkerV3Module {
         switch self {
@@ -326,12 +328,13 @@ public enum WorkerV3Operation: Encodable, Sendable {
         case .mixMatcher: .mixMatcher
         case .creativeAI: .creativeAI
         case .pitchEditor: .pitchEditor
+        case .dawRemake: .dawRemake
         }
     }
 
     fileprivate var paths: [URL] {
         switch self {
-        case .sunoRescue, .creativeAI: []
+        case .sunoRescue, .creativeAI, .dawRemake: []
         case .voiceLab(let options): options.sourceURLs + options.fewShotInputs
         case .vocalAlign(let options): [options.reference] + options.backings
         case .mixMatcher(let options): [options.reference]
@@ -347,6 +350,7 @@ public enum WorkerV3Operation: Encodable, Sendable {
         case .mixMatcher(let options): try options.encode(to: encoder)
         case .creativeAI(let options): try options.encode(to: encoder)
         case .pitchEditor(let options): try options.encode(to: encoder)
+        case .dawRemake(let options): try options.encode(to: encoder)
         }
     }
 }

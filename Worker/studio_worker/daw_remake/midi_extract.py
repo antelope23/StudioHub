@@ -228,6 +228,13 @@ def harmonic_parts(notes, grid, key):
 def drum_hits(stems, *, percussion=None):
     hits = {stem: _hits(stem, stems[stem]) for stem in ("kick", "snare", "hihat")}
     hits["perc"] = _hits("perc", stems["perc"]) if percussion is None else percussion
+    # Gate bleed before MIDI velocity normalization. Use a separate relative
+    # threshold for each GM note so a strong tom cannot silence a quieter ride.
+    for stem, events in hits.items():
+        peaks = {}
+        for _, note, rms in events:
+            peaks[note] = max(peaks.get(note, 0), rms)
+        hits[stem] = [hit for hit in events if hit[2] >= max(0.006, 0.08 * peaks[hit[1]])]
     return hits
 
 

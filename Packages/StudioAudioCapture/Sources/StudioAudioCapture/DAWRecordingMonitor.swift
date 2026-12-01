@@ -30,6 +30,7 @@ extension CoreAudioHAL: DAWRecordingHAL {
 /// An input-monitored track also counts as active input to the HAL.
 public final class DAWRecordingMonitor: @unchecked Sendable {
     public static let logicBundleIdentifiers: Set<String> = ["com.apple.logic10", "com.apple.mobilelogic"]
+    public static let supportedBundleIdentifiers = logicBundleIdentifiers.union(["com.image-line.flstudio"])
 
     private static let systemProperties = [
         kAudioHardwarePropertyServiceRestarted,
@@ -53,7 +54,7 @@ public final class DAWRecordingMonitor: @unchecked Sendable {
     /// Supply the worker scheduler's recording pause reason. The callback runs on the
     /// monitor's control queue and fires once for each pause or resume transition.
     public convenience init(
-        dawBundleIdentifiers: Set<String> = DAWRecordingMonitor.logicBundleIdentifiers,
+        dawBundleIdentifiers: Set<String> = DAWRecordingMonitor.supportedBundleIdentifiers,
         setMLJobsPaused: @escaping @Sendable (Bool) -> Void
     ) {
         self.init(hal: CoreAudioHAL(), dawBundleIdentifiers: dawBundleIdentifiers,
@@ -62,7 +63,7 @@ public final class DAWRecordingMonitor: @unchecked Sendable {
 
     init(
         hal: any DAWRecordingHAL,
-        dawBundleIdentifiers: Set<String> = DAWRecordingMonitor.logicBundleIdentifiers,
+        dawBundleIdentifiers: Set<String> = DAWRecordingMonitor.supportedBundleIdentifiers,
         automaticallyPoll: Bool = false,
         setMLJobsPaused: @escaping @Sendable (Bool) -> Void
     ) {

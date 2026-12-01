@@ -84,6 +84,10 @@ final class BeatCatalog {
         }
     }
 
+    func reportUnavailableAudio(_ url: URL) {
+        notice = StudioNotice(text: "Не удалось открыть «\(url.lastPathComponent)» для DAW Remake.", isError: true)
+    }
+
     func changeHalfSpeed(_ enabled: Bool, track: BeatTrack) async -> BeatTrack? {
         guard let library, let id = track.id else { return nil }
         let generation = generation

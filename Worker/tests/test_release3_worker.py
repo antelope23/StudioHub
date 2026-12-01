@@ -53,6 +53,27 @@ def test_alignment_publishes_on_uuid_path_with_echoed_envelope(take, module):
     assert not list((ssd.root / "tmp/v3").iterdir())
 
 
+def test_matcher_decodes_a_compressed_remake_reference_on_the_ssd(take, monkeypatch):
+    from studio_worker.mix_matcher import job
+    from studio_worker.mix_matcher.budget import MatcherError
+
+    ssd, source = take
+    reference = source.with_suffix(".flac")
+    sf.write(reference, np.linspace(-.1, .1, 2304, dtype=np.float32), 48_000)
+
+    def inspect_reference(dry, decoded, _, **kwargs):
+        assert dry == source.resolve() and kwargs["scope"] == "mix"
+        assert Path(decoded).is_relative_to(ssd.root / "tmp/v3")
+        assert (sf.info(decoded).format, sf.info(decoded).samplerate, sf.info(decoded).channels) == ("WAV", 48_000, 1)
+        np.testing.assert_allclose(sf.read(decoded)[0], sf.read(reference)[0])
+        raise MatcherError("fixture", "Decoded reference received")
+
+    monkeypatch.setattr(job, "match_wavs", inspect_reference)
+    result, = serve(ssd, request(source, "mix_matcher", {"scope": "mix", "reference": str(reference)}))
+    assert result["code"] == "fixture"
+    assert not list((ssd.root / "tmp/v3").iterdir())
+
+
 @pytest.mark.parametrize("module", ["suno_rescue", "vocal_rescue", "voice_lab", "mix_matcher", "creative_ai", "pitch_editor"])
 def test_each_route_reports_its_validation_error(take, module):
     ssd, source = take

@@ -23,16 +23,49 @@ final class VocalMixLab {
         case cancelling = "Отмена"
     }
 
+    struct RemakeVocalMetadata: Equatable {
+        let input: URL
+        let bpm: Double
+        let key: PitchKey?
+
+        var readout: String {
+            [StudioReadout.bpm(bpm), key?.workerName.map { "Key \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
+
     var tool = Tool.suno
+    var sunoSettings = SunoRescueOptions()
+    var sunoInput: URL? {
+        didSet {
+            if oldValue != sunoInput {
+                if sunoRemakeMetadata != nil { sunoSettings.sourceIsVocals = false }
+                sunoRemakeMetadata = nil
+                results[.suno] = nil
+                notices[.suno] = nil
+            }
+        }
+    }
     var voiceInput: URL? {
         didSet {
             if oldValue != voiceInput {
+                voiceRemakeMetadata = nil
                 results[.voice] = nil
                 notices[.voice] = nil
                 audition.unload()
             }
         }
     }
+    var matcherReference: URL? {
+        didSet {
+            if oldValue != matcherReference {
+                results[.matcher] = nil
+                notices[.matcher] = nil
+            }
+        }
+    }
+    var matcherScope = StudioPresetScope.vocal
+    private(set) var sunoRemakeMetadata: RemakeVocalMetadata?
+    private(set) var voiceRemakeMetadata: RemakeVocalMetadata?
     var pitchSession: PitchEditorSession?
     var pitchNotice: StudioNotice?
     private(set) var activeTool: Tool?
@@ -49,8 +82,16 @@ final class VocalMixLab {
 
     var isBusy: Bool { activeTool != nil }
 
-    func sendDryLeadToVoiceLab(_ file: URL) {
+    func sendRemakeVocalToSuno(_ metadata: RemakeVocalMetadata) {
+        sunoInput = metadata.input
+        sunoRemakeMetadata = metadata
+        sunoSettings.sourceIsVocals = true
+        tool = .suno
+    }
+
+    func sendDryLeadToVoiceLab(_ file: URL, metadata: RemakeVocalMetadata? = nil) {
         voiceInput = file
+        voiceRemakeMetadata = metadata
         tool = .voice
     }
 
@@ -135,6 +176,8 @@ final class VocalMixLab {
 
     func clearSSDResults() {
         audition.unload()
+        if sunoRemakeMetadata != nil { sunoInput = nil }
+        if voiceRemakeMetadata != nil { voiceInput = nil }
         results.removeAll()
         if !isBusy { notices.removeAll() }
     }

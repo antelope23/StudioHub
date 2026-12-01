@@ -270,6 +270,67 @@ private func expectProgress(
     return progress
 }
 
+@Test(.timeLimit(.minutes(1))) func remakeBuildCancellationWaitsForWorkerExitAndReleasesAdmission() async throws {
+    let fixture = try WorkerFixture()
+    defer { fixture.remove() }
+    let bridge = fixture.bridge(script: #"""
+        IFS= read -r request
+        trap '/bin/sleep 0.1; touch "$1/finished"; exit 0' TERM
+        printf '%s\n' '{"id":"job","action":"v3","module":"daw_remake","event":"progress","stage":"daw_remake.swiftf0","progress":0.6,"eta_sec":12}'
+        while true; do /bin/sleep 0.1; done
+        """#)
+    let progress = AsyncStream<Double>.makeStream()
+    let render = Task {
+        try await bridge.buildRemake(input: fixture.request.input, options: .init(scope: .hookLoop), id: "job") { update in
+            if case .event(let event) = update, case .v3Progress(let value) = event.payload {
+                progress.continuation.yield(value.etaSeconds ?? 0)
+                progress.continuation.finish()
+            }
+        }
+    }
+    var updates = progress.stream.makeAsyncIterator()
+    #expect(await updates.next() == 12)
+    await #expect(throws: StudioMLBridgeError.busy) { try await bridge.start(fixture.renderRequest) }
+    render.cancel()
+    await #expect(throws: CancellationError.self) { try await render.value }
+    #expect(FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("finished").path))
+    #expect(bridge.queue.sync { bridge.allowsSSDUnmount("disk6s1") })
+}
+
+@Test(arguments: [true, false]) func remakeBuildValidatesManifestAndKitFiles(insideKit: Bool) async throws {
+    let fixture = try WorkerFixture()
+    defer { fixture.remove() }
+    let directory = fixture.directory.appending(path: "outputs/daw_remake/kit", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let master = directory.appending(path: "Master_ALL.mid")
+    let chip = (insideKit ? directory : fixture.directory).appending(path: "vocal_guide_bar1.wav")
+    for file in [master, chip] { try Data().write(to: file) }
+    let manifest = RemakeManifest(
+        trackTitle: "Луп", sourcePath: fixture.request.input.path, scope: .hookLoop, bpm: 142,
+        isVariableTempo: true, key: "G minor", barsCount: 8, downbeatOffsetSec: 2,
+        chordProgression: [], masterMIDIPath: master.path,
+        chips: [.init(id: "vocal_bar1", category: .audioGuide, role: .vocalBar1, label: "Вокал",
+                      subtitle: "WAV", filePath: chip.path, dawHint: .flStudio)], cacheHit: true, outputDir: directory.path
+    )
+    let manifestURL = directory.appending(path: "remake_manifest.json")
+    try JSONEncoder().encode(manifest).write(to: manifestURL)
+    let response: [String: Any] = [
+        "id": "job", "action": "v3", "module": "daw_remake", "event": "result", "progress": 1,
+        "output_dir": directory.path, "manifest_path": manifestURL.path,
+        "artifacts": [["role": "remake_manifest", "path": manifestURL.path, "media_type": "application/json"]],
+    ]
+    try JSONSerialization.data(withJSONObject: response).write(to: fixture.directory.appending(path: "result.json"))
+    let bridge = fixture.bridge(script: #"IFS= read -r request; cat "$1/result.json""#)
+    if insideKit {
+        let result = try await bridge.buildRemake(input: fixture.request.input, options: .init(scope: .hookLoop), id: "job")
+        #expect(result == manifest)
+    } else {
+        await #expect(throws: StudioMLBridgeError.invalidProtocol("V3 artifact is outside the published SSD job.")) {
+            try await bridge.buildRemake(input: fixture.request.input, options: .init(scope: .hookLoop), id: "job")
+        }
+    }
+}
+
 private struct WorkerFixture {
     let directory: URL
 

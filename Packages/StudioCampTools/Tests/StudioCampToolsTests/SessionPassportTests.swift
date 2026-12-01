@@ -42,7 +42,7 @@ import UniformTypeIdentifiers
     #expect(try String(contentsOf: fixture.export.appending(path: "lyrics.txt"), encoding: .utf8) == lyrics)
     let readme = try String(contentsOf: fixture.export.appending(path: "README.md"), encoding: .utf8)
     for item in ["Night Take", "Neumann U87", "+34 dB", "1176", "De-esser",
-                 "48000 Hz", "Double the hook", "![Chain screenshot](chain.png)", "[Lyrics](lyrics.txt)"] {
+                 "48000 Гц", "Double the hook", "![Снимок цепочки плагинов](chain.png)", "[Текст сессии](lyrics.txt)"] {
         #expect(readme.contains(item))
     }
     #expect(FileManager.default.fileExists(atPath: fixture.ssd.appending(path: "SessionPassports.sqlite").path))

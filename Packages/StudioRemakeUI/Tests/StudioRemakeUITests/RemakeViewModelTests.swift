@@ -76,6 +76,23 @@ import Testing
     #expect(model.canBuild)
 }
 
+@MainActor
+@Test func clearingSSDResultsPreventsAnInFlightBuildFromRestoringTheKit() async throws {
+    let manifest = try loadManifestFixture()
+    let gate = RenderGate()
+    let model = RemakeViewModel(sourceURL: manifest.sourceURL) { _, _ in
+        await gate.wait()
+        return manifest
+    }
+    model.startBuild()
+    await assertEventually { await gate.calls == 1 }
+    model.clearResult()
+    await gate.release()
+    await model.waitForBuild()
+    #expect(model.manifest == nil)
+    #expect(model.canBuild)
+}
+
 private actor RenderGate {
     private(set) var calls = 0
     private var continuation: CheckedContinuation<Void, Never>?

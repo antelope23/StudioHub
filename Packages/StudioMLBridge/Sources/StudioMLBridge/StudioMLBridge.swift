@@ -162,6 +162,35 @@ public final class StudioMLBridge: @unchecked Sendable {
         }
     }
 
+    public func buildRemake(
+        input: URL, options: RemakeOptions, id: String = UUID().uuidString,
+        onUpdate: @escaping @Sendable (WorkerJobUpdate) async -> Void = { _ in }
+    ) async throws -> RemakeManifest {
+        try Task.checkCancellation()
+        let job = try await start(WorkerV3Request(input: input, operation: .dawRemake(options), id: id))
+        // Cancelling the consumer would end AsyncThrowingStream iteration before
+        // WorkerProcess has reaped the process group and released the SSD lease.
+        let drain = Task.detached(priority: .utility) {
+            var result: WorkerV3Result?
+            for try await update in job.updates {
+                if case .event(let event) = update, case .result(.v3(let terminal)) = event.payload {
+                    result = terminal
+                } else {
+                    await onUpdate(update)
+                }
+            }
+            guard let result else { throw StudioMLBridgeError.missingResult(stderr: "") }
+            return try result.readRemakeManifest()
+        }
+        let manifest = try await withTaskCancellationHandler {
+            try await drain.value
+        } onCancel: {
+            job.cancel()
+        }
+        try Task.checkCancellation()
+        return manifest
+    }
+
     public func cleanTempCache() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             queue.async {
@@ -380,7 +409,7 @@ public final class StudioMLBridge: @unchecked Sendable {
             do {
                 if case .result(.v3(let result)) = terminal.payload {
                     guard case .online(let root) = disk.status else { throw StudioMLBridgeError.ssdOffline }
-                    try result.verifyPublished(on: root)
+                    try result.verifyPublished(on: root, module: job.module)
                 }
                 job.updates.yield(.event(terminal))
                 finish(job)

@@ -16,7 +16,7 @@ import SwiftUI
         if let ssdRoot {
             if let selected {
                 VStack(alignment: .leading, spacing: 0) {
-                    Button("Back to History", systemImage: "chevron.left") { self.selected = nil }
+                    Button("К истории", systemImage: "chevron.left") { self.selected = nil }
                         .padding(.horizontal, 20)
                         .padding(.vertical, 8)
                         .quickHelp("Возвращает к списку паспортов.", "Используйте поиск для другой версии трека.")
@@ -26,12 +26,12 @@ import SwiftUI
                 let request = SearchRequest(root: ssdRoot, query: query, limit: limit, refresh: refresh)
                 VStack(spacing: 0) {
                     HStack {
-                        TextField("Search track titles", text: $query, prompt: Text("Search track titles"))
+                        TextField("Поиск по названию трека", text: $query)
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .quickHelp("Ищет сохранённые паспорта по названию трека.",
                                        "Введите часть названия, чтобы найти все версии.")
-                        Button("Refresh History", systemImage: "arrow.clockwise") { refresh += 1 }
+                        Button("Обновить историю", systemImage: "arrow.clockwise") { refresh += 1 }
                             .labelStyle(.iconOnly)
                             .quickHelp("Обновляет список паспортов на SSD.",
                                        "Обновите после возвращения с другого компьютера или копирования сессии.")
@@ -45,8 +45,8 @@ import SwiftUI
             }
         } else {
             ContentUnavailableView(
-                "StudioHub SSD required", systemImage: "externaldrive",
-                description: Text("Connect the StudioHub SSD to browse saved passports.")
+                "Подключите SSD StudioHub", systemImage: "externaldrive",
+                description: Text("На нём хранится история паспортов сессий.")
             )
         }
     }
@@ -54,17 +54,18 @@ import SwiftUI
     @ViewBuilder private var resultList: some View {
         switch results {
         case .loading:
-            ProgressView("Loading passports…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView("Загружаем паспорта…").frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
-            ContentUnavailableView("History unavailable", systemImage: "exclamationmark.circle", description: Text(message))
+            ContentUnavailableView("История недоступна", systemImage: "exclamationmark.circle", description: Text(message))
         case .ready(let passports, _) where passports.isEmpty:
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ContentUnavailableView(
-                    "No passports yet", systemImage: "doc.text",
-                    description: Text("Saved passports will appear here.")
+                    "Паспортов пока нет", systemImage: "doc.text",
+                    description: Text("Здесь появятся сохранённые паспорта сессий.")
                 )
             } else {
-                ContentUnavailableView.search(text: query)
+                ContentUnavailableView("Паспорта не найдены", systemImage: "magnifyingglass",
+                                       description: Text("Измените запрос поиска."))
             }
         case .ready(let passports, let hasMore):
             List {
@@ -93,7 +94,7 @@ import SwiftUI
                                "Сверьте дату, если в истории несколько версий трека.")
                 }
                 if hasMore {
-                    Button("Load More Passports") { limit += Self.pageSize }
+                    Button("Показать ещё паспорта") { limit += Self.pageSize }
                         .quickHelp("Показывает более ранние паспорта.", "Для конкретного трека воспользуйтесь поиском.")
                 }
             }
@@ -142,27 +143,27 @@ import SwiftUI
         Form {
             Section {
                 Text(passport.trackTitle).font(.title2.weight(.semibold)).textSelection(.enabled)
-                LabeledContent("Captured") {
+                LabeledContent("Дата сохранения") {
                     Text(passport.createdAt, format: .dateTime.year().month().day().hour().minute())
                 }
-                LabeledContent("Project folder", value: passport.projectFolderPath).textSelection(.enabled)
+                LabeledContent("Папка проекта", value: passport.projectFolderPath).textSelection(.enabled)
             }
 
-            Section("Window screenshot") { screenshot }
+            Section("Снимок окна") { screenshot }
 
-            Section("Recording") {
-                LabeledContent("Key", value: passport.key ?? "—")
-                LabeledContent("Tempo", value: passport.bpm.map { "\($0.formatted(.number.grouping(.never))) BPM" } ?? "—")
-                LabeledContent("Sample rate", value: passport.sampleRate.map { "\($0.formatted(.number)) Hz" } ?? "—")
-                LabeledContent("Microphone", value: passport.micModel.isEmpty ? "—" : passport.micModel)
-                LabeledContent("Preamp gain", value: passport.preampGain.isEmpty ? "—" : passport.preampGain)
+            Section("Запись") {
+                LabeledContent("Тональность (Key)", value: passport.key ?? "—")
+                LabeledContent("Темп", value: passport.bpm.map { "\($0.formatted(.number.grouping(.never))) BPM" } ?? "—")
+                LabeledContent("Частота дискретизации", value: passport.sampleRate.map { "\($0.formatted(.number)) Гц" } ?? "—")
+                LabeledContent("Микрофон", value: passport.micModel.isEmpty ? "—" : passport.micModel)
+                LabeledContent("Гейн предусилителя", value: passport.preampGain.isEmpty ? "—" : passport.preampGain)
             }
 
-            notes("UAD chain", passport.uadChainNotes)
-            notes("DAW chain", passport.dawChainNotes)
-            notes("Delivery notes", passport.deliveryNotes)
+            notes("Цепочка UAD", passport.uadChainNotes)
+            notes("Цепочка в DAW", passport.dawChainNotes)
+            notes("Заметки по сдаче", passport.deliveryNotes)
             if let lyrics = assets?.lyricsText {
-                Section("Camp Lyrics snapshot") {
+                Section("Текст из Camp Lyrics") {
                     Text(lyrics).textSelection(.enabled)
                 }
             }
@@ -185,23 +186,23 @@ import SwiftUI
                     .frame(maxWidth: .infinity, maxHeight: 360, alignment: .leading)
             }
             if fullSizeUnavailable {
-                Text("The full-size screenshot is unreadable.").foregroundStyle(.secondary)
+                Text("Не удалось открыть снимок в полном размере.").foregroundStyle(.secondary)
             }
-            Button(showFullSize ? "Fit Preview" : "View Full Size") { showFullSize.toggle() }
+            Button(showFullSize ? "Вписать снимок" : "Полный размер") { showFullSize.toggle() }
                 .task(id: showFullSize) { await loadFullSize() }
                 .quickHelp("Переключает размер снимка цепочки.", "Откройте полный размер, чтобы прочитать значения плагинов.")
         } else if let loadError {
             Label(loadError, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
         } else if let assets {
-            Text(assets.screenshotPNG == nil ? "No screenshot saved" : "Screenshot preview is unreadable.")
+            Text(assets.screenshotPNG == nil ? "Снимок не сохранён" : "Не удалось прочитать снимок.")
                 .foregroundStyle(.secondary)
         } else {
-            ProgressView("Loading saved assets…").controlSize(.small)
+            ProgressView("Загружаем материалы сессии…").controlSize(.small)
         }
     }
 
     private func chainImage(_ image: CGImage) -> Image {
-        Image(image, scale: 1, label: Text("Saved plug-in chain screenshot"))
+        Image(image, scale: 1, label: Text("Сохранённый снимок цепочки плагинов"))
     }
 
     @ViewBuilder private func notes(_ heading: String, _ text: String) -> some View {
@@ -225,7 +226,7 @@ import SwiftUI
             try Task.checkCancellation()
             assets = loaded
             preview = thumbnail
-            loadError = loaded == nil ? "The saved assets are unavailable." : nil
+            loadError = loaded == nil ? "Сохранённые материалы недоступны." : nil
         } catch {
             guard !Task.isCancelled else { return }
             loadError = error.localizedDescription

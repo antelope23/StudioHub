@@ -34,7 +34,7 @@ public struct KeyScalePicker: View {
     }
 
     public init(selection: Binding<KeyScaleSelection>, input: Binding<URL?>, referenceKey: PitchKey?,
-                noKeyLabel: String = "None") {
+                noKeyLabel: String = "Без тональности") {
         _selection = selection
         _input = input
         self.referenceKey = referenceKey
@@ -47,8 +47,8 @@ public struct KeyScalePicker: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
-                    Text("Root").font(.callout).accessibilityHidden(true)
-                    Picker("Root", selection: Binding(
+                    Text("Тоника").font(.callout).accessibilityHidden(true)
+                    Picker("Тоника", selection: Binding(
                         get: { key.tonic },
                         set: { select(PitchKey(tonic: $0, scale: key.scale)) }
                     )) {
@@ -60,30 +60,30 @@ public struct KeyScalePicker: View {
                 }
                 .quickHelp("Задаёт основную ноту тональности.", "Возьмите тональность бита или проекта Logic.")
                 HStack(spacing: 4) {
-                    Text("Scale").font(.callout).accessibilityHidden(true)
-                    Picker("Scale", selection: Binding(
+                    Text("Лад").font(.callout).accessibilityHidden(true)
+                    Picker("Лад", selection: Binding(
                         get: { key.scale },
                         set: { select(PitchKey(tonic: key.tonic, scale: $0)) }
                     )) {
                         Text(noKeyLabel).tag(PitchScale.chromatic)
                         if key.scale != .chromatic, key.workerName == nil {
-                            Text(key.scale.rawValue).tag(key.scale)
+                            Text(key.scale.pickerTitle).tag(key.scale)
                         }
                         ForEach(PitchKey.pickerScales, id: \.self) { scale in
-                            Text(scale.rawValue).tag(scale)
+                            Text(scale.pickerTitle).tag(scale)
                         }
                     }
                     .labelsHidden()
                 }
                 .quickHelp("Задаёт гамму для текущей задачи.", "Сверьте мажор или минор перед привязкой нот или построением хора.")
-                Button("From Beat/HUD") {
+                Button("Из Beat Finder / HUD") {
                     if let referenceKey { select(referenceKey) }
                 }
                 .disabled(referenceKey == nil)
                 .quickHelp("Берёт тональность из Beat Finder или Metering HUD.",
                            "Выберите проверенный бит, особенно если сухой голос трудно проанализировать.")
 
-                Button("Auto", action: startAnalysis)
+                Button("Определить Key", action: startAnalysis)
                     .disabled(input == nil || analysisTask != nil)
                     .quickHelp("Определяет тональность выбранного WAV.", "При уверенности ниже 65% сверьте результат с битом.")
             }
@@ -102,24 +102,25 @@ public struct KeyScalePicker: View {
         if analysisTask != nil {
             HStack(spacing: 5) {
                 ProgressView().controlSize(.mini)
-                Text("Analyzing WAV…").foregroundStyle(.secondary)
+                Text("Анализируем WAV…").foregroundStyle(.secondary)
             }
         } else if let failure {
             switch failure {
             case .noKey:
-                Label("No key detected. Try From Beat/HUD.", systemImage: "exclamationmark.triangle")
+                Label("Тональность не определилась. Возьмите её из Beat Finder или HUD.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
             case .failed:
-                Label("Couldn’t analyze this WAV.", systemImage: "exclamationmark.triangle")
+                Label("Не удалось проанализировать WAV.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
             }
         } else if case .detected(let key, _, let confidence) = selection.forInput(input),
-                  let name = key.workerName, (0...1).contains(confidence) {
-            Text("Auto: \(name) · \(Int(confidence * 100))%")
+                  (0...1).contains(confidence) {
+            let name = "\(PitchKey.pitchClassNames[key.tonic]) \(key.scale.pickerTitle.lowercased())"
+            Text("Результат анализа · \(name) · \(Int(confidence * 100))%")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
             if confidence < 0.65 {
-                Label("Low confidence. For dry vocals, check against the beat.",
+                Label("Низкая уверенность. Для сухого вокала сверьте Key с битом.",
                       systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             }
@@ -159,6 +160,26 @@ public struct KeyScalePicker: View {
             } catch {
                 if !Task.isCancelled, input == source { failure = .failed }
             }
+        }
+    }
+}
+
+private extension PitchScale {
+    var pickerTitle: String {
+        switch self {
+        case .chromatic: "Хроматический"
+        case .major: "Мажор"
+        case .minor: "Минор"
+        case .harmonicMinor: "Гармонический минор"
+        case .melodicMinor: "Мелодический минор"
+        case .dorian: "Дорийский"
+        case .phrygian: "Фригийский"
+        case .lydian: "Лидийский"
+        case .mixolydian: "Миксолидийский"
+        case .locrian: "Локрийский"
+        case .majorPentatonic: "Мажорная пентатоника"
+        case .minorPentatonic: "Минорная пентатоника"
+        case .blues: "Блюзовый"
         }
     }
 }

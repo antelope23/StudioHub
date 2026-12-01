@@ -3,11 +3,12 @@ import Synchronization
 import Testing
 @testable import StudioAudioCapture
 
-@Test func pausesJobsOnlyWhileLogicUsesAnActiveInput() async {
+@Test(arguments: ["com.apple.logic10", "com.image-line.flstudio"])
+func pausesJobsOnlyWhileSupportedDAWUsesAnActiveInput(bundleID: String) async {
     let hal = MockHAL()
     let jobs = MockMLJobGate()
     hal.audioProcesses = [42, 51]
-    hal.bundleIDs = [42: "com.apple.logic10", 51: "com.example.call"]
+    hal.bundleIDs = [42: bundleID, 51: "com.example.call"]
     hal.outputProcesses = [42]
     hal.activeInputProcesses = [51]
     hal.processInputs = [42: [30], 51: [30]]

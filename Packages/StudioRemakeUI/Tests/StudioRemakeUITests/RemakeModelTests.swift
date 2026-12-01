@@ -72,5 +72,5 @@ func loadManifestFixture() throws -> RemakeManifest {
     #expect(flStudio.map(\.category) == [.midi, .masterMIDI, .audioGuide, .oneShot])
     #expect(flStudio.filter(\.isPreferred).map(\.category) == [.midi])
     #expect(flStudio.flatMap(\.chips).map(\.id) == ["chords", "hihat-midi", "master", "vocal-bar1", "kick-shot"])
-    #expect(manifest.vocalBridgeURL?.lastPathComponent == "Vocal Raw.wav")
+    #expect(manifest.vocalBridgeURL?.lastPathComponent == "Vocal Bar 1.wav")
 }

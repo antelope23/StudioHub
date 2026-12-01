@@ -13,7 +13,7 @@ public final class RemakeFloatingPaletteController {
     public func show(
         viewModel: RemakeViewModel,
         auditionPlayer: RemakeChipAuditionPlayer,
-        onHoverHelp: ((String, String) -> Void)? = nil
+        onHoverHelp: RemakeHoverHelp? = nil
     ) {
         guard viewModel.manifest != nil else { return }
         let root = RemakeFloatingPaletteView(viewModel: viewModel, player: auditionPlayer, onHoverHelp: onHoverHelp)
@@ -83,7 +83,7 @@ private final class PaletteHostingView: NSHostingView<RemakeFloatingPaletteView>
 private struct RemakeFloatingPaletteView: View {
     @ObservedObject var viewModel: RemakeViewModel
     @ObservedObject var player: RemakeChipAuditionPlayer
-    let onHoverHelp: ((String, String) -> Void)?
+    let onHoverHelp: RemakeHoverHelp?
 
     var body: some View {
         if let manifest = viewModel.manifest {

@@ -13,17 +13,28 @@ enum RemakeStyle {
 
 extension View {
     @MainActor
-    func remakeHelp(_ title: String, _ detail: String, _ callback: ((String, String) -> Void)?) -> some View {
-        help(detail).onHover { inside in
-            if inside { callback?(title, detail) }
-        }
+    func remakeHelp(_ title: String, _ detail: String, _ callback: RemakeHoverHelp?) -> some View {
+        modifier(RemakeHelpModifier(title: title, detail: detail, callback: callback))
+    }
+}
+
+private struct RemakeHelpModifier: ViewModifier {
+    let title: String
+    let detail: String
+    let callback: RemakeHoverHelp?
+    @State private var source = UUID()
+
+    func body(content: Content) -> some View {
+        content.help(detail)
+            .onHover { callback?(source, $0 ? (title, detail) : nil) }
+            .onDisappear { callback?(source, nil) }
     }
 }
 
 struct RemakeChordStrip: View {
     let manifest: RemakeManifest
     let compact: Bool
-    let onHoverHelp: ((String, String) -> Void)?
+    let onHoverHelp: RemakeHoverHelp?
 
     var body: some View {
         let bars = manifest.chordBars
@@ -65,7 +76,7 @@ struct RemakeChipGrid: View {
     let target: DAWTargetMode
     @ObservedObject var player: RemakeChipAuditionPlayer
     let compact: Bool
-    let onHoverHelp: ((String, String) -> Void)?
+    let onHoverHelp: RemakeHoverHelp?
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 10 : 16) {
@@ -115,12 +126,13 @@ private struct RemakeChipTile: View {
     let preferred: Bool
     let compact: Bool
     let target: DAWTargetMode
-    let onHoverHelp: ((String, String) -> Void)?
+    let onHoverHelp: RemakeHoverHelp?
     let toggle: () -> Void
 
     @State private var hovered = false
+    @State private var helpSource = UUID()
 
-    private var title: String { chip.role.title }
+    private var title: String { chip.role.title(for: target) }
     private var master: Bool { chip.category == .masterMIDI }
     private var audioGuide: Bool { chip.category == .audioGuide }
     private var height: CGFloat {
@@ -168,7 +180,7 @@ private struct RemakeChipTile: View {
             .overlay {
                 RemakeFileDragSurface(fileURL: chip.fileURL, help: dragHelp, onPress: toggle) { inside in
                     hovered = inside
-                    if inside { onHoverHelp?(title, dragHelp) }
+                    onHoverHelp?(helpSource, inside ? (title, dragHelp) : nil)
                 }
                 .accessibilityHidden(true)
             }
@@ -193,6 +205,7 @@ private struct RemakeChipTile: View {
                 .strokeBorder(outline)
                 .allowsHitTesting(false)
         }
+        .onDisappear { onHoverHelp?(helpSource, nil) }
     }
 
     private var dragHelp: String {
@@ -201,7 +214,9 @@ private struct RemakeChipTile: View {
             "Перетащите MIDI в область дорожек. Для нового проекта с темпом и маркерами откройте MIDI через «Файл» → «Открыть»."
         case (.logicPro, _):
             "Перетащите файл в область дорожек Logic Pro. Нажмите для прослушки."
-        case (.flStudio, .midi), (.flStudio, .masterMIDI):
+        case (.flStudio, .masterMIDI):
+            "Импортируйте мастер через File → Import → MIDI file, чтобы загрузить все партии и постоянный BPM."
+        case (.flStudio, .midi):
             "Перетащите MIDI в Channel Rack или Piano Roll. Нажмите для прослушки."
         case (.flStudio, .audioGuide), (.flStudio, .oneShot):
             "Перетащите WAV в Playlist или на канал сэмплера. Нажмите для прослушки."
@@ -242,9 +257,9 @@ private extension RemakeChip.Category {
 }
 
 private extension RemakeChip.Role {
-    var title: String {
+    func title(for target: DAWTargetMode) -> String {
         switch self {
-        case .allMIDI: "Весь проект (MIDI + Tempo + Маркеры)"
+        case .allMIDI: target == .logicPro ? "Весь проект · MIDI с картой темпа" : "Весь проект · MIDI с постоянным BPM"
         case .chords: "Аккорды"
         case .melody: "Мелодия"
         case .bass808: "808 Бас"
