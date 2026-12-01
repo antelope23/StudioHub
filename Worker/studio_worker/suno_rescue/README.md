@@ -85,12 +85,10 @@ by JusperLee under CC BY-SA 4.0. V3 can run MossFormer2 and UniverSR through
 audio.cpp with bounded Metal windows. If the CLI fails or its WAV is invalid,
 the worker emits a warning and restarts the entire model stage in Python.
 
-The worker targets 7 GB of physical memory and up to 7 GB of Metal memory,
-bounded by the device recommendation. It clears the caches near the target.
-Apollo and UniverSR retry with 6-second and then 4-second windows if a larger
-window still approaches the target after cleanup or an allocation fails.
-The physical watchdog stops a stage on critical macOS pressure or sustained
-combined footprint above 8.5 GB. Standalone results report
+The worker clears caches from 7 GB of live combined physical footprint.
+Apollo and UniverSR can retry allocation failures with 6-second and then
+4-second windows. The watchdog stops a stage on critical macOS pressure or
+combined footprint above 8.5 GB for at least 300 ms. Standalone results report
 `peak_memory_bytes` for the worker and its largest completed model stage. On normal
 completion and handled failures, the child releases model references, clears
 both accelerator caches and exits. The SSD uses the shared inference lock.

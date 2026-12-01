@@ -151,7 +151,7 @@ class Render:
             overlap = spec["overlap_seconds"]
             if 2 * overlap > seconds:
                 overlap = 2
-            attempt = {**spec, "chunk_seconds": seconds, "overlap_seconds": overlap, "retry_smaller_chunks": retry}
+            attempt = {**spec, "chunk_seconds": seconds, "overlap_seconds": overlap}
             try:
                 return run(attempt)
             except (ChunkMemoryError, CreativeError) as exc:

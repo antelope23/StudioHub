@@ -17,17 +17,12 @@ from tempfile import NamedTemporaryFile
 import soundfile as sf
 
 from ..release3.audio_cpp_bridge import NATIVE_FALLBACK, audio_cpp_bridge
-from ..release3.runtime import (
-    CRITICAL_PRESSURE, MODEL_MEMORY_CEILING, MODEL_MEMORY_TARGET, PhysicalMemoryWatchdog,
-    physical_bytes, pressure, stage_footprint,
-)
+from ..release3.runtime import MODEL_MEMORY_CEILING, MPS_WATERMARKS, StageMemory
 from ..storage import SSD
 from . import bootstrap
 from .models import RVC, VoiceLabError, check_license, read_json, verify_provenance, verify_sha256
 
 
-DEFAULT_BUDGET = MODEL_MEMORY_TARGET
-MAX_BUDGET = MODEL_MEMORY_CEILING
 BACKENDS = ("mlx", "audio_cpp", "coreml", "pytorch_mps", "pytorch_cpu", "onnx_cpu")
 NATIVE_RETRY = {NATIVE_FALLBACK, "unsupported_backend", "license_tier_blocked", "memory_budget_exceeded"}
 TARGET = {"device": "Apple M1 Pro", "unified_memory_bytes": 16 * 1024**3, "macos_version": "26.7.3"}
@@ -47,11 +42,6 @@ class Volume:
             raise VoiceLabError("ssd_unavailable", str(error)) from error
 
 
-def check_pressure():
-    if pressure() >= CRITICAL_PRESSURE:
-        raise VoiceLabError("memory_budget_exceeded", "macOS reports critical memory pressure.")
-
-
 def check_positive_mps_limit():
     value = os.environ.get("PYTORCH_MPS_HIGH_WATERMARK_RATIO")
     if value is not None:
@@ -60,19 +50,7 @@ def check_positive_mps_limit():
         except ValueError:
             ratio = 0
         if not 0 < ratio <= 2:
-            raise VoiceLabError("memory_budget_exceeded", "PYTORCH_MPS_HIGH_WATERMARK_RATIO must be positive and finite.")
-
-
-def _budget(data):
-    budget = data.get("memory_budget_bytes", DEFAULT_BUDGET)
-    peak = data.get("peak_footprint_bytes")
-    gpu_peak = data.get("peak_gpu_bytes")
-    gpu_budget = data.get("gpu_budget_bytes", 0)
-    if any(type(value) is not int for value in (budget, peak, gpu_peak, gpu_budget)):
-        raise ValueError("Profile requires byte counts for measured footprint and GPU peak.")
-    if not 0 < peak <= budget <= MAX_BUDGET or not 0 <= gpu_peak <= gpu_budget <= budget:
-        raise VoiceLabError("memory_budget_exceeded", "The measured profile exceeds its unified-memory budget.")
-    return budget, gpu_budget
+            raise VoiceLabError("invalid_request", "PYTORCH_MPS_HIGH_WATERMARK_RATIO must be positive and finite.")
 
 
 @dataclass(frozen=True)
@@ -82,8 +60,6 @@ class Profile:
     stage: str
     backend: str
     driver: str
-    budget: int
-    gpu_budget: int
     files: dict[str, Path]
     builtin: bool = False
 
@@ -100,12 +76,13 @@ class Runtime:
         self.assets = bootstrap.Assets(self)
         self.native_unavailable = set()
         self.python_unavailable = set()
+        self.memory = StageMemory(VoiceLabError)
         check_positive_mps_limit()
 
     def checkpoint(self):
         self.ctx.check_cancelled()
         self.volume.path(self.work_dir)
-        check_pressure()
+        self.memory.check()
 
     def warning(self, code, message):
         self.ctx.emit({"event": "warning", "code": code, "message": message})
@@ -149,7 +126,7 @@ class Runtime:
             try:
                 yield self._profile(identifier, path, model_id, stage, backend, seconds, sample_rate)
             except VoiceLabError as error:
-                if error.code not in {"license_tier_blocked", "unsupported_backend", "memory_budget_exceeded"}:
+                if error.code not in {"license_tier_blocked", "unsupported_backend"}:
                     raise
                 if rejected is None or error.code != "unsupported_backend":
                     rejected = error
@@ -170,7 +147,9 @@ class Runtime:
             raise ValueError("No measured profile for this chunk length, rate and batch size.")
         if data.get("measured_on") != TARGET:
             raise ValueError("Profile has no measurement on the StudioHub M1 Pro target.")
-        budget, gpu_budget = _budget(data)
+        peak, gpu_peak = data.get("peak_footprint_bytes"), data.get("peak_gpu_bytes")
+        if type(peak) is not int or peak <= 0 or type(gpu_peak) is not int or gpu_peak < 0:
+            raise ValueError("Profile requires byte counts for measured footprint and GPU peak.")
         check_license(data, self.commercial_safe_only)
         verify_provenance(data)
         driver = data.get("driver", "upstream")
@@ -194,9 +173,9 @@ class Runtime:
             raise ValueError("Profile must pin all model files and any custom stage adapter.")
         if backend == "audio_cpp":
             executable = self.optional_executable("bin/audio-cli")
-            if executable is None or executable.resolve() != files.get("executable") or gpu_budget <= 0:
+            if executable is None or executable.resolve() != files.get("executable"):
                 raise ValueError("Profile requires its verified SSD bin/audio-cli.")
-        return Profile(identifier, model_id, stage, backend, driver, budget, gpu_budget, files)
+        return Profile(identifier, model_id, stage, backend, driver, files)
 
     def run(self, model_id, stage, tasks, params, directory, *, seconds, sample_rate, variant="", backends=BACKENDS):
         unavailable = None
@@ -248,7 +227,7 @@ class Runtime:
                     for task in tasks:
                         self.volume.path(task["output"]).unlink(missing_ok=True)
         except VoiceLabError as error:
-            if error.code not in {"unsupported_backend", "license_tier_blocked", "memory_budget_exceeded"}:
+            if error.code not in {"unsupported_backend", "license_tier_blocked"}:
                 raise
             unavailable = error
 
@@ -262,8 +241,7 @@ class Runtime:
             identifier = bootstrap.profile_id(model_id, stage, backend)
             if backend not in backends or identifier in self.python_unavailable:
                 continue
-            gpu = DEFAULT_BUDGET if backend in ("mlx", "pytorch_mps") else 0
-            profile = Profile(identifier, model_id, stage, backend, "upstream", DEFAULT_BUDGET, gpu, {}, builtin=True)
+            profile = Profile(identifier, model_id, stage, backend, "upstream", {}, builtin=True)
             try:
                 execute(profile)
                 return
@@ -289,7 +267,7 @@ class Runtime:
             "macos_version": platform.mac_ver()[0], "machine": platform.machine(),
             "unified_memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
             "shape": {"chunk_seconds": seconds, "sample_rate_hz": sample_rate, "batch_size": 1},
-            "memory_budget_bytes": profile.budget, "gpu_budget_bytes": profile.gpu_budget, **stats,
+            "memory_budget_bytes": MODEL_MEMORY_CEILING, **stats,
         }
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete_on_close=False) as pending:
             json.dump(record, pending, indent=2)
@@ -307,21 +285,16 @@ class Runtime:
         job = directory / f"{profile.id}.json"
         error_file = job.with_suffix(".error.json")
         stats_file = job.with_suffix(".stats.json")
-        ceiling = MAX_BUDGET if profile.builtin else profile.budget
         files = self.assets.files(profile.model_id, profile.stage, params) if profile.builtin else profile.files
         payload = {
             "model_id": profile.model_id, "stage": profile.stage, "backend": profile.backend,
-            "driver": profile.driver, "budget": profile.budget, "gpu_budget": profile.gpu_budget, "ceiling": ceiling,
+            "driver": profile.driver,
             "files": files, "tasks": tasks, "params": params, "error": error_file, "stats": stats_file,
         }
         job.write_text(json.dumps(payload, default=os.fspath, allow_nan=False), encoding="utf-8")
         env = self._environment(directory)
-        if profile.backend == "pytorch_mps":
-            # The child clamps the hard cap to the profile/device before constructing a model.
-            env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = "1.0"
-            env["PYTORCH_MPS_LOW_WATERMARK_RATIO"] = "0.55"
         status = self.command([python, "-m", "studio_worker.voice_lab._stage", job], directory,
-                              env=env, budget=ceiling, model_stage=True)
+                              env=env, model_stage=True)
         if status:
             if error_file.is_file():
                 error = read_json(error_file)
@@ -344,8 +317,7 @@ class Runtime:
                        "--out", output_path, "--out-format", "float32", "--session-option", "universr.weight_type=f32",
                        "--request-option", "input_sample_rate=24000", "--request-option", "audio_chunk_duration_sec=5.98401",
                        "--request-option", f"seed={task['seed']}"]
-            status = self.command(command, output_path.parent, budget=min(profile.budget, profile.gpu_budget),
-                                  model_stage=True)
+            status = self.command(command, output_path.parent, model_stage=True)
             if status:
                 message = f"audio-cli UniverSR exited with status {status}. Using Python."
                 self.warning(NATIVE_FALLBACK, message)
@@ -366,7 +338,7 @@ class Runtime:
                     "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
                     "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
                     "MPLBACKEND": "Agg", "MPL_IGNORE_SYSTEM_FONTS": "1",
-                    "PYTORCH_ENABLE_MPS_FALLBACK": "0"})
+                    "PYTORCH_ENABLE_MPS_FALLBACK": "0", **MPS_WATERMARKS})
         return env
 
     @contextmanager
@@ -402,22 +374,19 @@ class Runtime:
             pass
         raise VoiceLabError("stage_failed", "The V3 context did not make its active model lock available for inheritance.")
 
-    def command(self, args, directory, *, env=None, budget=None, model_stage=False, quiet_stdout=False):
+    def command(self, args, directory, *, env=None, model_stage=False, quiet_stdout=False):
         self.checkpoint()
-        if budget and physical_bytes() >= budget:
-            raise VoiceLabError("memory_budget_exceeded", f"The worker has no headroom below {budget:,} bytes.")
         shared_fds = getattr(self.ctx, "stage_lock_fds", ())
         if model_stage and shared_fds:
-            return self._command(args, directory, env, budget, quiet_stdout, shared_fds)
+            return self._command(args, directory, env, quiet_stdout, shared_fds)
         inherited_lock = self._stage_lock_fd() if model_stage else None
         slot = self._legacy_slot() if model_stage else nullcontext()
         with slot as legacy_lock:
-            return self._command(args, directory, env, budget, quiet_stdout,
+            return self._command(args, directory, env, quiet_stdout,
                                  [fd for fd in (inherited_lock, legacy_lock) if fd is not None])
 
-    def _command(self, args, directory, env, budget, quiet_stdout, inherited_fds):
-        # An inherited pipe signals exit without reaping the process. Query its peak
-        # footprint once more before wait(), including spikes between polls.
+    def _command(self, args, directory, env, quiet_stdout, inherited_fds):
+        # An inherited pipe signals exit and lets the watchdog poll while the child runs.
         reader, writer = os.pipe()
         try:
             with subprocess.Popen([os.fspath(arg) for arg in args], cwd=self.volume.path(directory),
@@ -426,33 +395,25 @@ class Runtime:
                                   pass_fds=tuple(set([writer, *inherited_fds]))) as process:
                 os.close(writer)
                 writer = None
-                return self._wait(process, reader, budget, Path(args[0]).name)
+                return self._wait(process, reader)
         finally:
             if writer is not None:
                 os.close(writer)
             os.close(reader)
 
-    def _wait(self, process, reader, budget, name):
-        peak = 0
+    def _wait(self, process, reader):
         supervisor = getattr(self.ctx, "supervisor", None)
         paused = False
         next_audio_poll = 0.0
-        watchdog = PhysicalMemoryWatchdog(budget) if budget else None
+        memory = StageMemory(VoiceLabError)
         try:
             while True:
                 exited = bool(select.select([reader], [], [], .1)[0])
                 self.checkpoint()
+                memory.check(force=True, peer_pid=None if exited else process.pid)
                 now = time.monotonic()
-                if watchdog is not None:
-                    current, child_peak = stage_footprint(process.pid)
-                    peak = max(peak, child_peak)
-                    if watchdog.exceeded(physical_bytes() + current, now):
-                        raise VoiceLabError("memory_budget_exceeded", f"{name} stayed above its {budget:,}-byte ceiling.")
                 if exited:
-                    status = process.wait()
-                    if budget and status == 0 and peak == 0:
-                        raise VoiceLabError("unsupported_backend", f"Could not measure {name} physical footprint.")
-                    return status
+                    return process.wait()
                 if supervisor is not None and now >= next_audio_poll:
                     next_audio_poll = now + .2
                     recording = supervisor.input_active()

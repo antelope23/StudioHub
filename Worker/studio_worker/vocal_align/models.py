@@ -15,8 +15,6 @@ from .warp import AlignmentError
 
 
 _COMMERCIAL = {"MIT", "Apache-2.0", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "CC-BY-4.0"}
-_MAX_MODEL_BYTES = {"mms-300m": 330_000_000, "hubertfa": 425_000_000,
-                    "contentvec": 405_000_000, "wavlm": 405_000_000}
 SINGING_LANGUAGES = {"en", "zh", "ja", "yue"}
 
 
@@ -124,16 +122,13 @@ def profiles(ssd, settings, transcript, language, commercial_only):
 
 def verify_profile(profile, check_cancelled):
     artifact = profile.file("model.onnx")
-    if not artifact.is_file():
-        raise AlignmentError("unsupported_backend", f"Missing local model: {artifact}")
+    if not artifact.is_file() or artifact.stat().st_size <= 0:
+        raise AlignmentError("unsupported_backend", f"Missing or empty local model: {artifact}")
     assets = {profile.file(name): digest for name, digest in profile.manifest["files"].items()}
     for path in assets:
         if not path.is_file():
             raise AlignmentError("unsupported_backend", f"Missing model asset: {path}")
-    total = sum(path.stat().st_size for path in assets)
-    if artifact.stat().st_size <= 0 or total > _MAX_MODEL_BYTES[profile.model_id]:
-        raise AlignmentError("memory_budget_exceeded", f"{profile.model_id} needs a bounded-size ONNX export.")
-    check_memory(2 * total + 90_000_000)
+    check_memory()
     for path, expected in assets.items():
         check_cancelled()
         digest = hashlib.sha256()

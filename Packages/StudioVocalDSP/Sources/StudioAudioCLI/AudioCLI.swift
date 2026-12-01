@@ -65,11 +65,14 @@ package struct WaveSource {
         }
     }
 
-    package func checkMemory(outputFrames: Int) throws {
-        let maxFrames = (1 << 30) / (channels * MemoryLayout<Float>.size)
-        guard outputFrames > 0, outputFrames <= maxFrames - frames else {
-            throw CLIError("Decoded input and output PCM must fit in 1 GiB combined.")
+    package func frameCapacity(for frames: Int) throws -> AVAudioFrameCount {
+        let bytesPerFrame = Int(format.streamDescription.pointee.mBytesPerFrame)
+        // Core Audio represents the byte size of each interleaved buffer as UInt32.
+        guard let length = AVAudioFrameCount(exactly: frames), length > 0, bytesPerFrame > 0,
+              frames <= Int(UInt32.max) / bytesPerFrame else {
+            throw CLIError("The PCM frame count is outside the range supported by Core Audio.")
         }
+        return length
     }
 
     package func read() throws -> AVAudioPCMBuffer {
@@ -90,8 +93,8 @@ package struct WaveSource {
     }
 
     package func makeBuffer(frames: Int) throws -> AVAudioPCMBuffer {
-        guard let length = AVAudioFrameCount(exactly: frames), length > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: length),
+        let length = try frameCapacity(for: frames)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: length),
               buffer.floatChannelData != nil else { throw CLIError("Could not allocate the audio buffer.", status: 1) }
         buffer.frameLength = length
         return buffer

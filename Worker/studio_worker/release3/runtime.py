@@ -1,37 +1,33 @@
 """Model admission and cancellation used by the NDJSON Worker."""
 
+import gc
 import os
 import resource
 import sys
-from functools import cache
 from time import monotonic
 
 
 CRITICAL_PRESSURE = 4
-MODEL_MEMORY_TARGET = 7_000_000_000  # 55% of the M1 Pro's 12.7 GB Metal working set.
+MODEL_MEMORY_TARGET = 7_000_000_000
 MODEL_MEMORY_CEILING = 8_500_000_000
+OVER_CEILING_SECONDS = 0.30
+MPS_WATERMARKS = {
+    "PYTORCH_MPS_HIGH_WATERMARK_RATIO": "1.0",
+    "PYTORCH_MPS_LOW_WATERMARK_RATIO": "0.55",
+}
 
 
 def is_allocation_failure(error):
     return isinstance(error, MemoryError) or any(
         phrase in str(error).lower() for phrase in
-        ("out of memory", "unable to allocate", "failed to allocate", "can't allocate memory",
+        ("out of memory", "insufficient memory", "unable to allocate", "failed to allocate", "can't allocate memory",
          "cannot allocate memory", "allocation limit", "memory limit", "[metal::malloc]")
     )
 
 
-@cache
-def _metal_budget():
-    import mlx.core as mx
-
-    from ..creative_ai.memory import recommended_working_set
-
-    return recommended_working_set(mx)
-
-
 def pressure():
     if sys.platform == "darwin":
-        from ..creative_ai.memory import memory_pressure
+        from ..suno_rescue.macos import memory_pressure
 
         return memory_pressure()
     return 1
@@ -47,44 +43,68 @@ def stage_footprint(pid):
         from ..suno_rescue.macos import footprint
 
         return footprint(pid) or (0, 0)
-    from ..vocal_align.runtime import process_memory
-
-    current = process_memory(pid)
+    current = 0
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/statm", encoding="ascii") as stream:
+                current = int(stream.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            pass
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 if pid == os.getpid() else current
     return current, peak
 
 
-class PhysicalMemoryWatchdog:
-    def __init__(self, ceiling):
-        self.ceiling = ceiling
-        self.over_limit_since = None
-
-    def exceeded(self, current, now):
-        if current < self.ceiling:
-            self.over_limit_since = None
-        elif self.over_limit_since is None:
-            self.over_limit_since = now
-        else:
-            # Give allocator/cache reclamation a chance to release a short peak.
-            return now - self.over_limit_since >= .30
-        return False
+def clear_model_caches(*, mx=None, mps=None):
+    gc.collect()
+    if mx is not None:
+        mx.clear_cache()
+    if mps is not None:
+        mps.empty_cache()
 
 
 class StageMemory:
-    def __init__(self, budget):
-        self.budget = min(budget, _metal_budget()) if sys.platform == "darwin" else budget
+    """Keep one watchdog per stage and count Metal through the live physical footprint."""
+
+    def __init__(self, error_type, *, mx=None, mps=None):
+        self.error_type = error_type
+        self.mx = mx
+        self.mps = mps
         self.next_sample = 0.0
+        self.next_cleanup = 0.0
+        self.last_sample = None
+        self.over_limit_since = None
 
-    def check(self, *, force=False):
-        from .contracts import V3Error
+    def _sample(self, peer_pid):
+        own = physical_bytes()
+        peer, peak = stage_footprint(peer_pid) if peer_pid is not None else (0, 0)
+        return own, own + peer, peak
 
+    def check(self, *, force=False, peer_pid=None):
+        """Check self and an optional parent or child. Return own current bytes and the peer's peak."""
         now = monotonic()
-        if force or now >= self.next_sample:
-            self.next_sample = now + .05
-            if pressure() >= CRITICAL_PRESSURE:
-                raise V3Error("memory_budget_exceeded", "macOS is under critical memory pressure.")
-            if physical_bytes() >= self.budget:
-                raise V3Error("memory_budget_exceeded", f"Worker reached the {self.budget:,}-byte stage limit.")
+        if not force and now < self.next_sample:
+            return
+        self.next_sample = now + .05
+        previous = self.last_sample
+        self.last_sample = now
+        if pressure() >= CRITICAL_PRESSURE:
+            raise self.error_type("memory_budget_exceeded", "macOS reports critical memory pressure.")
+        own, live, peak = self._sample(peer_pid)
+        if live >= MODEL_MEMORY_TARGET and now >= self.next_cleanup:
+            self.next_cleanup = now + OVER_CEILING_SECONDS
+            clear_model_caches(mx=self.mx, mps=self.mps)
+            own, live, after_peak = self._sample(peer_pid)
+            peak = max(peak, after_peak)
+        if live <= MODEL_MEMORY_CEILING:
+            self.over_limit_since = None
+        # A long gap between checkpoints cannot establish a continuous breach.
+        elif self.over_limit_since is None or now - previous >= OVER_CEILING_SECONDS:
+            self.over_limit_since = now
+        elif now - self.over_limit_since >= OVER_CEILING_SECONDS:
+            self.over_limit_since = None
+            raise self.error_type("memory_budget_exceeded", f"Stage stayed above the "
+                                  f"{MODEL_MEMORY_CEILING:,}-byte physical memory ceiling ({live:,} bytes).")
+        return own, peak
 
 
 class Cancellation:

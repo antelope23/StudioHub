@@ -119,9 +119,6 @@ def universr(job, torch, device):
     model = UniverSR.from_pretrained(directory, device=device).float().eval()
     limit_activations(torch, model)
 
-    class SmallerChunk(RuntimeError):
-        pass
-
     def render(task, audio, seconds):
         plan = ChunkPlan(24_000, len(audio), seconds)
         output_plan = ChunkPlan(48_000, task["frames"], seconds)
@@ -137,8 +134,6 @@ def universr(job, torch, device):
                                        ode_method="midpoint", ode_steps=4, guidance_scale=1.5)
                 waveform = output.float().cpu().numpy().reshape(-1)[:output_plan.size]
                 del output
-                if seconds > 4 and job["near_memory_target"]():
-                    raise SmallerChunk()
                 yield waveform
 
         return output_plan.join(blocks())
@@ -149,13 +144,13 @@ def universr(job, torch, device):
             try:
                 rendered = render(task, audio, seconds)
             except Exception as error:
-                if seconds == 4 or not (isinstance(error, SmallerChunk) or is_allocation_failure(error)):
+                if seconds == 4 or not is_allocation_failure(error):
                     raise
             else:
                 write_render(task, rendered, maximum_adjustment=0)
                 return
             # The failed render and its traceback have been released.
-            job["near_memory_target"](force_cleanup=True)
+            job["clear_caches"]()
             print(f"[voice_lab] UniverSR is reducing its {seconds} s inference window.", file=sys.stderr)
 
     return enhance

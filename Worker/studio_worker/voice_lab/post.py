@@ -66,7 +66,7 @@ def render_preset(samples, path, directory, runtime):
         if profile is None or profile.files.get("executable") != executable.resolve() or profile.files.get("weights") != weights:
             raise VoiceLabError("unsupported_backend", "No matching measured offline saturation profile.")
         status = runtime.ctx.run_stage("voice_lab.post_preset", model_id, profile.id, lambda: runtime.command(
-            command, directory, quiet_stdout=True, model_stage=True, budget=profile.budget))
+            command, directory, quiet_stdout=True, model_stage=True))
     if status:
         code = "invalid_preset" if status == 2 else "stage_failed"
         raise VoiceLabError(code, f"studio-preset-render-cli exited with code {status}.")

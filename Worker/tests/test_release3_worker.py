@@ -169,21 +169,58 @@ def test_cancelled_stage_releases_wait_for_legacy_job(take, monkeypatch):
     assert not list((ssd.root / "outputs/v3").iterdir())
 
 
-def test_stage_over_budget_before_loading_weights(take, monkeypatch):
+def test_stage_allows_model_loading_below_the_physical_ceiling(take, monkeypatch):
     from studio_worker import creative_ai
+    from studio_worker.release3.contracts import V3Artifact
     from studio_worker.release3 import runtime
 
     ssd, source = take
-    monkeypatch.setattr(runtime, "physical_bytes", lambda: 4_600_000_000)
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    monkeypatch.setattr(runtime, "physical_bytes", lambda: 6_800_000_000)
 
     def attempted(_request, ctx):
-        ctx.run_stage("sam_separate", "sam-audio-small-fp16", "sam-audio-small-mlx-fp16-10s",
-                      lambda: pytest.fail("An over-budget stage tried to load model weights."))
+        def loaded():
+            path = ctx.work_dir / "stage.json"
+            path.write_text("{}")
+            return (V3Artifact("model_result", path, "application/json"),)
+
+        return ctx.run_stage("sam_separate", "sam-audio-small-fp16", "sam-audio-small-mlx-fp16-10s", loaded)
 
     monkeypatch.setattr(creative_ai, "run", attempted)
-    error, = serve(ssd, request(source, "creative_ai"))
-    assert error["code"] == "memory_budget_exceeded"
-    assert not list((ssd.root / "outputs/v3").iterdir())
+    result, = serve(ssd, request(source, "creative_ai"))
+    assert result["event"] == "result", result
+    assert Path(result["artifacts"][0]["path"]).is_file()
+
+
+def test_watchdog_requires_continuous_samples_above_the_ceiling(monkeypatch):
+    from studio_worker.release3.contracts import V3Error
+    from studio_worker.release3 import runtime
+
+    now = 10.0
+    current = 8_500_000_001
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    monkeypatch.setattr(runtime, "monotonic", lambda: now)
+    monkeypatch.setattr(runtime, "physical_bytes", lambda: current)
+    monkeypatch.setattr(runtime.gc, "collect", lambda: None)
+    guard = runtime.StageMemory(V3Error)
+    guard.check()
+    now += .20
+    guard.check()
+
+    current = 8_500_000_000
+    now += .20
+    guard.check()
+    current += 1
+    now += .20
+    guard.check()
+    now += 1.00
+    guard.check()
+    now += .16
+    guard.check()
+    now += .16
+    with pytest.raises(V3Error, match="8,500,000,000-byte physical memory ceiling") as error:
+        guard.check()
+    assert error.value.code == "memory_budget_exceeded"
 
 
 @pytest.mark.parametrize("source_rate", [44_100, 48_000])

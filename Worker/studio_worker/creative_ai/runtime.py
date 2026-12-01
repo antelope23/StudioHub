@@ -13,7 +13,7 @@ from time import monotonic, sleep
 
 from ..storage import SSD
 from ..release3.contracts import V3Artifact
-from ..release3.runtime import MODEL_MEMORY_CEILING, is_allocation_failure, physical_bytes
+from ..release3.runtime import MPS_WATERMARKS, StageMemory, is_allocation_failure
 
 
 WORKER_ROOT = Path(__file__).resolve().parents[2]
@@ -64,7 +64,7 @@ def child_environment(root):
     env = os.environ.copy()
     env["STUDIOHUB_SSD_ROOT"] = str(ssd.root)
     # Never inherit an unlimited (zero) MPS watermark. These stages use MLX/Metal.
-    env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = "0.3"
+    env.update(MPS_WATERMARKS)
     env.pop("PYTHONHOME", None)
     env.update(PYTHONPATH=str(WORKER_ROOT), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
                TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_TELEMETRY="1",
@@ -115,18 +115,11 @@ def _reap(process):
 
 
 def run_child(argv, *, cwd, env, ctx, on_line, native_logs=False):
-    import mlx.core as mx
-
-    from ..release3.profiles import LARGE_MODEL_MODULES
-    from .memory import MemoryGuard, recommended_working_set
-
     ssd = SSD(ctx.ssd_root)
     cwd = ssd_path(ssd, cwd)
-    module = getattr(getattr(ctx, "request", None), "module", None)
-    ceiling = MODEL_MEMORY_CEILING if module in LARGE_MODEL_MODULES else None
-    guard = MemoryGuard(recommended_working_set(mx), live_ceiling=ceiling)
+    memory = StageMemory(CreativeError)
     ctx.check_cancelled()
-    guard.check()
+    memory.check(force=True)
     with subprocess.Popen(
         argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT if native_logs else None,
@@ -139,6 +132,7 @@ def run_child(argv, *, cwd, env, ctx, on_line, native_logs=False):
         paused = False
         next_audio_poll = 0.0
         allocation_failure = None
+        physical_peak = 0
 
         def forward(line):
             nonlocal allocation_failure
@@ -151,7 +145,8 @@ def run_child(argv, *, cwd, env, ctx, on_line, native_logs=False):
             while True:
                 ctx.check_cancelled()
                 ssd_path(ssd, cwd)
-                guard.check(process.pid, parent_bytes=physical_bytes())
+                _, peak = memory.check(force=True, peer_pid=process.pid)
+                physical_peak = max(physical_peak, peak)
                 now = monotonic()
                 if supervisor is not None and now >= next_audio_poll:
                     next_audio_poll = now + .2
@@ -174,20 +169,21 @@ def run_child(argv, *, cwd, env, ctx, on_line, native_logs=False):
                     finished, status, usage = os.wait4(process.pid, os.WNOHANG)
                     if finished:
                         process.returncode = os.waitstatus_to_exitcode(status)
-                        if process.returncode == 0:
-                            guard.check(process.pid, parent_bytes=physical_bytes(), exit_rss=usage.ru_maxrss)
+                        rss = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
+                        physical_peak = max(physical_peak, rss)
                         break
                     # stdout can close before the process exits.
                     sleep(.05)
             if buffered:
                 forward(buffered)
             ctx.check_cancelled()
+            memory.check(force=True)
             if process.returncode:
                 if allocation_failure:
                     raise CreativeError("memory_budget_exceeded", allocation_failure)
                 raise CreativeError("stage_failed", f"{Path(argv[0]).name} exited with status {process.returncode}. See stderr.")
             if env.get("STUDIOHUB_CREATIVE_PROFILE") == "1":
-                print(f"[creative_ai] {Path(argv[0]).name} process_peak_bytes={guard.physical_peak}", file=sys.stderr)
+                print(f"[creative_ai] {Path(argv[0]).name} process_peak_bytes={physical_peak}", file=sys.stderr)
         finally:
             _reap(process)
 

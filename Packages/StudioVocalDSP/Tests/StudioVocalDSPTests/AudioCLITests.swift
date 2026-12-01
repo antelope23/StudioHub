@@ -19,6 +19,11 @@ final class AudioCLITests: XCTestCase {
         try writeWave(audio, to: url)
 
         let source = try WaveSource(url)
+        // Two GB of decoded output fits in a Core Audio buffer.
+        XCTAssertEqual(try source.frameCapacity(for: 500_000_000), 500_000_000)
+        let maximumFrames = Int(UInt32.max) / MemoryLayout<Float>.size
+        XCTAssertEqual(try source.frameCapacity(for: maximumFrames), AVAudioFrameCount(maximumFrames))
+        XCTAssertThrowsError(try source.frameCapacity(for: maximumFrames + 1))
         let read = try source.read()
         let result = try XCTUnwrap(read.floatChannelData?.pointee)
         XCTAssertEqual(read.frameLength, length)

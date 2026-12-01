@@ -13,7 +13,7 @@ from ..storage import SSD
 from .audio import centered_read
 from .models import load_profile
 from .phonemes import ctc_inputs, decode_ctc, decode_hubert, singing_sequence
-from .runtime import check_memory
+from .runtime import check_memory, memory_scope
 from .warp import AlignmentError
 
 
@@ -81,7 +81,7 @@ def _predict(session, path, profile, hop, names):
             raise AlignmentError("invalid_request", "The model input must use its mono analysis grid.")
         window_size, advance = 10 * rate, 8 * rate
         total = (audio.frames + hop - 1) // hop
-        check_memory(4 * total)
+        check_memory()
         weights = np.zeros(total, dtype=np.float32)
         combined = []
         basis = None
@@ -97,7 +97,7 @@ def _predict(session, path, profile, hop, names):
             if not all(np.isfinite(o).all() for o in outputs):
                 raise AlignmentError("stage_failed", "ONNX returned nonfinite vocal features.")
             if not combined:
-                check_memory(12 * total * sum(o.shape[1] for o in outputs))
+                check_memory()
                 combined = [np.zeros((total, matrix.shape[1]), dtype=np.float32) for matrix in outputs]
                 overlap_frames = max(0, min(map(len, outputs)) - advance // hop)
             first = position // hop
@@ -175,13 +175,14 @@ def _run(data):
         del features, phones
         if model == "hubertfa":
             del phone_scores, boundary_scores, nonlexical
-    check_memory()
+    check_memory(force=True)
 
 
 def main():
     request_path, error_path = map(Path, sys.argv[1:])
     try:
-        _run(json.loads(request_path.read_text(encoding="utf-8")))
+        with memory_scope(peer_pid=os.getppid()):
+            _run(json.loads(request_path.read_text(encoding="utf-8")))
     except Exception as exc:
         if isinstance(exc, AlignmentError):
             code = exc.code

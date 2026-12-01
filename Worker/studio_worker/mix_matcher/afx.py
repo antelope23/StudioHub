@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from math import gcd
 from pathlib import Path
 
@@ -11,8 +12,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..release3.runtime import physical_bytes
-from .budget import MEMORY_BUDGET, MatcherError, check_budget, check_pressure, check_watermark
+from ..release3.runtime import MPS_WATERMARKS, StageMemory
+from .budget import MatcherError, check_watermark
 from .dsp import mid_side
 from .schema import SAMPLE_RATE
 
@@ -75,21 +76,20 @@ def _verify_checkpoint(path):
 class AfxRep:
     def __init__(self, checkpoint, *, device="mps", check_cancelled=lambda: None):
         check_watermark()
-        check_pressure()
         self.cancel = check_cancelled
         self.device = torch.device(device)
+        self.memory = StageMemory(MatcherError)
+        self.memory.check()
         checkpoint = Path(checkpoint)
         _verify_checkpoint(checkpoint)
         self.cancel()
         if self.device.type == "mps":
             if not torch.mps.is_available():
                 raise MatcherError("unsupported_backend", "PyTorch MPS is unavailable for AFx-Rep")
-            # Leave room for the CPU FFT, render buffers and non-allocator driver memory.
-            remaining = MEMORY_BUDGET - physical_bytes() - 650_000_000
-            if remaining < 400_000_000:
-                raise MatcherError("memory_budget_exceeded", "Insufficient memory for AFx-Rep on MPS")
-            fraction = min(1.0, remaining / torch.mps.recommended_max_memory())
-            torch.mps.set_per_process_memory_fraction(fraction)
+            # PyTorch reads both environment values when the allocator first initializes.
+            os.environ.update(MPS_WATERMARKS)
+            torch.mps.set_per_process_memory_fraction(1.0)
+            self.memory.mps = torch.mps
         elif self.device.type != "cpu":
             raise MatcherError("unsupported_backend", f"Unsupported AFx-Rep device: {device}")
 
@@ -102,7 +102,7 @@ class AfxRep:
         del state
         self.model.requires_grad_(False).eval().to(device=self.device, dtype=torch.float32)
         self.window = torch.hann_window(_FFT_SIZE, dtype=torch.float32, device="cpu")
-        check_budget(self.mps)
+        self.memory.check(force=True)
 
     @property
     def mps(self):
@@ -140,7 +140,7 @@ class AfxRep:
         total = np.zeros((2, 512), dtype=np.float32)
         for start in range(0, len(ms), _CHUNK - _OVERLAP):
             self.cancel()
-            check_pressure()
+            self.memory.check()
             chunk = ms[start:start + _CHUNK]
             valid = len(chunk)
             last = start + valid == len(ms)
@@ -151,7 +151,7 @@ class AfxRep:
             weight = valid - (_OVERLAP if start else 0)
             for channel in range(2):
                 total[channel] += weight * self._component(chunk[:, channel], valid, side=channel == 1)
-                check_budget(self.mps)
+                self.memory.check()
             if last:
                 break
         return total / np.maximum(1e-8, np.linalg.norm(total, axis=1, keepdims=True))

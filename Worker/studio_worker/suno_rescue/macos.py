@@ -59,6 +59,22 @@ def footprint(pid):
     return usage.footprint, max(usage.footprint, usage.peak)
 
 
+@cache
+def _pressure_sysctl():
+    return _function(c.CDLL(None, use_errno=True), "sysctlbyname", c.c_int, c.c_char_p,
+                     c.c_void_p, c.POINTER(c.c_size_t), c.c_void_p, c.c_size_t)
+
+
+def memory_pressure():
+    level = c.c_int()
+    size = c.c_size_t(c.sizeof(level))
+    if _pressure_sysctl()(b"kern.memorystatus_vm_pressure_level", c.byref(level), c.byref(size), None, 0):
+        code = c.get_errno()
+        raise OSError(code, os.strerror(code))
+    # This sysctl uses the dispatch pressure mask: normal=1, warning=2, critical=4.
+    return level.value
+
+
 class _PropertyAddress(c.Structure):
     _fields_ = [("selector", c.c_uint32), ("scope", c.c_uint32), ("element", c.c_uint32)]
 

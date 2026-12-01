@@ -120,9 +120,8 @@ private func render(_ command: Command) throws {
     let length = command.legacy ? studio_vocal_stretch_offline_frame_count(wav.frames, command.durationFactor)
         : studio_vocal_warp_frame_count(wav.sampleRate, wav.frames, anchors, anchorCount)
     guard length > 0 else { throw CLIError("WarpMap anchors must strictly increase before and after rounding to frames and stay within the source.") }
-    try wav.checkMemory(outputFrames: length)
-    let input = try wav.read()
     let output = try wav.makeBuffer(frames: length)
+    let input = try wav.read()
     guard let source = input.floatChannelData?.pointee, let target = output.floatChannelData?.pointee else {
         throw CLIError("Float PCM buffers are unavailable.", status: 1)
     }

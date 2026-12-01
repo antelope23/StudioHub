@@ -11,17 +11,18 @@ import soundfile as sf
 from scipy import fft, signal
 
 from .audio import BLOCK, centered_read, wav_info
-from .runtime import check_memory, run_child
+from .runtime import check_memory, memory_scope, run_child
 from .warp import AlignmentError, WarpMap, sample_frame
 
 
+@memory_scope()
 def render(source: Path, warp_path: Path, output: Path, *, ssd_root: Path, check_cancelled=lambda: None) -> Path:
     """Render float32 WAV at the source rate, atomically, without overwriting."""
     source, warp_path, output = Path(source), Path(warp_path), Path(output)
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
     info = wav_info(source)
-    check_memory(12 * warp_path.stat().st_size)
+    check_memory()
     warp = WarpMap.read(warp_path)
     src, dst = warp.frames(info.samplerate, info.frames)
     binary = Path(ssd_root) / "bin" / "studio-stretch-cli"
@@ -37,7 +38,7 @@ def render(source: Path, warp_path: Path, output: Path, *, ssd_root: Path, check
             pending = _finish_native(source, native, pending, src, dst, check_cancelled)
         _check_output(pending, info, dst)
         check_cancelled()
-        check_memory()
+        check_memory(force=True)
         os.link(pending, output)
     return output
 
@@ -53,8 +54,6 @@ def _check_output(path, source_info, destination_frames):
 
 
 def _render_cli(binary, source, warp, info, dst, scratch, check_cancelled):
-    # The external renderer may hold complete input and output buffers.
-    check_memory(16 * info.channels * (info.frames + int(dst[-1])))
     checked_map = scratch / "anchors.json"
     pending = scratch / "native.wav"
     warp.write(checked_map)
@@ -163,7 +162,7 @@ def _stretch(audio, output, src, dst, check_cancelled):
     rate = audio.samplerate
     window_size = max(8, sample_frame(0.05, rate))
     hop = max(1, sample_frame(0.015, rate))
-    check_memory(128 * window_size)
+    check_memory()
     half = window_size // 2
     window = signal.windows.hann(window_size, sym=False).astype(np.float32)
     window_power = window**2

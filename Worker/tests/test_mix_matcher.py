@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -11,14 +12,38 @@ WORKER = Path(__file__).resolve().parents[1]
 RATE = 48_000
 
 
-def test_matcher_only_rejects_critical_memory_pressure(monkeypatch):
-    from studio_worker.mix_matcher import budget
+def test_matcher_reaches_input_validation_at_six_gb(monkeypatch):
+    from studio_worker.mix_matcher.budget import MatcherError
+    from studio_worker.mix_matcher.matcher import fit_vocal
+    from studio_worker.release3 import runtime
 
-    monkeypatch.setattr(budget, "pressure", lambda: 2)
-    budget.check_pressure()
-    monkeypatch.setattr(budget, "pressure", lambda: 4)
-    with pytest.raises(budget.MatcherError, match="critical memory pressure"):
-        budget.check_pressure()
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    monkeypatch.setattr(runtime, "physical_bytes", lambda: 6_000_000_000)
+    with pytest.raises(MatcherError, match="Expected sample rate") as error:
+        fit_vocal(np.zeros(1), np.zeros(1), sample_rate=5)
+    assert error.value.code == "invalid_request"
+    monkeypatch.setattr(runtime, "pressure", lambda: 4)
+    with pytest.raises(MatcherError, match="critical memory pressure"):
+        fit_vocal(np.zeros(1), np.zeros(1), sample_rate=5)
+
+
+def test_afx_replaces_legacy_mps_watermarks_before_initializing_the_allocator(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from studio_worker.mix_matcher import afx
+
+    monkeypatch.setenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.3")
+    monkeypatch.setenv("PYTORCH_MPS_LOW_WATERMARK_RATIO", "1.4")
+    monkeypatch.setattr(afx, "_verify_checkpoint", lambda _: None)
+    monkeypatch.setattr(torch.mps, "is_available", lambda: True)
+
+    def initialize(fraction):
+        assert fraction == float(os.environ["PYTORCH_MPS_HIGH_WATERMARK_RATIO"]) == 1
+        assert float(os.environ["PYTORCH_MPS_LOW_WATERMARK_RATIO"]) <= fraction
+        raise RuntimeError("test stops before loading weights")
+
+    monkeypatch.setattr(torch.mps, "set_per_process_memory_fraction", initialize)
+    with pytest.raises(RuntimeError, match="test stops before loading weights"):
+        afx.AfxRep("checkpoint.pth")
 
 
 @pytest.fixture

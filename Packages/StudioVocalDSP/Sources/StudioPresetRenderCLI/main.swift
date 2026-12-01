@@ -46,9 +46,8 @@ private func render(_ arguments: [String]) throws {
     let latency = Int(studio_vocal_preset_latency(processor))
     let tail = studio_vocal_preset_tail(processor)
     let length = wav.frames + Int(ceil(tail * wav.sampleRate))
-    try wav.checkMemory(outputFrames: length)
-    let source = try wav.read()
     let rendered = try wav.makeBuffer(frames: length)
+    let source = try wav.read()
     guard let inputSamples = source.floatChannelData?.pointee, let outputSamples = rendered.floatChannelData?.pointee else {
         throw CLIError("Could not access float PCM buffers.", status: 1)
     }

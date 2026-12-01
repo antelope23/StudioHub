@@ -44,7 +44,7 @@ def extract(path, check_cancelled) -> Features:
     mel, chroma = _filter_banks(frequencies)
     with sf.SoundFile(path) as audio:
         count = (audio.frames + HOP - 1) // HOP
-        check_memory(400 * count + 24_000_000)
+        check_memory()
         duration = audio.frames / ANALYSIS_RATE
         mfcc = np.empty((count, 12), dtype=np.float32)
         pitch_intervals = np.empty((count, 6), dtype=np.float32)
@@ -102,7 +102,7 @@ def with_embeddings(features: Features, embeddings: np.ndarray) -> Features:
     """Add mean-normalized, speaker-disentangled content on the acoustic grid."""
     width = embeddings.shape[1] - 1
     count = len(features.state)
-    check_memory(16 * count * width)
+    check_memory()
     times = STEP * (np.arange(count) + 0.5)
     matrix = np.empty((count, width), dtype=np.float32)
     for column in range(width):

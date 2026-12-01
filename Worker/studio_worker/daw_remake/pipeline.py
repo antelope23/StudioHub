@@ -15,6 +15,7 @@ import soundfile as sf
 from ..audio import SAMPLE_RATE, combine
 from ..drum_to_midi import _hits
 from ..models import Artifact, ModelCatalog
+from ..release3.runtime import StageMemory
 from ..storage import SSD
 from ..suno_rescue.macos import supervise
 from ..vocal_align.warp import sample_frame
@@ -353,6 +354,7 @@ def run_remake(source, *, options=None, ssd=None, emit=lambda _: None, check_can
         ssd.path(Path(sys.executable).resolve(strict=True))
         ssd.path(Path(sys.prefix).resolve(strict=True))
     supervise_disk = managed if supervise_disk is None else supervise_disk
+    memory = StageMemory(RemakeError)
     with ssd.temporary_workspace(), (supervise(ssd) if supervise_disk else nullcontext()) as supervisor:
         def checkpoint():
             check_cancelled()
@@ -363,6 +365,7 @@ def run_remake(source, *, options=None, ssd=None, emit=lambda _: None, check_can
                     ssd.path(".")
             except (OSError, RuntimeError, ValueError) as exc:
                 raise RemakeError("ssd_unavailable", str(exc)) from exc
+            memory.check()
 
         emit({"event": "progress", "stage": "daw_remake.waiting_for_ssd", "progress": 0.0})
         with ssd.model_stage_lock(checkpoint):

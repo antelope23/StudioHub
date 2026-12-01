@@ -6,6 +6,7 @@ import struct
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -13,7 +14,8 @@ import soundfile as sf
 
 from studio_worker import creative_ai
 from studio_worker.creative_ai import audio_cpp_bridge as bridge
-from studio_worker.creative_ai import memory, sam_audio
+from studio_worker.creative_ai import sam_audio
+from studio_worker.release3 import runtime as memory
 
 
 class Job:
@@ -56,50 +58,29 @@ def request(source, **options):
     return SimpleNamespace(input=source, options=options, commercial_safe_only=False)
 
 
-def test_memory_guard_uses_smaller_metal_budget_and_disables_cache(monkeypatch):
-    class MLX:
-        def device_info(self):
-            return {"max_recommended_working_set_size": 3_900_000_000}
+def test_mlx_child_keeps_aggressive_caching_and_admits_live_memory_below_the_ceiling(job, monkeypatch):
+    from studio_worker.creative_ai import child
 
-        def set_memory_limit(self, value):
-            assert value == 3_900_000_000
+    mx = pytest.importorskip("mlx.core")
+    cache_limit, memory_limit = Mock(), Mock()
+    monkeypatch.setattr(mx, "set_cache_limit", cache_limit)
+    monkeypatch.setattr(mx, "set_memory_limit", memory_limit)
+    monkeypatch.setattr(mx, "get_peak_memory", lambda: 9_000_000_000)
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    own_pid = os.getpid()
+    monkeypatch.setattr(memory, "stage_footprint",
+                        lambda pid: (6_000_000_000, 9_000_000_000) if pid == own_pid else (200_000_000,) * 2)
+    monkeypatch.setenv("STUDIOHUB_SSD_ROOT", str(job.ssd_root))
+    payload = job.work_dir / "stage.json"
+    payload.write_text(json.dumps({"scratch": str(job.work_dir)}))
+    monkeypatch.setattr(child, "model_assets", lambda *_: job.work_dir)
+    infer = Mock()
+    monkeypatch.setattr(sam_audio, "infer", infer)
 
-        def set_cache_limit(self, value):
-            assert value == 0
-
-        def reset_peak_memory(self):
-            pass
-
-        def get_peak_memory(self):
-            return 3_900_000_001
-
-    monkeypatch.setattr(memory, "memory_pressure", lambda: 1)
-    monkeypatch.setattr(memory, "process_footprint", lambda pid: 1_000_000)
-    guard = memory.MemoryGuard.for_mlx(MLX())
-    assert guard.limit == 3_900_000_000
-    with pytest.raises(creative_ai.CreativeError, match="budget") as raised:
-        guard.check()
-    assert raised.value.code == "memory_budget_exceeded"
-
-
-def test_memory_guard_checks_process_footprint_and_macos_pressure(monkeypatch):
-    pressure = 1
-    footprint = 4_500_000_000
-    monkeypatch.setattr(memory, "memory_pressure", lambda: pressure)
-    monkeypatch.setattr(memory, "process_footprint", lambda pid: footprint)
-    guard = memory.MemoryGuard(recommended=12_713_115_648)
-    guard.check(42)
-    footprint += 1
-    with pytest.raises(creative_ai.CreativeError, match="budget"):
-        guard.check(42)
-    pressure = 2
-    footprint = 1_000_000
-    active_guard = memory.MemoryGuard(recommended=12_713_115_648)
-    active_guard.check()
-    active_guard.check(42)
-    pressure = 4
-    with pytest.raises(creative_ai.CreativeError, match="pressure"):
-        active_guard.check(42)
+    child.run("sam_separate", "sam-audio-small-fp16", payload, Mock())
+    infer.assert_called_once()
+    cache_limit.assert_called_once_with(0)
+    memory_limit.assert_not_called()
 
 
 def test_zero_mps_watermark_is_removed_before_child_import(job, monkeypatch):
@@ -141,9 +122,7 @@ def test_mlx_launches_the_ssd_venv_symlink_within_the_stage(job, monkeypatch):
 def test_cancelled_child_is_reaped_and_inherits_the_model_lock(job, monkeypatch):
     from studio_worker.creative_ai.runtime import child_environment, run_child
 
-    monkeypatch.setattr(memory, "memory_pressure", lambda: 1)
-    monkeypatch.setattr(memory, "process_footprint", lambda pid: 1_000_000)
-    monkeypatch.setattr(memory, "recommended_working_set", lambda mx: 12_713_115_648)
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
     live_pid = []
 
     def check_cancelled():
@@ -167,21 +146,25 @@ time.sleep(30)
         os.kill(live_pid[0], 0)
 
 
-def test_native_stage_retains_peak_for_reporting_without_rejecting_reclaimed_memory(monkeypatch):
-    monkeypatch.setattr(memory, "memory_pressure", lambda: 2)
-    monkeypatch.setattr(memory, "stage_footprint", lambda _: (5_000_000_000, 8_510_000_000))
-    guard = memory.MemoryGuard(recommended=12_713_115_648, live_ceiling=8_500_000_000)
-    guard.check(42, parent_bytes=400_000_000)
-    guard.check(42, parent_bytes=400_000_000, exit_rss=8_520_000_000)
-    assert guard.physical_peak == 8_520_000_000
+def test_creative_child_reports_a_peak_above_the_ceiling_and_succeeds(job, monkeypatch, capsys):
+    from studio_worker.creative_ai.runtime import child_environment, run_child
+
+    worker_pid = os.getpid()
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    monkeypatch.setattr(memory, "stage_footprint",
+                        lambda pid: (200_000_000,) * 2 if pid == worker_pid else (6_000_000_000, 9_000_000_000))
+    lines = []
+    env = {**child_environment(job.ssd_root), "STUDIOHUB_CREATIVE_PROFILE": "1"}
+    run_child([sys.executable, "-c", "print('done')"], cwd=job.work_dir, env=env, ctx=job, on_line=lines.append)
+    assert lines == ["done"]
+    assert "process_peak_bytes=9000000000" in capsys.readouterr().err
 
 
 def test_native_child_reports_allocator_failure_from_stderr(job, monkeypatch):
     from studio_worker.creative_ai.runtime import child_environment, run_child
 
     job.request = SimpleNamespace(module="vocal_rescue")
-    monkeypatch.setattr(memory, "memory_pressure", lambda: 2)
-    monkeypatch.setattr(memory, "recommended_working_set", lambda mx: 12_713_115_648)
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
     with (job.ssd_root / "tmp" / "studiohub-model.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         job.stage_lock_fds = (lock.fileno(),)
@@ -349,9 +332,7 @@ def test_audio_cpp_failed_render_warns_once_and_leaves_no_output(job, monkeypatc
     catalog = bridge.read_catalog()
     catalog["models"]["apollo"]["weights"] = {"apollo.gguf": hashlib.sha256(gguf).hexdigest()}
     monkeypatch.setattr(bridge, "read_catalog", lambda: catalog)
-    monkeypatch.setattr(memory, "memory_pressure", lambda: 1)
-    monkeypatch.setattr(memory, "process_footprint", lambda pid: 1_000_000)
-    monkeypatch.setattr(memory, "recommended_working_set", lambda mx: 12_713_115_648)
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
 
     with pytest.raises(creative_ai.CreativeError, match=message) as raised:
         bridge.audio_cpp_bridge(job, operation="restore", model_id="apollo", input_path=source,

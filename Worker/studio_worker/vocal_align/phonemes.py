@@ -166,7 +166,7 @@ def decode_hubert(logits, edges, nonlexical, sequence, vocabulary, aspiration, *
     width = len(indices)
     if np.count_nonzero(indices) > length or length < 1:
         raise AlignmentError("invalid_request", "Too many phonemes for the available singing frames.")
-    check_memory(length * width + length * 32 + width * 48)
+    check_memory()
     backtrack = np.zeros((length, width), dtype=np.uint8)
     moves = np.full((3, width), -np.inf, dtype=np.float32)
     previous = np.full(width, -np.inf, dtype=np.float32)
@@ -283,8 +283,7 @@ def decode_ctc(logits, units, blank, forced_align, duration):
         occupied = np.arange(len(ids)) + np.cumsum(np.r_[False, ids[:-1] == ids[1:]])
         path[occupied] = ids
         return phones_from_ctc_path(path, units, blank=blank, duration=duration)
-    # The extension keeps two traceback bits per lattice cell.
-    check_memory((len(ids) + 2) * len(logits) // 2 + 5 * logits.nbytes + 32 * len(logits))
+    check_memory()
     probabilities = np.ascontiguousarray(logits - logsumexp(logits, axis=1, keepdims=True), dtype=np.float32)
     path, _ = forced_align(probabilities[None, :, :], ids[None, :], blank)
     return phones_from_ctc_path(path[0], units, blank=blank, duration=duration)

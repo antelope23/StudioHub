@@ -7,7 +7,7 @@ from pathlib import Path
 from time import sleep
 from typing import Callable, TypeVar
 
-from .profiles import stage_budget
+from .profiles import admit_stage
 from .runtime import StageMemory
 
 
@@ -95,13 +95,13 @@ class V3JobContext:
         except ValueError:
             ratio = 0
         if not math.isfinite(ratio) or ratio <= 0:
-            raise V3Error("memory_budget_exceeded", "PYTORCH_MPS_HIGH_WATERMARK_RATIO must be finite and positive.")
+            raise V3Error("invalid_request", "PYTORCH_MPS_HIGH_WATERMARK_RATIO must be finite and positive.")
         while self.supervisor is not None and self.supervisor.input_active():
             self.check_cancelled()
             sleep(.20)
         with self.ssd.model_stage_lock(self.check_cancelled) as fds:
-            budget = stage_budget(self, stage, model_id, profile_id)
-            self._memory = StageMemory(budget)
+            admit_stage(self, stage, model_id, profile_id)
+            self._memory = StageMemory(V3Error)
             self.stage_lock_fds = fds
             try:
                 self._memory.check(force=True)

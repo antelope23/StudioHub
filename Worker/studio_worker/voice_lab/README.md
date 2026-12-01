@@ -83,7 +83,7 @@ declared shape, including working buffers and optimizer state where applicable.
 | `shape` | `chunk_seconds`, `sample_rate_hz` for the input WAV, `batch_size` equal to 1 |
 | `measured_on` | `device` equal to `Apple M1 Pro`, `unified_memory_bytes` equal to `17179869184`, `macos_version` equal to `26.7.3` |
 | `peak_footprint_bytes`, `peak_gpu_bytes` | Measured peak physical footprint and GPU bytes, recorded separately |
-| `memory_budget_bytes`, `gpu_budget_bytes` | Stage budget defaults to 7,000,000,000 physical bytes with an 8,500,000,000-byte maximum. Built-in GPU stages target up to 7,000,000,000 bytes, bounded by the device recommendation. GPU profiles require a positive allocator budget where supported |
+| `memory_budget_bytes`, `gpu_budget_bytes` | Optional metadata from older profile manifests |
 | `license`, `license_tier`, `license_url`, `revision` | Exact license and provenance for the stage |
 | `files` | Map from each file role to `path` relative to SSD root, `sha256`, `revision`, `license`, `license_tier`, `license_url` |
 
@@ -92,11 +92,11 @@ lowercased encoder. Its acoustic stage inserts the voice ID, and the vocoder
 stage inserts the lowercased vocoder and voice ID. For example, `camp` uses
 `rvc-mlx-48k.content.contentvec.mlx`, `rvc-mlx-48k.acoustic.camp.mlx`, and
 `rvc-mlx-48k.vocoder.refinegan.camp.mlx`.
-The measured reference envelope must cover prompts up to 10 seconds. Built-in
-stages clear accelerator caches near the memory target and stop on critical
-macOS pressure or sustained physical footprint above 8.5 GB.
-Python UniverSR can retry a render with 6-second and then 4-second inference
-windows while keeping the original output sample grid.
+The measured reference envelope must cover prompts up to 10 seconds. Voice Lab
+clears caches from 7 GB of live combined physical footprint. The watchdog stops
+a stage on critical macOS pressure or combined footprint above 8.5 GB for at
+least 300 ms. Python UniverSR can retry allocation failures with 6-second and
+then 4-second inference windows while keeping the original output sample grid.
 
 | Built-in driver | Required file roles |
 | --- | --- |

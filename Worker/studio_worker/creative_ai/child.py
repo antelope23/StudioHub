@@ -1,15 +1,14 @@
 """Entry point for an isolated, single-model MLX stage."""
 
-import gc
 import json
 import os
 import sys
 import traceback
 from pathlib import Path
 
+from ..release3.runtime import StageMemory, clear_model_caches, is_allocation_failure, stage_footprint
 from ..storage import SSD
 from .assets import model_assets
-from .memory import MemoryGuard
 from .runtime import CreativeError, ssd_path
 
 
@@ -26,11 +25,14 @@ def run(stage, model, job, send):
     ssd = SSD(os.environ["STUDIOHUB_SSD_ROOT"])
     payload = json.loads(ssd_path(ssd, job).read_text())
     mx.set_default_device(mx.gpu)
-    guard = MemoryGuard.for_mlx(mx)
+    mx.set_cache_limit(0)
+    mx.reset_peak_memory()
+    parent = os.getppid()
+    memory = StageMemory(CreativeError, mx=mx)
 
-    def check():
+    def check(force=False):
         ssd_path(ssd, payload["scratch"])
-        guard.check()
+        memory.check(force=force, peer_pid=parent)
 
     def notify(progress, **counts):
         send(dict(progress=progress, counts=counts))
@@ -41,13 +43,13 @@ def run(stage, model, job, send):
         check()
         stages[stage](payload, directory, mx, check, notify)
         mx.synchronize()
-        check()
+        check(force=True)
         if os.getenv("STUDIOHUB_CREATIVE_PROFILE") == "1":
-            print(f"[creative_ai] {stage} process_peak_bytes={guard.physical_peak} mlx_peak_bytes={guard.mlx_peak}",
+            peak = stage_footprint(os.getpid())[1]
+            print(f"[creative_ai] {stage} process_peak_bytes={peak} mlx_peak_bytes={mx.get_peak_memory()}",
                   file=sys.stderr)
     finally:
-        gc.collect()
-        mx.clear_cache()
+        clear_model_caches(mx=mx)
 
 
 def main():
@@ -70,10 +72,8 @@ def main():
             return 1
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
-            exhausted = isinstance(exc, MemoryError) or any(
-                phrase in str(exc).lower() for phrase in ("out of memory", "insufficient memory", "memory limit")
-            )
-            send(dict(error="memory_budget_exceeded" if exhausted else "stage_failed", message=str(exc)))
+            code = "memory_budget_exceeded" if is_allocation_failure(exc) else "stage_failed"
+            send(dict(error=code, message=str(exc)))
             return 1
         send(dict(done=True))
         return 0

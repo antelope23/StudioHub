@@ -17,7 +17,7 @@ from .features import extract, with_embeddings
 from .models import infer, profiles
 from .phonemes import Phone
 from .render import render
-from .runtime import check_memory
+from .runtime import check_memory, memory_scope
 from .warp import AlignmentError
 
 
@@ -101,7 +101,7 @@ def _maps(reference, backings, infos, settings, transcript, language, commercial
 
     def load_phones(index):
         path = model_outputs[index]
-        check_memory(12 * path.stat().st_size)
+        check_memory()
         return [Phone(**span) for span in json.loads(path.read_text(encoding="utf-8"))]
 
     lead = load_features(0) if textless else load_phones(0)
@@ -137,6 +137,7 @@ def _managed_work(ssd, directory):
         raise AlignmentError("ssd_unavailable", f"Invalid alignment workspace: {exc}") from exc
 
 
+@memory_scope()
 def run(request, ctx):
     options = request.options
     if not isinstance(options, dict):
@@ -182,12 +183,13 @@ def run(request, ctx):
             artifacts.extend([V3Artifact("aligned_vocal", ready / wav, "audio/wav"),
                               V3Artifact("warp_map", ready / mapping, "application/json")])
         ctx.check_cancelled()
-        check_memory()
+        check_memory(force=True)
         pending.rename(ready)
     _progress(ctx, "render", 0.95, completed_chunks=len(paths), total_chunks=len(paths))
     return artifacts
 
 
+@memory_scope()
 def align_pair(reference, backing, *, options=None, ssd_root=None):
     if options is not None and not isinstance(options, dict):
         raise AlignmentError("invalid_request", "options must be an object.")

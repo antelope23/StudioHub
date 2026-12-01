@@ -76,7 +76,7 @@ def _band_path(source, target, center, radius, protect_breaths, check_cancelled)
     if np.any(stops <= starts):
         return None
     width = int(np.max(stops - starts))
-    check_memory((n + 1) * width + width * 128)
+    check_memory()
     trace = np.full((n + 1, width), 255, dtype=np.uint8)
     prev = older = prev_distance = np.empty(0, dtype=np.float32)
     for i, (start, stop) in enumerate(zip(starts, stops)):
@@ -127,7 +127,7 @@ def pyramid(lead: Features, backing: Features, delay: int, protect_breaths: bool
     s0, s1 = source_active[[0, -1]]
     t0, t1 = target_active[[0, -1]]
     mapped = None
-    check_memory(12 * (backing.vector.nbytes + lead.vector.nbytes) // 4)
+    check_memory()
     for level in (16, 4, 1):
         source = _resolution(backing, s0, s1, level)
         target = _resolution(lead, t0, t1, level)

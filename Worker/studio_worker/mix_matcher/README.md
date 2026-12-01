@@ -33,4 +33,9 @@ The full mix controls are available on `result.fit.mastering_controls`. Preset v
 - The encoder in `afx.py` adapts ST-ITO's Cnn14 inference code for serial batch-one Mid/Side evaluation and a FP32 FFT front end. The ST-ITO and original PANNs licenses accompany the adaptation. [ST-ITO source](https://github.com/csteinmetz1/st-ito/blob/ec50e0cc647cc3637d0cbbfc01d059c682c9fb27/st_ito/models/panns.py), [PANNs source](https://github.com/qiuqiangkong/audioset_tagging_cnn)
 - The vocal pipeline follows the DiffVox architecture and Gaussian-prior method with original DSP and studio profiles. Its implementation has no learned vocal weights. [DiffVox](https://github.com/SonyResearch/diffvox), [Gaussian-prior paper](https://arxiv.org/abs/2505.11315)
 
-The matching job uses up to 2.5 GB, rejects a disabled MPS watermark, and caps the MPS allocator before moving weights to the device. The AFx-Rep front end uses FP32 STFT and Mel on CPU, with 10-second windows and two seconds of overlap. It runs the encoder on MPS by default. Use a dedicated process for MPS matching because its allocator limit applies process-wide. `device="cpu"` selects the CPU encoder explicitly.
+The matcher reclaims caches from 7 GB of live physical footprint. Its watchdog
+stops the stage on critical macOS pressure or footprint above 8.5 GB for at least
+300 ms. The AFx-Rep front end uses FP32 STFT and Mel on CPU, with 10-second
+windows and two seconds of overlap. It runs the encoder on MPS by default.
+Use a dedicated process for MPS matching because its allocator settings apply
+process-wide. `device="cpu"` selects the CPU encoder explicitly.

@@ -17,8 +17,9 @@ import numpy as np
 import soundfile as sf
 
 from ..release3.contracts import V3Artifact
+from ..release3.runtime import StageMemory
 from ..storage import SSD
-from .budget import MatcherError, check_budget, check_pressure, check_watermark
+from .budget import MatcherError, check_watermark
 from .dsp import integrated_lufs, render_preset, true_peak_dbtp
 from .features import subbass_db
 from .matcher import FitResult, fit_mastering, fit_vocal
@@ -73,12 +74,14 @@ def _vocal_or_mix(scope, source, reference, ssd, checkpoint, device, stage_runne
 
 def _native_render(cli, source_path, preset_path, rendered_path, check_cancelled):
     command = [cli, "--input", source_path, "--preset", preset_path, "--output", rendered_path]
+    memory = StageMemory(MatcherError)
     with TemporaryDirectory(prefix="renderer-", dir=preset_path.parent) as directory:
         with (Path(directory) / "stderr.log").open("w+b") as log:
             with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log) as process:
                 try:
                     while True:
                         check_cancelled()
+                        memory.check(peer_pid=process.pid)
                         try:
                             code = process.wait(timeout=0.2)
                             break
@@ -160,8 +163,8 @@ def match_wavs(source_path, reference_path, output_dir, *, scope, ssd_root=None,
                stage_runner=None):
     """Fit WAV excerpts and stage a v1 preset and optional 48 kHz float preview on SSD."""
     check_watermark()
-    check_pressure()
-    check_budget()
+    memory = StageMemory(MatcherError)
+    memory.check()
     if scope not in ("vocal", "mix") or type(preview) is not bool:
         raise MatcherError("invalid_request", "Expected vocal or mix scope and a boolean preview flag")
     if type(analysis_seconds) not in (int, float) or not 15 <= analysis_seconds <= 30:
@@ -215,7 +218,7 @@ def match_wavs(source_path, reference_path, output_dir, *, scope, ssd_root=None,
         if not preview:
             rendered_path.unlink(missing_ok=True)
         check_cancelled()
-        check_budget()
+        memory.check(force=True)
         if output_dir.exists():
             raise MatcherError("invalid_request", "Matcher output directory already exists")
         artifacts.rename(ssd.path(output_dir))

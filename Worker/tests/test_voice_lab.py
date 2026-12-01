@@ -2,12 +2,17 @@ import fcntl
 import hashlib
 import json
 import math
+import os
+import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import soundfile as sf
+
+from studio_worker.release3 import runtime as memory
 
 
 SR = 48_000
@@ -271,7 +276,7 @@ def test_v3_job_delivers_individual_dry_files_and_mono_safe_bus(tmp_path, monkey
 
     request, context, events = job_paths(tmp_path)
     request.options["apply_studio_post_dsp"] = True
-    monkeypatch.setattr(stages, "check_pressure", lambda: None)
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
     received_f0 = []
 
     def synthetic_model(_runtime, model, stage, tasks, params, directory, **kwargs):
@@ -329,28 +334,78 @@ def test_commercial_filter_rejects_nested_voice_before_any_stage(tmp_path):
     assert list(context.work_dir.iterdir()) == []
 
 
-def test_budget_accepts_seven_decimal_gb_and_rejects_oversized_profile_and_unlimited_mps(monkeypatch):
+def test_rejects_unlimited_mps_watermark(monkeypatch):
     from studio_worker.voice_lab.models import VoiceLabError
-    from studio_worker.voice_lab.stages import _budget, check_positive_mps_limit
+    from studio_worker.voice_lab.stages import check_positive_mps_limit
 
-    assert _budget({"peak_footprint_bytes": 6_800_000_000, "peak_gpu_bytes": 6_500_000_000,
-                    "gpu_budget_bytes": 7_000_000_000}) == (7_000_000_000, 7_000_000_000)
-    with pytest.raises(VoiceLabError) as error:
-        _budget({"peak_footprint_bytes": 4_400_000_000, "peak_gpu_bytes": 0, "memory_budget_bytes": 8_500_000_001})
-    assert error.value.code == "memory_budget_exceeded"
     monkeypatch.setenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
     with pytest.raises(VoiceLabError, match="positive"):
         check_positive_mps_limit()
 
 
-def test_voice_lab_allows_warning_memory_pressure(monkeypatch):
+def test_legacy_profile_limit_does_not_disqualify_a_six_gb_model(tmp_path, monkeypatch):
+    from studio_worker.voice_lab import stages
+
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
+    request, context, _ = job_paths(tmp_path)
+    runtime = stages.Runtime(context, request.commercial_safe_only)
+    weights = tmp_path / "model.bin"
+    weights.write_bytes(b"checkpoint")
+    manifest = tmp_path / "models/voice_lab/profiles/universr.universr.mlx/manifest.json"
+    manifest.parent.mkdir(parents=True)
+    license_info = {"license": "MIT", "license_tier": "commercial_safe",
+                    "license_url": "https://example.com/license", "revision": "v1"}
+    manifest.write_text(json.dumps({
+        **license_info, "schema_version": 1, "model_id": "universr", "stage": "universr", "backend": "mlx",
+        "shape": {"chunk_seconds": 10, "sample_rate_hz": 24_000, "batch_size": 1}, "measured_on": stages.TARGET,
+        "peak_footprint_bytes": 6_000_000_000, "peak_gpu_bytes": 5_000_000_000,
+        "memory_budget_bytes": 3_000_000_000, "gpu_budget_bytes": 2_500_000_000,
+        "files": {"weights": {**license_info, "path": weights.name,
+                              "sha256": hashlib.sha256(weights.read_bytes()).hexdigest()}},
+    }))
+    profile, = runtime.profiles("universr", "universr", seconds=10, sample_rate=24_000, backends=("mlx",))
+    assert profile.files["weights"] == weights.resolve()
+
+
+def test_pinned_adapter_can_read_legacy_memory_fields_and_cleanup(tmp_path):
+    adapter = tmp_path / "adapter.py"
+    adapter.write_text("""
+from pathlib import Path
+
+def load(job, torch, device):
+    assert job["budget"] == job["ceiling"] == 8_500_000_000
+    assert job["gpu_budget"] == 0
+    assert job["near_memory_target"](force_cleanup=True) is False
+    return lambda task: Path(task["output"]).write_text("ok")
+""")
+    output = tmp_path / "output.txt"
+    error = tmp_path / "error.json"
+    request = tmp_path / "stage.json"
+    request.write_text(json.dumps({
+        "driver": "adapter", "backend": "onnx_cpu", "model_id": "custom", "stage": "render",
+        "files": {"adapter": str(adapter)}, "tasks": [{"output": str(output)}], "params": {},
+        "error": str(error), "stats": str(tmp_path / "stats.json"),
+    }))
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+           "STUDIOHUB_SSD_ROOT": str(tmp_path)}
+    status = subprocess.run([sys.executable, "-B", "-m", "studio_worker.voice_lab._stage", str(request)],
+                            cwd=tmp_path, env=env, check=False).returncode
+    assert status == 0, error.read_text() if error.is_file() else status
+    assert output.read_text() == "ok"
+
+
+def test_voice_lab_allows_warning_memory_pressure(tmp_path, monkeypatch):
     from studio_worker.voice_lab import VoiceLabError, stages
 
-    monkeypatch.setattr(stages, "pressure", lambda: 2)
-    stages.check_pressure()
-    monkeypatch.setattr(stages, "pressure", lambda: 4)
+    request, context, _ = job_paths(tmp_path)
+    runtime = stages.Runtime(context, request.commercial_safe_only)
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    monkeypatch.setattr(memory, "monotonic", lambda: 10.0)
+    runtime.checkpoint()
+    monkeypatch.setattr(memory, "pressure", lambda: 4)
+    monkeypatch.setattr(memory, "monotonic", lambda: 10.1)
     with pytest.raises(VoiceLabError, match="critical memory pressure"):
-        stages.check_pressure()
+        runtime.checkpoint()
 
 
 def test_seed_training_limits_validate_duration_and_step_count():
@@ -397,7 +452,7 @@ def test_stage_subprocess_inherits_legacy_lock_and_releases_it(tmp_path, monkeyp
     from studio_worker.voice_lab import stages
 
     request, context, _ = job_paths(tmp_path)
-    monkeypatch.setattr(stages, "check_pressure", lambda: None)
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
     runtime = stages.Runtime(context, request.commercial_safe_only)
     lock_path = context.ssd_root / ".studiohub-inference.lock"
     probe = """
@@ -425,10 +480,13 @@ def test_stage_terminates_process_over_budget(tmp_path, monkeypatch):
     from studio_worker.voice_lab import stages, VoiceLabError
 
     request, context, _ = job_paths(tmp_path)
-    monkeypatch.setattr(stages, "check_pressure", lambda: None)
+    worker_pid = os.getpid()
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
+    monkeypatch.setattr(memory, "stage_footprint",
+                        lambda pid: (300_000_000,) * 2 if pid == worker_pid else (8_300_000_000,) * 2)
     runtime = stages.Runtime(context, request.commercial_safe_only)
-    with pytest.raises(VoiceLabError) as error:
-        runtime.command([sys.executable, "-c", "import time; time.sleep(0.35)"], context.work_dir, budget=1)
+    with pytest.raises(VoiceLabError, match="physical memory ceiling") as error:
+        runtime.command([sys.executable, "-c", "import time; time.sleep(2)"], context.work_dir)
     assert error.value.code == "memory_budget_exceeded"
 
 
@@ -495,7 +553,7 @@ def test_swiftf0_bootstraps_without_a_preinstalled_profile(tmp_path, monkeypatch
     request, context, events = job_paths(tmp_path)
     ctx = V3JobContext(V3Request("voice", "voice_lab", request.input, request.options, True),
                        SSD(tmp_path), context.work_dir, events.append, lambda: None)
-    monkeypatch.setattr(stages, "check_pressure", lambda: None)
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
 
     def execute(_runtime, profile, tasks, _params, _directory):
         assert ctx.stage_lock_fds
@@ -512,7 +570,7 @@ def test_swiftf0_bootstraps_without_a_preinstalled_profile(tmp_path, monkeypatch
         assert result["f0"].tolist() == [260]
 
 
-def test_universr_retries_smaller_python_windows_on_allocation_failure_and_near_target(tmp_path, monkeypatch):
+def test_universr_retries_smaller_python_windows_on_allocation_failure(tmp_path, monkeypatch):
     from studio_worker.suno_rescue import universr_block
     from studio_worker.voice_lab import drivers
 
@@ -523,13 +581,9 @@ def test_universr_retries_smaller_python_windows_on_allocation_failure_and_near_
     def enhance(samples, **options):
         attempts.append(samples.shape[0])
         assert options["input_sr"] == 24_000
-        if samples.shape[0] >= 240_000:
+        if samples.shape[0] >= 144_000:
             raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
         return torch.full((samples.shape[0] * 2,), .25, dtype=torch.float32)
-
-    def near_target(*, force_cleanup=False):
-        cleanup.append(force_cleanup)
-        return not force_cleanup
 
     model = SimpleNamespace(enhance=enhance)
     model.float = model.eval = lambda: model
@@ -540,11 +594,11 @@ def test_universr_retries_smaller_python_windows_on_allocation_failure_and_near_
     source, output = tmp_path / "source.wav", tmp_path / "result.wav"
     sf.write(source, np.full(8 * 24_000, .1, np.float32), 24_000, subtype="FLOAT")
     run = drivers.universr({"files": {"weights": tmp_path / "pytorch_model.bin", "config": tmp_path / "config.yaml"},
-                            "checkpoint": lambda: None, "near_memory_target": near_target}, torch, "cpu")
+                            "checkpoint": lambda: None, "clear_caches": lambda: cleanup.append("cleared")}, torch, "cpu")
     run({"input": source, "output": output, "output_rate": SR, "frames": 8 * SR, "seed": 0})
 
     assert 240_000 <= attempts[0] < 241_000 and 144_000 <= attempts[1] < 145_000
-    assert attempts[2:] == [96_000] * 3 and cleanup == [True, False, True]
+    assert attempts[2:] == [96_000] * 3 and cleanup == ["cleared", "cleared"]
     np.testing.assert_array_equal(sf.read(output, dtype="float32")[0], np.full(8 * SR, .25, np.float32))
 
 

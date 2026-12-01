@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import signal
@@ -307,7 +308,7 @@ def test_memory_headroom_retries_with_shorter_windows_and_discards_partial_outpu
         output.write_bytes(str(spec["chunk_seconds"]).encode())
         on_chunk(1, len(attempts), 2)
         if spec["chunk_seconds"] > 4:
-            raise runtime.ChunkMemoryError("Near the Metal soft limit")
+            raise runtime.ChunkMemoryError("The model could not allocate memory")
         return 2_000_000_000
 
     monkeypatch.setattr(pipeline, "run_stage_process", process)
@@ -627,47 +628,46 @@ def test_rejects_unbounded_mps_before_configuring_storage(job, monkeypatch, rati
     assert not calls
 
 
-def test_budget_uses_metal_recommendation_and_installs_positive_mps_cap(monkeypatch):
-    cuts = []
-    mx = SimpleNamespace(
-        device_info=lambda: {"max_recommended_working_set_size": 3_200_000_000},
-        set_cache_limit=lambda limit: cuts.append(("cache", limit)),
-        set_memory_limit=lambda limit: cuts.append(("mlx", limit)),
-        reset_peak_memory=Mock(),
-    )
-    torch = SimpleNamespace(mps=SimpleNamespace(
-        recommended_max_memory=lambda: 6_400_000_000,
-        set_per_process_memory_fraction=lambda ratio: cuts.append(("mps", ratio)),
-    ))
-    budget = runtime.configure_memory(mx, torch, backend="mlx-roformer", worker_limit=4_000_000_000)
-    assert cuts[0] == ("cache", 0)
-    assert 0 < cuts[1][1] < 3_200_000_000
-    assert 0 < cuts[2][1] <= 3_200_000_000 / 6_400_000_000
-    assert cuts[1][1] + cuts[2][1] * 6_400_000_000 <= 3_200_000_000
-    assert budget < 3_200_000_000
+def test_model_child_clears_caches_at_seven_gb_and_finishes(monkeypatch):
+    from studio_worker.release3 import runtime as memory
 
+    mx = pytest.importorskip("mlx.core")
+    torch = pytest.importorskip("torch")
+    clear_mlx, clear_mps, collect = Mock(), Mock(), Mock()
+    mlx_limit, mps_limit = Mock(), Mock()
+    monkeypatch.setattr(mx, "set_memory_limit", mlx_limit)
+    monkeypatch.setattr(mx, "set_cache_limit", Mock())
+    monkeypatch.setattr(mx, "clear_cache", clear_mlx)
+    monkeypatch.setattr(torch.mps, "set_per_process_memory_fraction", mps_limit)
+    monkeypatch.setattr(torch.mps, "empty_cache", clear_mps)
+    monkeypatch.setattr(memory.gc, "collect", collect)
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    current = 6_000_000_000
+    own_pid = os.getpid()
+    monkeypatch.setattr(memory, "stage_footprint",
+                        lambda pid: (current, 9_000_000_000) if pid == own_pid else (200_000_000,) * 2)
+    monkeypatch.setattr(runtime, "stage_footprint", memory.stage_footprint)
+    events = []
+    monkeypatch.setattr(runtime, "protocol_stdout", lambda: nullcontext(events.append))
+    monkeypatch.setattr(runtime.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"backend":"mlx-roformer"}'))
 
-def test_chunk_only_retries_if_memory_is_still_close_after_clearing_caches(monkeypatch):
-    monkeypatch.setattr(runtime, "pressure", lambda: 2)
-    monkeypatch.setattr(runtime, "footprint", lambda _: (2_150_000_000, 7_000_000_001))
-    cached_bytes = 700_267_000
-    mlx_peak = 6_300_000_000
+    def render(_spec, _mx, _torch, checkpoint):
+        nonlocal current
+        checkpoint(1, 2, 1)
+        clear_mlx.assert_not_called()
+        clear_mps.assert_not_called()
+        current = 6_800_000_000
+        checkpoint(2, 2, 0)
 
-    def clear_mps():
-        nonlocal cached_bytes
-        cached_bytes = 0
-
-    mx = SimpleNamespace(get_peak_memory=lambda: mlx_peak, clear_cache=Mock(), reset_peak_memory=Mock())
-    mps = SimpleNamespace(driver_allocated_memory=lambda: cached_bytes, empty_cache=Mock(side_effect=clear_mps))
-    spec = {"worker_limit": 8_250_000_000, "retry_smaller_chunks": True}
-    runtime.check_chunk_memory(spec, mx, mps, 7_000_000_000)
-    mx.clear_cache.assert_called_once()
-    mps.empty_cache.assert_called_once()
-
-    mlx_peak = 6_750_000_000
-    with pytest.raises(runtime.ChunkMemoryError, match="close to the stage memory target"):
-        runtime.check_chunk_memory(spec, mx, mps, 7_000_000_000)
-    runtime.check_chunk_memory({**spec, "retry_smaller_chunks": False}, mx, mps, 7_000_000_000)
+    monkeypatch.setattr(backends, "execute_stage", render)
+    assert runtime.child_main() == 0, events
+    assert events[-1] == {"peak_memory_bytes": 9_000_000_000}
+    mlx_limit.assert_not_called()
+    mps_limit.assert_not_called()
+    collect.assert_called_once()
+    clear_mlx.assert_called_once()
+    clear_mps.assert_called_once()
 
 
 def test_cpu_torch_allocator_error_is_retryable():
@@ -675,11 +675,13 @@ def test_cpu_torch_allocator_error_is_retryable():
 
 
 def test_watchdog_stops_a_stage_independently_of_progress(monkeypatch):
+    from studio_worker.release3 import runtime as memory
+
     terminated = threading.Event()
     child = SimpleNamespace(pid=-12, poll=lambda: 0 if terminated.is_set() else None, wait=Mock())
     supervisor = SimpleNamespace(check=Mock(), input_active=lambda: False)
-    monkeypatch.setattr(runtime, "pressure", lambda: 2)
-    monkeypatch.setattr(runtime, "footprint", lambda pid: (8_600_000_000,) * 2 if pid == child.pid
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    monkeypatch.setattr(memory, "stage_footprint", lambda pid: (8_600_000_000,) * 2 if pid == child.pid
                         else (50_000_000, 50_000_000))
     signals = []
 

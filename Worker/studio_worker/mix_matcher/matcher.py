@@ -6,7 +6,8 @@ from math import exp, isfinite, log
 
 import numpy as np
 
-from .budget import MatcherError, check_budget, check_pressure, check_watermark
+from ..release3.runtime import StageMemory
+from .budget import MatcherError, check_watermark
 from .dsp import BUTTERWORTH_Q, _render, db_gain, eq_response_db, eq_sos, integrated_lufs, protect_subbass, true_peak_dbtp
 from .features import StyleLoss
 from .schema import SAMPLE_RATE, neutral_preset, validate_preset
@@ -269,9 +270,8 @@ def _measure_afx(embed, audio, rate):
 def _fit(source, reference, rate, scope, *, steps, target_lufs, analysis_seconds, preset_id, name,
          seed, afx, eq_builder, check_cancelled, progress):
     check_watermark()
-    check_pressure()
-    mps = getattr(afx, "mps", None)
-    check_budget(mps)
+    memory = StageMemory(MatcherError, mps=getattr(afx, "mps", None))
+    memory.check()
     if not rate_ok(rate):
         raise MatcherError("invalid_request", "Expected sample rate from 24 to 192 kHz")
     if type(steps) is not int or not 100 <= steps <= 300:
@@ -314,10 +314,9 @@ def _fit(source, reference, rate, scope, *, steps, target_lufs, analysis_seconds
     def evaluate(vector, perceptual):
         nonlocal evaluated
         check_cancelled()
-        check_budget(mps)
+        memory.check()
         evaluated += 1
         if evaluated % 8 == 0:
-            check_pressure()
             progress(min(0.98, evaluated / total), evaluated, total)
         parameters = _decode(vector, neutral, knobs, rate)
         audio = _render(source, rate, parameters, eq_builder=eq_builder, limiter=parameters.get("limiter"))
@@ -373,7 +372,7 @@ def _fit(source, reference, rate, scope, *, steps, target_lufs, analysis_seconds
         after = measure(rendered, style, False)
     validate_preset(settings, sample_rate=rate)
     true_peak = true_peak_dbtp(rendered)
-    check_budget(mps)
+    memory.check(force=True)
     progress(0.99, total, total)
     return FitResult(settings, steps, before, after, loss.source.lufs, loss.reference.lufs, style.lufs, true_peak,
                      loss.source.sub_db if mix else None, loss.reference.sub_db if mix else None,

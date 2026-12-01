@@ -44,7 +44,10 @@ The caller can try the next admitted backend after `unsupported_backend`.
 
 ## Profile measurements
 
-Set `STUDIOHUB_CREATIVE_PROFILE=1` to report physical and MLX peaks to stderr.
+Stages clear caches from 7 GB of live combined physical footprint. The watchdog
+stops a stage on critical macOS pressure or combined footprint above 8.5 GB
+for at least 300 ms. Set `STUDIOHUB_CREATIVE_PROFILE=1` to report physical and
+MLX peaks to stderr.
 The `audio.cpp` build and all five pinned GGUF packages were checked on M1 Pro
 16 GB, macOS 26.7.3. These 2.5-second mono renders completed on Metal.
 

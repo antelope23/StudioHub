@@ -1,5 +1,7 @@
 import json
 import math
+import os
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,6 +10,34 @@ import soundfile as sf
 
 
 RATE = 48_000
+
+
+def test_model_subprocess_completes_at_six_gb_and_ignores_its_lifetime_peak(monkeypatch):
+    from studio_worker.release3 import runtime as memory
+    from studio_worker.vocal_align import runtime
+
+    worker_pid = os.getpid()
+    monkeypatch.setattr(memory, "stage_footprint",
+                        lambda pid: (200_000_000,) * 2 if pid == worker_pid else (6_000_000_000, 9_000_000_000))
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    assert runtime.run_child([sys.executable, "-c", "import time; time.sleep(0.1)"], lambda: None) == 0
+
+
+def test_alignment_watchdog_starts_fresh_for_the_next_job(monkeypatch):
+    from studio_worker.release3 import runtime as memory
+    from studio_worker.vocal_align.runtime import check_memory, memory_scope
+
+    now = 10.0
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    monkeypatch.setattr(memory, "monotonic", lambda: now)
+    monkeypatch.setattr(memory, "physical_bytes", lambda: 8_600_000_000)
+    with memory_scope():
+        check_memory()
+        now += .20
+        check_memory()
+    with memory_scope():
+        now += .20
+        check_memory()
 
 
 def take(path, timing, pitch_scale=1.0):

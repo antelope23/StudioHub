@@ -10,7 +10,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from ..release3.runtime import CRITICAL_PRESSURE, MODEL_MEMORY_CEILING, PhysicalMemoryWatchdog, pressure, stage_footprint
+from ..release3.runtime import MPS_WATERMARKS, StageMemory
 from ..storage import inference_lock_fds
 
 
@@ -22,10 +22,6 @@ class RemakeError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
-
-
-def _fail_memory(limit, peak):
-    return RemakeError("memory_budget_exceeded", f"DAW Remake measured {peak:,} bytes at a {limit:,}-byte limit.")
 
 
 def _terminate(child):
@@ -72,12 +68,8 @@ class StageRunner:
 
     def call(self, command, directory, *, name=None):
         self._wait_for_input()
-        if pressure() >= CRITICAL_PRESSURE:
-            raise RemakeError("memory_budget_exceeded", "macOS reports critical memory pressure.")
-        parent = stage_footprint(os.getpid())[0]
-        limit = MODEL_MEMORY_CEILING
-        if parent >= limit:
-            raise _fail_memory(limit, parent)
+        memory = StageMemory(RemakeError)
+        parent, _ = memory.check(force=True)
         scratch = str(self.ssd.path(directory))
         env = {
             **os.environ,
@@ -90,9 +82,7 @@ class StageRunner:
             "TMP": scratch,
             "OMP_NUM_THREADS": "1",
             "VECLIB_MAXIMUM_THREADS": "1",
-            "PYTORCH_MPS_HIGH_WATERMARK_RATIO": "0.67",
-            "PYTORCH_MPS_LOW_WATERMARK_RATIO": "0.55",
-            "STUDIOHUB_REMAKE_STAGE_BYTES": str(limit - parent),
+            **MPS_WATERMARKS,
         }
         try:
             child = subprocess.Popen(
@@ -105,19 +95,12 @@ class StageRunner:
         peak = parent
         paused = False
         next_input_check = 0.0
-        watchdog = PhysicalMemoryWatchdog(limit)
         try:
             while True:
                 self.check()
-                if pressure() >= CRITICAL_PRESSURE:
-                    raise RemakeError("memory_budget_exceeded", "macOS reports critical memory pressure.")
                 now = time.monotonic()
-                parent = stage_footprint(os.getpid())[0]
-                current, child_peak = stage_footprint(child.pid)
+                parent, child_peak = memory.check(force=True, peer_pid=child.pid)
                 peak = max(peak, parent + child_peak)
-                live = parent + current
-                if watchdog.exceeded(live, now):
-                    raise _fail_memory(limit, live)
                 pid, status, usage = os.wait4(child.pid, os.WNOHANG)
                 if pid:
                     child.returncode = os.waitstatus_to_exitcode(status)
@@ -135,8 +118,9 @@ class StageRunner:
         finally:
             _terminate(child)
         self.check()
+        memory.check(force=True)
         if child.returncode == MEMORY_EXIT:
-            raise RemakeError("memory_budget_exceeded", f"Stage {name or command[0]} reached its memory limit.")
+            raise RemakeError("memory_budget_exceeded", f"Stage {name or command[0]} stopped while handling memory. See stderr.")
         if child.returncode:
             raise RemakeError("stage_failed", f"Stage {name or command[0]} exited with status {child.returncode}. See stderr.")
         self.report(name or Path(command[0]).name, peak)

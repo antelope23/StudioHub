@@ -54,8 +54,9 @@ swift run --package-path Packages/StudioVocalDSP -c release studio-stretch-cli \
 
 Both commands write 32-bit float WAV at the input rate and channel count. Use a
 fresh output path. The preset renderer compensates the fixed AU latency and
-includes the preset’s tail. Both commands cap input and output PCM at 1 GiB
-combined.
+includes the preset’s tail. Core Audio must be able to represent each PCM buffer
+on its own. StudioHub's Worker monitors the combined physical footprint during
+job renders.
 
 ### Saturation model slots
 
