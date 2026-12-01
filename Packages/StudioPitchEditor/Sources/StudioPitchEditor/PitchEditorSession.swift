@@ -6,6 +6,7 @@ public enum NoteBoundary: Sendable { case start, end }
 public struct PitchEditorSnapshot: Sendable {
     public let document: PitchEditorDocument
     public let notes: [VocalNoteBlock]
+    let key: PitchKey
     let destinationRanges: [Range<Int>]
 
     public var requiresNeuralBounce: Bool {
@@ -85,7 +86,7 @@ public final class PitchEditorSession {
     }
 
     public func snapshot() -> PitchEditorSnapshot {
-        PitchEditorSnapshot(document: document, notes: state.notes, destinationRanges: state.ranges)
+        PitchEditorSnapshot(document: document, notes: state.notes, key: state.key, destinationRanges: state.ranges)
     }
 
     public func selectNote(_ id: UUID?) {

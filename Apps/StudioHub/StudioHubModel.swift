@@ -223,7 +223,9 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         return true
     }
 
-    func selectBeat(_ track: BeatTrack) {
+    func selectBeat(_ track: BeatTrack?) {
+        beats.selectedBeat = track
+        guard let track else { return }
         beats.promote(track)
         updateActiveBeat(track)
     }
@@ -235,6 +237,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func updateActiveBeat(_ track: BeatTrack) {
+        if beats.selectedBeat?.path == track.path { beats.selectedBeat = track }
         let identity = preferences.ssd?.identity ?? ""
         camp.setBeat(track, id: "\(identity):\(track.id.map(String.init) ?? track.path)")
     }
@@ -288,7 +291,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         renderV3(.init(
             input: bounce.inputWAV,
             operation: .pitchEditor(.init(pitchCurve: bounce.pitchCurve, modifiedF0: bounce.modifiedF0,
-                                          warpMap: bounce.warpMap)),
+                                          warpMap: bounce.warpMap, key: bounce.key)),
             commercialSafeOnly: commercialSafeOnly, id: bounce.id
         ), tool: .pitch) {
             guard let volume, staging.lastPathComponent == bounce.id,

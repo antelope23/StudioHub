@@ -169,7 +169,14 @@ time.sleep(30)
         os.kill(live_pid[0], 0)
 
 
-def test_ace_routes_dry_hook_metadata_and_waits_for_each_stage(job, monkeypatch):
+@pytest.mark.parametrize("sent_key,expected_key", [
+    ("F♯ minor", "F# minor"),
+    ("G# harmonic minor", "G# harmonic minor"),
+    ("G# dorian", "G# dorian"),
+    ("G# phrygian", "G# phrygian"),
+    ("G# mixolydian", "G# mixolydian"),
+])
+def test_ace_routes_dry_hook_metadata_and_waits_for_each_stage(job, monkeypatch, sent_key, expected_key):
     from studio_worker.creative_ai import vocal_to_bgm
 
     source = wave(job.ssd_root / "Beats" / "dry hook.wav", frames=48_000)
@@ -179,8 +186,9 @@ def test_ace_routes_dry_hook_metadata_and_waits_for_each_stage(job, monkeypatch)
         assert ctx is job
         assert payload["input"] == str(source)
         assert (payload["bpm"], payload["keyscale"], payload["prompt"], payload["lyrics"]) == (
-            142, "F# minor", "Dark trap", "[Chorus]\nЛети"
+            142, expected_key, "Dark trap", "[Chorus]\nЛети"
         )
+        assert f"Key: {expected_key}." in vocal_to_bgm._caption(payload)
         calls.append((stage, model_id))
         on_progress(0.75)
         if stage == "ace_vae_decode":
@@ -189,7 +197,7 @@ def test_ace_routes_dry_hook_metadata_and_waits_for_each_stage(job, monkeypatch)
     monkeypatch.setattr(vocal_to_bgm, "run_mlx_stage", child)
     artifacts = creative_ai.run(request(
         source, operation="vocal_to_bgm", prompt="Dark trap", bpm=142,
-        key="F♯ minor", lyrics="[Chorus]\nЛети",
+        key=sent_key, lyrics="[Chorus]\nЛети",
     ), job)
     assert [stage for stage, _ in calls] == [
         "ace_plan", "ace_text", "ace_vae_encode", "ace_dit", "ace_vae_decode",

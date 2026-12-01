@@ -6,6 +6,7 @@ public struct PitchEditorView: View {
     private let engine: PitchRenderEngine
     private let ssdRoot: URL?
     private let commercialSafeOnly: Bool
+    private let referenceKey: PitchKey?
     private let onNeuralBounce: ((NeuralPitchBounceRequest) -> Void)?
 
     @State private var audition = PitchAudition()
@@ -14,15 +15,18 @@ public struct PitchEditorView: View {
     @State private var bounceTask: Task<Void, Never>?
     @State private var bounceMessage: String?
     @State private var bounceFailed = false
+    @State private var keySelection: KeyScaleSelection?
 
     public init(
         session: PitchEditorSession, renderEngine: PitchRenderEngine = .init(), ssdRoot: URL? = nil,
-        commercialSafeOnly: Bool = false, onNeuralBounce: ((NeuralPitchBounceRequest) -> Void)? = nil
+        commercialSafeOnly: Bool = false, referenceKey: PitchKey? = nil,
+        onNeuralBounce: ((NeuralPitchBounceRequest) -> Void)? = nil
     ) {
         self.session = session
         self.engine = renderEngine
         self.ssdRoot = ssdRoot
         self.commercialSafeOnly = commercialSafeOnly
+        self.referenceKey = referenceKey
         self.onNeuralBounce = onNeuralBounce
     }
 
@@ -59,35 +63,24 @@ public struct PitchEditorView: View {
     }
 
     private var toolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) {
-                title
-                transport
-                Spacer(minLength: 0)
-                keyControls
-                bounceButton
-            }
-            VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 14) {
                     title
-                    Spacer(minLength: 0)
                     transport
-                }
-                HStack(spacing: 14) {
-                    keyControls
                     Spacer(minLength: 0)
                     bounceButton
                 }
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    title
-                    Spacer(minLength: 0)
-                    transport
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        title
+                        Spacer(minLength: 0)
+                        transport
+                    }
+                    bounceButton.frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                keyControls
-                bounceButton.frame(maxWidth: .infinity, alignment: .trailing)
             }
+            keyControls
         }
         .controlSize(.small)
         .padding(.horizontal, 14)
@@ -147,34 +140,22 @@ public struct PitchEditorView: View {
     }
 
     private var keyControls: some View {
-        HStack(spacing: 6) {
-            Picker("Root Note", selection: Binding(
-                get: { session.key.tonic },
-                set: { session.setKey(PitchKey(tonic: $0, scale: session.key.scale)) }
-            )) {
-                ForEach(PitchKey.pitchClassNames.indices, id: \.self) { index in
-                    Text(PitchKey.pitchClassNames[index]).tag(index)
-                }
-            }
-            .labelsHidden()
-            .fixedSize()
-            Picker("Scale", selection: Binding(
-                get: { session.key.scale },
-                set: { session.setKey(PitchKey(tonic: session.key.tonic, scale: $0)) }
-            )) {
-                ForEach(PitchScale.allCases, id: \.self) { scale in Text(scale.rawValue).tag(scale) }
-            }
-            .labelsHidden()
-            .fixedSize()
+        HStack(alignment: .top, spacing: 8) {
+            KeyScalePicker(selection: Binding(get: {
+                if let keySelection, keySelection.key == session.key { return keySelection }
+                return .chosen(session.key)
+            }, set: {
+                keySelection = $0
+                session.setKey($0.key)
+            }), input: .constant(session.document.sourceWAV), referenceKey: referenceKey, noKeyLabel: "Chromatic")
             Button("Snap to Key") {
                 session.snapToKey(noteID: session.selectedNoteID)
                 auditionSelection()
             }
+            .buttonStyle(.bordered)
             .disabled(session.selectedNote?.isLocked ?? !session.notes.contains { !$0.isLocked })
             .help("Snap the selected note or all unlocked notes if nothing is selected")
         }
-        .pickerStyle(.menu)
-        .fixedSize()
     }
 
     private var bounceButton: some View {

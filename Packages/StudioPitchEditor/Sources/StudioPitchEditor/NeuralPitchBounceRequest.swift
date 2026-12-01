@@ -7,6 +7,7 @@ public struct NeuralPitchBounceRequest: Encodable, Sendable {
     public let modifiedF0: URL
     public let pitchCurve: URL
     public let warpMap: URL
+    public let key: String?
     public let commercialSafeOnly: Bool
 
     private enum CodingKeys: String, CodingKey {
@@ -18,6 +19,7 @@ public struct NeuralPitchBounceRequest: Encodable, Sendable {
         let pitch_curve: String
         let warp_map: String
         let modified_f0: String
+        let key: String?
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -27,7 +29,7 @@ public struct NeuralPitchBounceRequest: Encodable, Sendable {
         try values.encode("pitch_editor", forKey: .module)
         try values.encode(inputWAV.path, forKey: .input)
         try values.encode(Options(pitch_curve: pitchCurve.path, warp_map: warpMap.path,
-                                  modified_f0: modifiedF0.path), forKey: .options)
+                                  modified_f0: modifiedF0.path, key: key), forKey: .options)
         try values.encode(commercialSafeOnly, forKey: .commercialSafeOnly)
     }
 
@@ -57,6 +59,7 @@ extension PitchRenderEngine {
             modifiedF0: published.appendingPathComponent("modified-f0.json"),
             pitchCurve: published.appendingPathComponent("pitch-curve.json"),
             warpMap: published.appendingPathComponent("warp-map.json"),
+            key: snapshot.key.workerName,
             commercialSafeOnly: commercialSafeOnly
         )
         let manager = FileManager.default

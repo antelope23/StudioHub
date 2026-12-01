@@ -243,7 +243,8 @@ private func requestJSON(_ request: WorkerRequest) throws -> [String: Any] {
         operation: .pitchEditor(.init(
             pitchCurve: root.appendingPathComponent("pitch-curve.json"),
             modifiedF0: root.appendingPathComponent("modified-f0.json"),
-            warpMap: root.appendingPathComponent("warp-map.json")
+            warpMap: root.appendingPathComponent("warp-map.json"),
+            key: "G# phrygian"
         ))
     )
     let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
@@ -254,6 +255,7 @@ private func requestJSON(_ request: WorkerRequest) throws -> [String: Any] {
     #expect(options["pitch_curve"] == root.path + "/pitch-curve.json")
     #expect(options["modified_f0"] == root.path + "/modified-f0.json")
     #expect(options["warp_map"] == root.path + "/warp-map.json")
+    #expect(options["key"] == "G# phrygian")
 }
 
 @Test func v3NDJSONUsesTheActionBeforeDecodingWorkerPayload() throws {

@@ -65,7 +65,7 @@ final class VocalMixLab {
         tool = .voice
     }
 
-    func openPitchTake(_ input: URL, key: String?) async {
+    func openPitchTake(_ input: URL, key: PitchKey) async {
         pitchNotice = StudioNotice(text: "Analyzing pitch…")
         let analysis = Task.detached(priority: .userInitiated) {
             try PitchEditorDocument.openWAV(at: input)
@@ -75,7 +75,7 @@ final class VocalMixLab {
                 try await analysis.value
             } onCancel: { analysis.cancel() }
             try Task.checkCancellation()
-            pitchSession = PitchEditorSession(document: document, key: key.flatMap(PitchKey.init(beatFinderKey:)) ?? .chromatic)
+            pitchSession = PitchEditorSession(document: document, key: key)
             results[.pitch] = nil
             notices[.pitch] = nil
             pitchNotice = nil

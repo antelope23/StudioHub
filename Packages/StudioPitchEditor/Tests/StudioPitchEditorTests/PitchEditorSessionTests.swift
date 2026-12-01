@@ -1,5 +1,17 @@
 import Testing
+import Foundation
 import StudioPitchEditor
+
+@Test func autoKeyAppliesOnlyToTheAnalyzedTake() {
+    let first = URL(fileURLWithPath: "/studio/lead.wav")
+    let second = URL(fileURLWithPath: "/studio/double.wav")
+    let key = PitchKey(tonic: 8, scale: .minor)
+    let detected = KeyScaleSelection.detected(key, source: first, confidence: 0.78)
+    #expect(detected.forInput(first)?.key.workerName == "G# minor")
+    #expect(detected.forInput(second) == nil)
+    #expect(detected.forInput(nil) == nil)
+    #expect(KeyScaleSelection.chosen(key).forInput(second)?.key == key)
+}
 
 @MainActor
 struct PitchEditorSessionTests {

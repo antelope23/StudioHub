@@ -7,6 +7,7 @@ import StudioLibrary
 final class BeatCatalog {
     private(set) var library: BeatLibrary?
     private(set) var folder: URL?
+    var selectedBeat: BeatTrack?
     private(set) var revision = 0
     private(set) var opening = false
     private(set) var notice: StudioNotice?
@@ -38,6 +39,7 @@ final class BeatCatalog {
         indexer = nil
         watcherTask = nil
         library = nil
+        if self.root != root || self.folder != folder { selectedBeat = nil }
         self.root = root
         self.folder = folder
         self.recording = recording

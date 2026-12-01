@@ -128,6 +128,7 @@ final class LiveMusicAnalysis: PCMProcessor {
     private let binWidth: Double
     private let chromaDecay: Double
     private let profile: LiveKeyProfile
+    private let keyOnly: Bool
     private let profiles: [[Double]]
     private let window: [Float]
     private var mid: [Float]
@@ -145,18 +146,19 @@ final class LiveMusicAnalysis: PCMProcessor {
     private var stabilizer: LiveMusicStabilizer?
     private(set) var snapshot: LiveMusicSnapshot
 
-    init?(sampleRate: Int, profile: LiveKeyProfile, mode: LiveMusicMode? = nil) {
+    init?(sampleRate: Int, profile: LiveKeyProfile, mode: LiveMusicMode? = nil, keyOnly: Bool = false) {
         let windowSize = sampleRate >= 88_200 ? 8_192 : 4_096
         guard let transform = studio_dsp_spectrum_create(windowSize) else { return nil }
         self.transform = transform
         self.sampleRate = sampleRate
         self.windowSize = windowSize
         self.profile = profile
+        self.keyOnly = keyOnly
         profiles = profile.weights.map(Self.standardize)
         hopSize = windowSize / 4
         updateEvery = max(1, sampleRate / hopSize / 4)
         binWidth = Double(sampleRate) / Double(windowSize)
-        chromaDecay = exp(-Double(hopSize) / (Double(sampleRate) * 4))
+        chromaDecay = keyOnly ? 1 : exp(-Double(hopSize) / (Double(sampleRate) * 4))
         var window = [Float](repeating: 0, count: windowSize)
         vDSP_hann_window(&window, vDSP_Length(windowSize), Int32(vDSP_HANN_DENORM))
         self.window = window
@@ -216,10 +218,11 @@ final class LiveMusicAnalysis: PCMProcessor {
         // Retain strong pitches even when opposite polarity cancels the mid channel.
         for bin in 0..<bins { spectrum[bin] = max(spectrum[bin], sideSpectrum[bin]) }
         addPitchPeaks()
+        guard !keyOnly else { return }
         addSpectralFlux()
         windowsProcessed += 1
         if windowsProcessed % updateEvery == 0 {
-            let key = estimateKey()
+            let key = estimateKey()?.key
             let bpm = tempo.estimate()
             let interval = Double(updateEvery * hopSize) / Double(sampleRate)
             let stable = stabilizer?.update(key: key, bpm: bpm, interval: interval) ?? (key: key, bpm: bpm)
@@ -270,7 +273,7 @@ final class LiveMusicAnalysis: PCMProcessor {
         rmsFlux += 0.05 * (flux - rmsFlux)
     }
 
-    private func estimateKey() -> LiveKey? {
+    func estimateKey() -> (key: LiveKey, correlation: Double)? {
         let tuning = [-1, 0, 1].max { a, b in
             let energyA = (0..<12).reduce(0.0) { $0 + chroma[($1 * 3 + a + 36) % 36] }
             let energyB = (0..<12).reduce(0.0) { $0 + chroma[($1 * 3 + b + 36) % 36] }
@@ -301,7 +304,7 @@ final class LiveMusicAnalysis: PCMProcessor {
             }
         }
         guard best >= 0.35, best - runnerUp >= 0.01 else { return nil }
-        return LiveKey(tonic: bestTonic, mode: bestMode, confidence: best - runnerUp)
+        return (LiveKey(tonic: bestTonic, mode: bestMode, confidence: best - runnerUp), best)
     }
 
     private static func standardize(_ values: [Double]) -> [Double] {

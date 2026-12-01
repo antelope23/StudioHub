@@ -16,6 +16,7 @@ struct PitchRenderEngineTests {
             try JSONEncoder().encode(frames).write(to: f0JSON)
             let document = try PitchEditorDocument.openWAV(at: wav, swiftF0JSON: f0JSON)
             let session = PitchEditorSession(document: document)
+            session.setKey(try #require(PitchKey(beatFinderKey: " A♭   Phrygian ")))
             let id = session.notes[0].id
             let engine = PitchRenderEngine()
             session.setPitch(of: id, to: 59)
@@ -44,7 +45,8 @@ struct PitchRenderEngineTests {
             #expect(record["input"] as? String == request.inputWAV.path)
             #expect(record["commercial_safe_only"] as? Bool == true)
             let options = try #require(record["options"] as? [String: String])
-            #expect(Set(options.keys) == ["pitch_curve", "warp_map", "modified_f0"])
+            #expect(Set(options.keys) == ["pitch_curve", "warp_map", "modified_f0", "key"])
+            #expect(options["key"] == "G# phrygian")
             #expect(options["modified_f0"] == request.modifiedF0.path)
             let pitchCurve = try JSONDecoder().decode(PitchCurve.self, from: Data(contentsOf: request.pitchCurve))
             #expect(abs(pitchCurve.semitones(atSourceSeconds: 0.05) - 3) < 1e-9)

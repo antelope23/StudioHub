@@ -288,11 +288,13 @@ public struct PitchNeuralBounceOptions: Encodable, Sendable {
     public let pitchCurve: URL
     public let modifiedF0: URL
     public let warpMap: URL?
+    public let key: String?
 
-    public init(pitchCurve: URL, modifiedF0: URL, warpMap: URL? = nil) {
+    public init(pitchCurve: URL, modifiedF0: URL, warpMap: URL? = nil, key: String? = nil) {
         self.pitchCurve = pitchCurve
         self.modifiedF0 = modifiedF0
         self.warpMap = warpMap
+        self.key = key
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -300,10 +302,11 @@ public struct PitchNeuralBounceOptions: Encodable, Sendable {
             let pitch_curve: String
             let modified_f0: String
             let warp_map: String?
+            let key: String?
         }
         try Options(pitch_curve: pitchCurve.path(percentEncoded: false),
                     modified_f0: modifiedF0.path(percentEncoded: false),
-                    warp_map: warpMap?.path(percentEncoded: false)).encode(to: encoder)
+                    warp_map: warpMap?.path(percentEncoded: false), key: key).encode(to: encoder)
     }
 }
 

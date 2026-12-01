@@ -79,6 +79,17 @@ def test_choir_presets_supply_requested_parts(preset, count, names):
         assert semitones["third_R"] == pytest.approx(4, abs=.13)
 
 
+@pytest.mark.parametrize("scale,tones", [
+    ("dorian", (8, 10, 11, 13, 15, 17, 18)),
+    ("phrygian", (8, 9, 11, 13, 15, 16, 18)),
+    ("mixolydian", (8, 10, 12, 13, 15, 17, 18)),
+])
+def test_choir_accepts_modal_keys_from_the_picker(scale, tones):
+    from studio_worker.voice_lab.choir import parse_key
+
+    assert parse_key(f"G# {scale}") == tones
+
+
 def test_chords_change_diatonic_harmony_before_synthesis():
     from studio_worker.voice_lab.choir import choir_parts, layer_f0, parse_chords, parse_key
 

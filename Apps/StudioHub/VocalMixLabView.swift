@@ -56,7 +56,7 @@ struct VocalMixLabView: View {
     @State private var trainingTakes: [URL] = []
     @State private var choir = VoiceLabChoirPreset.tightDoubles
     @State private var layers = 2
-    @State private var voiceKey = ""
+    @State private var voiceKeyOverride: KeyScaleSelection?
     @State private var postDSP = false
     @State private var dryExports = true
 
@@ -75,6 +75,7 @@ struct VocalMixLabView: View {
 
     @State private var creativeInput: URL?
     @State private var selectedCreativeOperation = CreativeAIOperation.vocalToBGM
+    @State private var creativeKeyOverride: KeyScaleSelection?
     @State private var prompt = ""
     @State private var lyrics = ""
     @State private var samMode = SAMAudioMode.isolate
@@ -82,7 +83,26 @@ struct VocalMixLabView: View {
     private var lab: VocalMixLab { model.vocalMixLab }
     private var unavailable: Bool { model.ssdRoot == nil || lab.isBusy || model.stem.isBusy }
     private var commercialOnly: Bool { model.commercialSafeOnly }
-    private var activeBeatKey: String? { model.camp.activeBeat?.musicalKey }
+    private var activeBeatKey: PitchKey? {
+        guard let name = model.beats.selectedBeat?.musicalKey,
+              let key = PitchKey(beatFinderKey: name), key.workerName != nil else { return nil }
+        return key
+    }
+    private var beatOrHUDKey: PitchKey? {
+        if let activeBeatKey { return activeBeatKey }
+        let capture = model.capture
+        guard model.isHUDVisible, let name = capture.key else { return nil }
+        if !capture.musicLocked {
+            guard case .running = capture.status else { return nil }
+        }
+        return PitchKey(beatFinderKey: name)
+    }
+    private var voiceKey: KeyScaleSelection {
+        voiceKeyOverride?.forInput(lab.voiceInput) ?? .chosen(activeBeatKey ?? .chromatic)
+    }
+    private var creativeKey: KeyScaleSelection {
+        creativeKeyOverride?.forInput(creativeInput) ?? .chosen(activeBeatKey ?? .chromatic)
+    }
     private var voiceDirectory: URL? { model.ssdRoot?.appending(path: "models/rvc_voices") }
 
     var body: some View {
@@ -135,10 +155,6 @@ struct VocalMixLabView: View {
         .onChange(of: commercialOnly, initial: true) { _, _ in enforceLicenseMode() }
         .onChange(of: choir) { _, _ in
             if layers != layerCount { layers = layerCount }
-        }
-        .onChange(of: activeBeatKey, initial: true) { _, key in
-            if voiceKey != (key ?? "") { voiceKey = key ?? "" }
-            lab.pitchSession?.setKey(key.flatMap(PitchKey.init(beatFinderKey:)) ?? .chromatic)
         }
     }
 
@@ -229,7 +245,8 @@ struct VocalMixLabView: View {
     }
 
     private var voiceLab: some View {
-        Section("Voice & Choir Lab") {
+        @Bindable var lab = lab
+        return Section("Voice & Choir Lab") {
             LabFileRow("Dry vocal WAV", url: lab.voiceInput, types: [.wav], start: model.ssdRoot) { lab.voiceInput = $0 }
             Picker("Mode", selection: Binding(get: { voiceMode }, set: { mode in
                 selectedVoiceMode = mode
@@ -270,8 +287,8 @@ struct VocalMixLabView: View {
                 Picker("Voices", selection: Binding(get: { layerCount }, set: { layers = $0 })) {
                     ForEach(Array(layerRange), id: \.self) { Text("\($0)").tag($0) }
                 }
-                TextField("Key / Scale", text: $voiceKey, prompt: Text("F♯ minor"))
-                    .help("Filled from the selected Beat Finder track. Edit it for a different vocal key.")
+                KeyScalePicker(selection: Binding(get: { voiceKey }, set: { voiceKeyOverride = $0 }),
+                               input: $lab.voiceInput, referenceKey: beatOrHUDKey)
             }
             if voiceMode == .fineTune {
                 LabFileRow("Training WAVs", files: trainingTakes, types: [.wav], start: model.ssdRoot) { trainingTakes = $0 }
@@ -282,12 +299,12 @@ struct VocalMixLabView: View {
             Toggle("Export individual dry 48k WAVs", isOn: $dryExports)
             runButton(voiceMode == .choir ? "Render Choir" : "Render Voice", enabled: voiceReady) {
                 guard let input = lab.voiceInput, let voiceSource = voiceSources.first else { return }
-                let key = voiceKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 submit(input, .voiceLab(.init(
                     model: voiceModel, source: voiceSource,
                     additionalChoirVoices: voiceMode == .choir ? Array(voiceSources.dropFirst()) : [],
                     choirPreset: voiceMode == .choir ? choir : nil,
-                    layerCount: voiceMode == .choir ? layerCount : nil, key: key.isEmpty ? nil : key,
+                    layerCount: voiceMode == .choir ? layerCount : nil,
+                    key: voiceMode == .choir ? voiceKey.key.workerName : nil,
                     fewShotInputs: voiceMode == .fineTune ? trainingTakes : [],
                     applyStudioPostDSP: postDSP, exportIndividualDry: dryExports
                 )), .voice)
@@ -318,7 +335,7 @@ struct VocalMixLabView: View {
         lab.voiceInput != nil && !voiceSources.isEmpty && availableEngines.contains(voiceModel) &&
             (voiceMode != .choir || voiceSources.count <= layerCount) &&
             (voiceMode != .fineTune || !trainingTakes.isEmpty) &&
-            (voiceMode != .choir || choir == .tightDoubles || !voiceKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            (voiceMode != .choir || choir == .tightDoubles || voiceKey.key.workerName != nil)
     }
 
     private var alignMode: VocalAlignMode {
@@ -400,7 +417,10 @@ struct VocalMixLabView: View {
                 .lineLimit(2...4)
             if creativeOperation == .vocalToBGM {
                 TextField("Lyrics (optional)", text: $lyrics, axis: .vertical).lineLimit(2...4)
-                LabeledContent("Beat Finder", value: beatReadout)
+                LabeledContent("Beat Finder", value: model.beats.selectedBeat == nil
+                               ? "No beat selected" : StudioReadout.bpm(model.beats.selectedBeat?.bpm))
+                KeyScalePicker(selection: Binding(get: { creativeKey }, set: { creativeKeyOverride = $0 }),
+                               input: $creativeInput, referenceKey: beatOrHUDKey)
             } else {
                 Picker("Output", selection: $samMode) {
                     Text("Isolate sound").tag(SAMAudioMode.isolate)
@@ -416,33 +436,26 @@ struct VocalMixLabView: View {
                 let bgm = creativeOperation == .vocalToBGM
                 submit(creativeInput, .creativeAI(.init(
                     operation: creativeOperation, prompt: prompt,
-                    bpm: bgm ? model.camp.activeBeat?.bpm : nil, key: bgm ? activeBeatKey : nil,
+                    bpm: bgm ? model.beats.selectedBeat?.bpm : nil, key: bgm ? creativeKey.key.workerName : nil,
                     lyrics: bgm && !lyrics.isEmpty ? lyrics : nil, mode: bgm ? nil : samMode
                 )), .creative)
             }
         }
     }
 
-    private var beatReadout: String {
-        var items = [activeBeatKey].compactMap { $0 }
-        if let bpm = model.camp.activeBeat?.bpm {
-            items.append("\(bpm.formatted(.number.precision(.fractionLength(0...1)))) BPM")
-        }
-        return items.isEmpty ? "No beat selected" : items.joined(separator: " · ")
-    }
-
     private var pitchEditor: some View {
         VStack(spacing: 0) {
             LabFileRow("Mono vocal WAV", url: lab.pitchSession?.document.sourceWAV,
                        types: [.wav], start: model.ssdRoot) { url in
-                if let url { Task { await lab.openPitchTake(url, key: activeBeatKey) } }
+                if let url { Task { await lab.openPitchTake(url, key: activeBeatKey ?? .chromatic) } }
             }
             .disabled(lab.pitchNotice?.isError == false || lab.isBusy)
             .padding(.horizontal, 18).padding(.vertical, 8)
             if let notice = lab.pitchNotice { NoticeLabel(notice: notice).padding(.horizontal, 18) }
             if let session = lab.pitchSession {
                 PitchEditorView(session: session, ssdRoot: unavailable ? nil : model.ssdRoot,
-                                commercialSafeOnly: commercialOnly, onNeuralBounce: model.renderPitchBounce)
+                                commercialSafeOnly: commercialOnly, referenceKey: beatOrHUDKey,
+                                onNeuralBounce: model.renderPitchBounce)
                     .id(ObjectIdentifier(session))
             } else {
                 ContentUnavailableView("Choose a mono vocal take", systemImage: "pianokeys")

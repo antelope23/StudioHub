@@ -103,8 +103,16 @@ struct BeatFinderView: View {
         }
         .onChange(of: filters) { limit = 150 }
         .onChange(of: selectedTrack) { previous, track in
-            if let track, previous?.path == track.path { model.updateActiveBeat(track) }
-            if track == nil { audition.close() }
+            if let track {
+                if previous?.path == track.path {
+                    model.updateActiveBeat(track)
+                } else if model.beats.selectedBeat?.path != track.path {
+                    model.selectBeat(track)
+                }
+            } else {
+                model.selectBeat(nil)
+                audition.close()
+            }
         }
         .onChange(of: model.tab) { _, tab in if tab != .beats { pauseAudition() } }
         .onDisappear(perform: pauseAudition)
@@ -178,7 +186,7 @@ struct BeatFinderView: View {
         audition.close()
         sectionResult = nil
         selection = path
-        if let selectedTrack { model.selectBeat(selectedTrack) }
+        model.selectBeat(selectedTrack)
     }
 
     private func prepareAudition(for track: BeatTrack) {

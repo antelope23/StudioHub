@@ -147,6 +147,58 @@ func fileAnalysisMeasuresOnlyTheBouncePCM(channels: UInt32) throws {
     }
 }
 
+@Test(arguments: [1, 2])
+func fileKeyAnalysisDetectsGSharpMinorInAShortWAV(channels: UInt32) throws {
+    try inWAVDirectory { directory in
+        let url = directory.appending(path: "Chord.wav")
+        try writeKeyFixture(to: url, channels: channels) { time in
+            0.45 * sin(2 * .pi * 207.652 * time)
+                + 0.27 * sin(2 * .pi * 246.942 * time)
+                + 0.27 * sin(2 * .pi * 311.127 * time)
+        }
+
+        let result = try #require(try AudioFileAnalysis.readKey(url))
+        #expect(result.key.tonic == .gSharp)
+        #expect(result.key.mode == .minor)
+        #expect((0.65...1).contains(result.confidence))
+    }
+}
+
+@Test func fileKeyAnalysisReportsLowConfidenceForASinglePitch() throws {
+    try inWAVDirectory { directory in
+        let url = directory.appending(path: "Single note.wav")
+        try writeKeyFixture(to: url, channels: 1) { 0.5 * sin(2 * .pi * 440 * $0) }
+
+        let result = try #require(try AudioFileAnalysis.readKey(url))
+        #expect((0..<0.65).contains(result.confidence))
+    }
+}
+
+@Test func fileKeyAnalysisFindsNoKeyInSilence() throws {
+    try inWAVDirectory { directory in
+        let url = directory.appending(path: "Silence.wav")
+        try writeKeyFixture(to: url, channels: 1) { _ in 0 }
+
+        #expect(try AudioFileAnalysis.readKey(url) == nil)
+    }
+}
+
+private func writeKeyFixture(to url: URL, channels: UInt32, sample: (Double) -> Double) throws {
+    let rate = 48_000.0
+    let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                           sampleRate: rate, channels: channels, interleaved: true))
+    let file = try AVAudioFile(forWriting: url, settings: format.settings,
+                               commonFormat: .pcmFormatFloat32, interleaved: true)
+    let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 9_600))
+    pcm.frameLength = pcm.frameCapacity
+    let samples = try #require(pcm.floatChannelData?.pointee)
+    for frame in 0..<Int(pcm.frameLength) {
+        let value = Float(sample(Double(frame) / rate))
+        for channel in 0..<Int(channels) { samples[frame * Int(channels) + channel] = value }
+    }
+    try file.write(from: pcm)
+}
+
 @Test func shadowPlayExportsAtMostTheLatestMinute() throws {
     let history = ShadowHistory(sampleRate: 10, byteCapacity: 8_000)
     let samples = (0..<650).flatMap { [Float($0), Float(-$0)] }

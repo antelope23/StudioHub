@@ -38,7 +38,9 @@ def _metadata(options):
     key = options.get("keyscale", options.get("key"))
     if key is not None:
         normalized = key.split("·")[0].strip().replace("♯", "#").replace("♭", "b") if isinstance(key, str) else ""
-        if not re.fullmatch(r"[A-G][#b]? (?:minor|major)", normalized, re.IGNORECASE):
+        if not re.fullmatch(
+            r"[A-G][#b]? (?:minor|major|harmonic minor|dorian|phrygian|mixolydian)", normalized, re.IGNORECASE
+        ):
             raise CreativeError("invalid_request", "key must be a Beat Finder key such as F# minor.")
         key = normalized[0].upper() + normalized[1:].lower()
     lyrics = options.get("lyrics", "")
@@ -114,7 +116,10 @@ def encode_text(payload, directory, mx, check, notify):
     encoder = TextEncoder(str(directory))
     check()
     bpm = payload["bpm"] if payload["bpm"] is not None else "N/A"
-    key = payload["keyscale"] or "N/A"
+    key = payload["keyscale"]
+    # ACE-Step defines keyscale metadata for major and minor. The caption carries other modes.
+    if key is None or key.split(" ", 1)[1] not in ("major", "minor"):
+        key = "N/A"
     metadata = f"- bpm: {bpm}\n- timesignature: N/A\n- keyscale: {key}\n- duration: {payload['duration']:.2f} seconds\n"
     text, text_mask = encoder.encode(SFT_GEN_PROMPT.format(TASK_INSTRUCTIONS["cover"], _caption(payload), metadata))
     lyrics, lyric_mask = encoder.embed_tokens("# Languages\nunknown\n\n# Lyric\n[instrumental]<|endoftext|>")

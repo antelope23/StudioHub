@@ -2,6 +2,12 @@ import AVFoundation
 import CStudioDSP
 
 public struct AudioFileAnalysis: Sendable {
+    public struct KeyEstimate: Sendable {
+        public let key: LiveKey
+        /// Relative strength of the estimate on a 0...1 scale.
+        public let confidence: Double
+    }
+
     public let key: LiveKey?
     public let bpm: Double?
     public let integratedLUFS: Double?
@@ -9,6 +15,18 @@ public struct AudioFileAnalysis: Sendable {
     /// Reads a mono or stereo bounce off the UI thread. Key and tempo use a
     /// central excerpt, while integrated loudness meters the full file.
     public static func read(_ url: URL, keyProfile: LiveKeyProfile = .bgate) throws -> Self {
+        try measure(url, keyProfile: keyProfile, keyOnly: false).metadata
+    }
+
+    /// Reads only the central 30 seconds or the full file if shorter. Call off the UI thread.
+    public static func readKey(_ url: URL, keyProfile: LiveKeyProfile = .bgate) throws -> KeyEstimate? {
+        try measure(url, keyProfile: keyProfile, keyOnly: true).keyEstimate
+    }
+
+    private static func measure(
+        _ url: URL, keyProfile: LiveKeyProfile, keyOnly: Bool
+    ) throws -> (metadata: Self, keyEstimate: KeyEstimate?) {
+        try Task.checkCancellation()
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: true)
         let format = file.processingFormat
         let channels = Int(format.channelCount)
@@ -20,18 +38,21 @@ public struct AudioFileAnalysis: Sendable {
 
         let layout = channels == 1 ? STUDIO_DSP_METER_MONO : STUDIO_DSP_METER_STEREO
         let blocks = min(8 * 60 * 60 * 10, Int(frames / Int64(rate / 10) + 1))
-        let meter = studio_dsp_meter_create(rate, layout, blocks)
+        let meter = keyOnly ? nil : studio_dsp_meter_create(rate, layout, blocks)
         defer { if let meter { studio_dsp_meter_destroy(meter) } }
 
-        let analysis = LiveMusicAnalysis(sampleRate: Int(rate), profile: keyProfile)
+        let analysis = LiveMusicAnalysis(sampleRate: Int(rate), profile: keyProfile, keyOnly: keyOnly)
         let excerptLength = min(frames, 30 * Int64(rate))
         let excerptStart = (frames - excerptLength) / 2
         let excerptEnd = excerptStart + excerptLength
         var stereo = channels == 1 ? [Float](repeating: 0, count: Int(pcm.frameCapacity) * 2) : []
-        var position: Int64 = 0
-        while position < frames {
+        if keyOnly { file.framePosition = excerptStart }
+        let endFrame = keyOnly ? excerptEnd : frames
+        var position = file.framePosition
+        while position < endFrame {
             try Task.checkCancellation()
-            try file.read(into: pcm)
+            let frameCount = AVAudioFrameCount(min(endFrame - position, Int64(pcm.frameCapacity)))
+            try file.read(into: pcm, frameCount: frameCount)
             guard pcm.frameLength > 0, let samples = pcm.floatChannelData?.pointee else {
                 throw CocoaError(.fileReadCorruptFile)
             }
@@ -58,6 +79,14 @@ public struct AudioFileAnalysis: Sendable {
 
         let loudness = meter.map { studio_dsp_meter_read_integrated_loudness($0) }
         let lufs = loudness.flatMap { $0.lufs.isFinite && !$0.history_truncated ? $0.lufs : nil }
-        return Self(key: analysis?.snapshot.key, bpm: analysis?.snapshot.beatsPerMinute, integratedLUFS: lufs)
+        let metadata = Self(key: analysis?.snapshot.key, bpm: analysis?.snapshot.beatsPerMinute, integratedLUFS: lufs)
+        let keyEstimate: KeyEstimate? = if keyOnly, let estimate = analysis?.estimateKey() {
+            // A good fit alone can still leave two keys nearly tied. Cap the displayed
+            // strength by their separation, with a 0.20 correlation gap counting as strong.
+            KeyEstimate(key: estimate.key, confidence: min(1, estimate.correlation, estimate.key.confidence / 0.20))
+        } else {
+            nil
+        }
+        return (metadata, keyEstimate)
     }
 }

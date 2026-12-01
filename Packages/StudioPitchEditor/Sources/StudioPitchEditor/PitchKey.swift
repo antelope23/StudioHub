@@ -44,6 +44,19 @@ public struct PitchKey: Equatable, Sendable {
 
     public static let chromatic = PitchKey(tonic: 0, scale: .chromatic)
     public static let pitchClassNames = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]
+    static let pickerScales: [PitchScale] = [.minor, .major, .harmonicMinor, .dorian, .phrygian, .mixolydian]
+    private static let workerRoots = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    private static let flatRoots = [1: "Db", 3: "Eb", 6: "Gb", 8: "Ab", 10: "Bb"]
+
+    static let pickerRoots = workerRoots.enumerated().map { index, root in
+        flatRoots[index].map { "\(root) / \($0)" } ?? root
+    }
+
+    /// The note and scale understood by the worker, with ASCII sharps and a lowercase scale.
+    public var workerName: String? {
+        guard Self.pickerScales.contains(scale) else { return nil }
+        return "\(Self.workerRoots[tonic]) \(scale.rawValue.lowercased())"
+    }
 
     public init(tonic: Int, scale: PitchScale) {
         self.tonic = Self.pitchClass(tonic)
