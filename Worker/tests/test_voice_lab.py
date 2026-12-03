@@ -407,6 +407,57 @@ def test_v3_job_delivers_individual_dry_files_and_mono_safe_bus(tmp_path, monkey
     assert progress and progress == sorted(progress) and progress[-1] < 1
 
 
+@pytest.mark.parametrize("native", [False, True])
+def test_svc_preserves_dry_pauses_unvoiced_consonants_and_quiet_singing(tmp_path, monkeypatch, native):
+    from studio_worker.voice_lab import pipeline
+
+    request, context, _ = job_paths(tmp_path)
+    request.options = {"model_id": "soulx-singer-svc", "reference": request.options["reference"],
+                       "chunk_seconds": 10, "render_mix": False}
+    context.request = request
+    if not native:
+        request.options["f0_backend"] = "swiftf0"
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
+    # A quiet recording with room bleed, two phrases, a short internal closure
+    # and a softer unvoiced fricative. The middle inference chunk is all bleed.
+    source = tone(190, 21.0, level=2e-8)
+    source[SR:2*SR] = tone(190, level=.0002)
+    source[SR+15_000:SR+16_440] = 0
+    source[19*SR:20*SR] = tone(230, level=.0002)
+    breath = slice(2*SR, 2*SR+SR//4)
+    source[breath] = tone(5100, .25, level=.000018)
+    sf.write(request.input, source, SR, subtype="FLOAT")
+    generated = np.full_like(source, .2)
+    conditioned = []
+
+    def external_pitch(_runtime, model, stage, tasks, params, directory, **kwargs):
+        assert stage == "pitch"
+        for index, task in enumerate(tasks):
+            times = np.arange(1000)*.01
+            absolute = times+index*8
+            hz = np.where((absolute >= 2.0) & (absolute < 2.25), 0., 190.)
+            np.savez(task["output"], f0=hz, confidence=np.ones_like(hz), time_sec=times)
+
+    def convert(_stages, voice, audio, pitch, *args):
+        conditioned.append(pitch)
+        return generated.copy()
+
+    monkeypatch.setattr(pipeline.Runtime, "run", external_pitch)
+    monkeypatch.setattr(pipeline.RenderStages, "reference", lambda *args: ({}, None))
+    monkeypatch.setattr(pipeline.RenderStages, "convert", convert)
+    monkeypatch.setattr(pipeline.RenderStages, "native_lead", lambda *args: generated.copy())
+    artifacts = pipeline.run(request, context)
+    converted, rate = sf.read(next(a.path for a in artifacts if a.role == "dry_voice"))
+    assert rate == SR and len(converted) == len(source)
+    if not native:
+        assert np.all(conditioned[0][120:180] > 0)
+        assert not np.any(conditioned[0][280:1850])
+    assert np.max(np.abs(converted[3*SR:18*SR])) < .0002
+    assert np.min(converted[SR+5000:2*SR-5000]) > .19
+    assert np.min(converted[breath][2500:-2500]) > .18
+    assert np.max(np.abs(np.diff(converted))) < .002
+
+
 def test_commercial_filter_rejects_nested_voice_before_any_stage(tmp_path):
     from studio_worker.voice_lab import VoiceLabError, run
 

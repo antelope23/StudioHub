@@ -11,8 +11,8 @@ import soundfile as sf
 
 from ..release3.audio_cpp_bridge import audio_cpp_bridge
 from ..release3.contracts import V3Artifact
-from .audio import (SAMPLE_RATE, ChunkPlan, export_headroom, has_reverb_tail, normalize, phase_correlation,
-                    pre_filter, read_mono, resample, stereo_bus, studio_post_dsp, write_wav)
+from .audio import (SAMPLE_RATE, ChunkPlan, apply_source_activity, export_headroom, has_reverb_tail, normalize,
+                    phase_correlation, pre_filter, read_mono, resample, source_activity, stereo_bus, studio_post_dsp, write_wav)
 from .choir import ChoirPart, articulation, choir_parts, layer_f0, parse_chords, parse_key
 from .bootstrap import SOULX
 from .models import RVC, SEED, Engine, Registry, RVCVoice, VoiceLabError, check_license
@@ -193,8 +193,10 @@ class RenderStages:
         self.speaker_cache = {}
         self.wave_cache = {}
 
-    def pitch(self, source, directory):
+    def pitch(self, source, directory, activity=None):
         directory.mkdir(parents=True)
+        if activity is None:
+            activity = source_activity(source, F0_RATE)
         wave_plan = ChunkPlan(SAMPLE_RATE, len(source), self.seconds)
         out_frames = (len(source) + SAMPLE_RATE // F0_RATE - 1) // (SAMPLE_RATE // F0_RATE)
         pitch_plan = ChunkPlan(F0_RATE, out_frames, self.seconds)
@@ -221,7 +223,10 @@ class RenderStages:
                 f0[chunk.valid:] = 0
                 yield f0
 
-        return merge_f0(pitch_plan, collect())
+        # A pitch detector can confidently lock onto bleed after whisper gain.
+        pitch = merge_f0(pitch_plan, collect())
+        pitch[activity < .1] = 0
+        return pitch
 
     def _reference(self, path, rate):
         key = path, rate
@@ -416,6 +421,7 @@ def _render(request, runtime, options, directory, published):
     if options.chords and options.chords[-1].start_sec >= len(raw) / SAMPLE_RATE:
         raise ValueError("Chord starts must fall inside the lead clip.")
     filtered = pre_filter(raw)
+    activity = source_activity(filtered, F0_RATE)
     if has_reverb_tail(filtered):
         runtime.warning("reverb_detected", "The source has a detectable reverb tail. Dry vocals work best.")
     stages = RenderStages(runtime, options, directory)
@@ -435,7 +441,7 @@ def _render(request, runtime, options, directory, published):
             runtime.fallback_native("soulx-singer" if first.model.id == SOULX else SEED, error)
     if native is None:
         _progress(ctx, "pitch", .08)
-        pitch = stages.pitch(filtered, directory / "lead-pitch")
+        pitch = stages.pitch(filtered, directory / "lead-pitch", activity)
         kinds = articulation(filtered, pitch) if options.choir else None
     trained = None
     if options.few_shot_inputs:
@@ -462,6 +468,7 @@ def _render(request, runtime, options, directory, published):
             dry = stages.convert(voice, source, conditioned, references, layer_dir, pitch_seed, trained)
         else:
             dry = native
+        dry = apply_source_activity(dry, activity, F0_RATE)
         warp = None
         if options.choir:
             warp = build_warp_map(len(dry), kinds, vowel_ms=part.vowel_ms, consonant_ms=part.consonant_ms, seed=warp_seed)

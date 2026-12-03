@@ -5,7 +5,7 @@ from math import gcd
 
 import numpy as np
 import soundfile as sf
-from scipy import signal
+from scipy import ndimage, signal
 
 
 SAMPLE_RATE = 48_000
@@ -149,6 +149,40 @@ def _deess(samples, low, high, threshold, maximum=6, ratio=3):
 
 def pre_filter(samples):
     return _deess(highpass(samples, 80, order=4), 4_000, 7_000, -25, maximum=4, ratio=2)
+
+
+def source_activity(samples, frame_rate):
+    """Relative vocal activity on the original timeline, shared by every part."""
+    hop = SAMPLE_RATE // frame_rate
+    blocks = np.pad(samples, (0, -len(samples) % hop)).reshape(-1, hop)
+    rms = np.sqrt(np.mean(np.square(blocks), axis=1))
+    # Discard isolated clicks when estimating the sustained singing level.
+    steady = ndimage.median_filter(rms, size=5, mode="constant")
+    strongest = steady.max()
+    if strongest == 0:
+        strongest = rms.max()
+    if strongest == 0:
+        return np.zeros_like(rms)
+    reference = np.percentile(rms[rms >= strongest * .1], 75)
+    relative_db = 20 * np.log10(np.maximum(rms / reference, 1e-10))
+    # Leave breaths and softer syllables through at unity down to -23 dB.
+    # Expand only the transition into the noise floor, closing at -42 dB.
+    gain = np.clip((relative_db + 42) / 19, 0, 1) ** 3
+    # At 100 Hz this protects 20 ms before and 60 ms after each syllable.
+    held = ndimage.maximum_filter1d(gain, size=9, origin=2, mode="nearest")
+    return ndimage.convolve1d(held, np.hanning(7) / 3, mode="nearest").astype(np.float32)
+
+
+def apply_source_activity(samples, activity, frame_rate):
+    """Apply the shared envelope before any part-specific time warp."""
+    hop = SAMPLE_RATE // frame_rate
+    centers = np.arange(len(activity)) * hop + hop // 2
+    output = np.empty_like(samples)
+    for start in range(0, len(samples), 10 * SAMPLE_RATE):
+        stop = min(start + 10 * SAMPLE_RATE, len(samples))
+        gain = np.interp(np.arange(start, stop), centers, activity)
+        output[start:stop] = samples[start:stop] * gain
+    return output
 
 
 def integrated_lufs(samples):
