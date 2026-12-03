@@ -36,6 +36,9 @@ def roformer_network_precision(mx, model):
 
 
 def _mlx_roformer(spec, mx, torch, config):
+    import mlx.nn as nn
+    from mlx.utils import tree_map
+    from mlx_audio_separator.separator.models.roformer.bs_roformer import L2Norm
     from mlx_audio_separator.separator.models.roformer.loader import (
         convert_torch_to_mlx_weights, create_bs_roformer_mlx,
     )
@@ -44,6 +47,20 @@ def _mlx_roformer(spec, mx, torch, config):
     model = create_bs_roformer_mlx(config)
     model.load_weights(list(weights.items()), strict=True)
     del weights
+    # The checkpoint learns x / ||x||₂ * sqrt(width) * weight. The 0.1.20
+    # fast L2Norm multiplies RMS-normalized audio by sqrt(width) a second time.
+    # MLX RMSNorm already includes this factor and accumulates squares in fp32.
+    def trained_norm(layer):
+        if not isinstance(layer, L2Norm):
+            return layer
+        width = layer.weight.shape[0]
+        norm = nn.RMSNorm(width, eps=layer.eps ** 2 / width)
+        norm.weight = layer.weight
+        return norm
+
+    model.update_modules(tree_map(trained_norm, model.leaf_modules(), is_leaf=nn.Module.is_module))
+    # Grouped projection computes its own fp16 norm, bypassing these layers.
+    model.band_split.use_grouped = False
     roformer_network_precision(mx, model)
     model.eval()
     mx.eval(model.parameters())
@@ -148,7 +165,7 @@ def universr_channel(model, channel, input_sr):
     padded = np.pad(channel, (0, (-len(channel)) % alignment))
     low_rate = limit_bandwidth(padded, input_sr)
     enhanced = model.enhance(low_rate, input_sr=input_sr, target_sr=STUDIO_RATE,
-                             ode_method="midpoint", ode_steps=4, guidance_scale=1.5)
+                             ode_method="midpoint", ode_steps=4, guidance_scale=1.5, seed=42)
     return enhanced.cpu().numpy().reshape(-1)[:len(channel)]
 
 

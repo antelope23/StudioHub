@@ -69,6 +69,9 @@ def test_spectral_branch_restores_lead_and_publishes_three_aligned_stems(job):
     assert [(c["chunk_seconds"], c["overlap_seconds"]) for c in calls] == [(10, 2)] * 4 + [(10, 4), (10, 2)]
     assert calls[-1]["input_sr"] == 16_000
     assert set(result["stems"]) == {"vocals_lead", "vocals_backing", "instrumental"}
+    assert {path.name for path in Path(result["output_dir"]).iterdir()} == {
+        "lead_rescued.wav", "backing_vocals.wav", "instrumental.wav",
+    }
     assert result["peak_memory_bytes"] == 123_000_000
     for stem, gain in {"vocals_lead": 1/64, "vocals_backing": 1/4, "instrumental": 1/2}.items():
         path = result["stems"][stem]
@@ -82,6 +85,180 @@ def test_spectral_branch_restores_lead_and_publishes_three_aligned_stems(job):
     assert events[-1]["event"] == "result"
     assert events[-1]["progress"] == 1
     assert all(json.dumps(event, allow_nan=False) for event in events)
+
+
+@pytest.mark.parametrize("bits", [24, 32])
+def test_export_preserves_original_grid_top_octave_and_linked_true_peak_headroom(job, bits):
+    from scipy.signal import firwin, resample_poly
+
+    interpolation = firwin(257, 0.25, window=("kaiser", 10))
+
+    source, _, _ = job
+    # Deliberately off both the 44.1 kHz grid and the file I/O block size.
+    t = np.arange(96_012) / 48_000
+    low = np.sin(2 * np.pi * 375 * t)
+    air = np.sin(2 * np.pi * 23_800 * t)
+    samples = (2.1 * low + 0.25 * air).astype(np.float32)
+    sf.write(source, np.column_stack((samples, -samples)), 48_000, subtype="FLOAT")
+    result = run_suno_rescue({"input": str(source), "wav_bits": bits}, None)
+    outputs = {}
+    for stem, path in result["stems"].items():
+        y, rate = sf.read(path, dtype="float32", always_2d=True)
+        assert rate == 48_000 and y.shape == (len(t), 2)
+        assert np.isfinite(y).all() and (abs(y) < 0.999).all()
+        assert np.max(abs(resample_poly(y, 4, 1, axis=0, window=interpolation))) <= 10 ** (-1 / 20) + 2e-6
+        np.testing.assert_allclose(y[:, 0], -y[:, 1], atol=3e-7)
+        outputs[stem] = y[:96_000, 0].astype(float)
+
+    # At 375 Hz the mock separator returns half the bus as lead/backing.
+    # Above its Nyquist boundary the original 48 kHz mix belongs in the
+    # residual. The common export attenuation must preserve both ratios.
+    center = slice(480, 95_520)  # 1.98 seconds; use direct least-squares projections.
+    basis = np.column_stack((low[center], air[center]))
+    lo, hi = np.linalg.lstsq(basis, outputs["instrumental"][center], rcond=None)[0]
+    gain = lo / 1.05
+    assert 0 < gain < 1
+    assert hi == pytest.approx(0.25 * gain, rel=0.005)
+    backing_low = np.linalg.lstsq(basis, outputs["vocals_backing"][center], rcond=None)[0][0]
+    assert backing_low == pytest.approx(lo / 2, rel=0.001)
+
+
+@pytest.mark.parametrize("source_rate", [44_100, 48_000])
+def test_multiband_export_keeps_calibration_and_pitch_on_both_input_grids(job, source_rate):
+    source, _, _ = job
+    tones = np.array([100, 1000, 6000, 16_000])
+    amplitudes = np.array([0.12, 0.21, 0.054, 0.018])
+
+    def basis(t):
+        return np.sin(2 * np.pi * t[:, None] * tones)
+
+    signal = basis(np.arange(source_rate) / source_rate) @ amplitudes
+    sf.write(source, np.column_stack((signal, 0.5 * signal)), source_rate, subtype="FLOAT")
+    result = run_suno_rescue({"input": str(source)}, None)
+    middle = slice(4800, 43_200)  # Integer cycles, away from file edges.
+    probe = basis(np.arange(48_000)[middle] / 48_000)
+    for role, expected_gain in {"vocals_lead": 1/32, "vocals_backing": 1/4, "instrumental": 1/2}.items():
+        y, rate = sf.read(result["stems"][role], always_2d=True)
+        assert rate == 48_000 and y.shape == (48_000, 2)
+        measured = 2 * probe.T @ y[middle, 0] / len(probe)
+        error_db = 20 * np.log10(measured / (expected_gain * amplitudes))
+        np.testing.assert_allclose(error_db, 0, atol=0.1)
+
+
+@pytest.mark.parametrize("source_rate", [24_000, 44_100, 48_000])
+def test_automatic_spectral_preserves_supported_sibilants_and_rejects_stationary_hiss(tmp_path, source_rate):
+    from scipy.signal import butter, sosfilt
+    from studio_worker.suno_rescue.spectral import _restore_attacks, preserve_vocal_detail
+
+    def vocal(t, oscillator, audible):
+        # Alternate 160 ms sibilants and rests across the streamed processing boundaries.
+        envelope = np.exp(-((np.remainder(t + .2, .4) - .2) / .046) ** 2)
+        tone = .1 * np.sin(2 * np.pi * 440 * t)
+        air = .018 * oscillator(2 * np.pi * 13_250 * t) * envelope if audible else 0
+        return np.column_stack((tone + air, .4 * (tone + air)))
+
+    dry, restored, output = (tmp_path / f"{n}.wav" for n in ("dry", "sr", "output"))
+    duration = 4
+    t = np.arange(48_000 * duration) / 48_000
+    source_t = np.arange(source_rate * duration) / source_rate
+    src = vocal(source_t, np.sin, source_rate > 24_000)
+    if source_rate > 24_000:
+        noise = np.random.default_rng(42).standard_normal(len(src))
+        hiss = sosfilt(butter(5, [15_000, 17_000], fs=source_rate, btype="bandpass", output="sos"), noise)
+        src += .012 * np.column_stack((hiss, .4 * hiss))
+    predicted = vocal(t, np.cos, True)
+    sf.write(dry, src, source_rate, subtype="FLOAT")
+    sf.write(restored, predicted, 48_000, subtype="FLOAT")
+    preserve_vocal_detail(dry, restored, output, lambda: None)
+    y, rate = sf.read(output, dtype="float32", always_2d=True)
+    assert rate == 48_000 and y.shape == predicted.shape and np.isfinite(y).all()
+    np.testing.assert_allclose(y[:, 1], .4 * y[:, 0], atol=2e-6)
+    if source_rate == rate:
+        # A continuous analysis and a memory-bounded export must match at every splice.
+        continuous = _restore_attacks(src.astype("float32"), predicted.astype("float32"))
+        np.testing.assert_allclose(y, continuous, atol=2e-7)
+    band = butter(5, [12_500, 14_000], fs=rate, btype="bandpass", output="sos")
+    target = vocal(t, np.sin, True) if source_rate > 24_000 else predicted
+    expected = sosfilt(band, target[:, 0])
+    assert np.corrcoef(sosfilt(band, y[:, 0]), expected)[0, 1] > .96
+    rejection = sosfilt(butter(5, [15_000, 17_000], fs=rate, btype="bandpass", output="sos"), y[:, 0])
+    assert np.sqrt(np.mean(rejection ** 2)) < .00015
+
+
+@pytest.mark.parametrize("frames", [1, 143, 390_144])
+def test_automatic_spectral_keeps_exact_silence_and_short_grids(tmp_path, frames):
+    from studio_worker.suno_rescue.spectral import preserve_vocal_detail
+
+    dry, restored, output = (tmp_path / f"{n}.wav" for n in ("dry", "sr", "output"))
+    for path in (dry, restored):
+        sf.write(path, np.zeros((frames, 2), dtype="float32"), 48_000, subtype="FLOAT")
+    preserve_vocal_detail(dry, restored, output, lambda: None)
+    y, rate = sf.read(output, always_2d=True)
+    assert rate == 48_000 and y.shape == (frames, 2) and not y.any()
+
+
+def test_spectral_blend_uses_both_channels_when_only_one_has_strong_evidence(tmp_path):
+    from studio_worker.suno_rescue.spectral import preserve_vocal_detail
+
+    dry, restored, output = (tmp_path / f"{n}.wav" for n in ("dry", "sr", "output"))
+    t = np.arange(48_000 * 3) / 48_000
+    envelope = np.exp(-((np.remainder(t + .2, .4) - .2) / .046) ** 2)
+    original = .1 * envelope * np.sin(2 * np.pi * 13_250 * t)
+    predicted = .1 * envelope * np.cos(2 * np.pi * 13_250 * t)
+    sf.write(dry, np.column_stack((original, .08 * original)), 48_000, subtype="FLOAT")
+    sf.write(restored, np.column_stack((predicted, predicted)), 48_000, subtype="FLOAT")
+    preserve_vocal_detail(dry, restored, output, lambda: None)
+    y = sf.read(output)[0]
+    attack = (envelope > .85) & (t > .25) & (t < 2.75)
+    # The right channel alone disagrees by ~22 dB. The stereo evidence retains
+    # its original phase and level on the same sibilants as the left channel.
+    np.testing.assert_allclose(y[attack, 1], .08 * original[attack], atol=.002)
+
+
+@pytest.mark.parametrize("input_rate", [None, 16_000, 24_000])
+def test_original_high_band_is_only_restored_for_automatic_spectral(job, monkeypatch, input_rate):
+    source, _, _ = job
+    preserve = Mock(side_effect=lambda dry, restored, output, check: restored)
+    monkeypatch.setattr(pipeline, "preserve_vocal_detail", preserve)
+    options = {} if input_rate is None else {"input_sr": input_rate}
+    run_suno_rescue({"input": str(source), **options}, None)
+    assert preserve.call_count == (1 if input_rate is None else 0)
+
+
+def test_native_universr_uses_a_single_aligned_window_with_smooth_joins(job, monkeypatch):
+    from scipy.signal import resample_poly
+
+    source, _, _ = job
+    rate = 48_000
+    t = np.arange(12 * rate + 13) / rate
+    samples = (0.25 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+    sf.write(source, samples, rate, subtype="FLOAT")
+    check = lambda: None
+    render = pipeline.Render(catalog.Catalog(SSD(source.parent)), source.parent / "tmp",
+                             SimpleNamespace(check=check), lambda _: None, 1, 24_000,
+                             SimpleNamespace(check_cancelled=check))
+    sizes = []
+
+    def native(ctx, *, input_path, output_path, request_options, **kwargs):
+        low, low_rate = sf.read(input_path, dtype="float32")
+        assert low_rate == request_options["input_sample_rate"] == 24_000
+        # The pinned backend concatenates internal chunks without a crossfade
+        # and discards any partial 512-sample iSTFT hop.
+        assert request_options["audio_chunk_duration_sec"] == 0
+        assert len(low) * 2 <= 287_232 and len(low) * 2 % 512 == 0
+        sizes.append(len(low))
+        reconstructed = resample_poly(low, 2, 1)
+        # Expose hard joins if the adapter ever concatenates predictions.
+        sf.write(output_path, reconstructed + 0.05 * (-1) ** len(sizes), rate, subtype="FLOAT")
+
+    monkeypatch.setattr(pipeline, "audio_cpp_bridge", native)
+    output = render.predict(UNIVERSR, source)
+    wave, actual_rate = sf.read(output)
+    assert len(sizes) >= 3 and len(wave) == len(t) and actual_rate == rate
+    # A 300 Hz sine at -12 dBFS has at most a 0.00982 intersample step.
+    for joins in (5.984, 5.984 - 2, 6, 10):
+        for frame in np.arange(round(rate * joins), len(t) - 32, round(rate * joins)):
+            assert np.max(abs(np.diff(wave[frame-4:frame+5]))) < 0.0105
 
 
 def test_branch_b_publishes_only_a_dry_pcm24_mono_lead(job):
@@ -168,6 +345,21 @@ def test_rejects_nonfinite_model_waveform(tmp_path):
     sf.write(source, np.ones(33, dtype=np.float32), 48_000, subtype="FLOAT")
     with pytest.raises(ValueError, match="invalid fp32 audio"):
         audio.overlap_add(source, target, 10, 2, lambda block: np.full_like(block, np.nan), lambda *_: None)
+
+
+@pytest.mark.parametrize("block_length", (1, 13, 64, 4096))
+def test_true_peak_keeps_bandlimited_intersample_transient_across_blocks(block_length):
+    from scipy.signal import firwin, resample_poly
+
+    samples = np.zeros((385, 2), dtype=np.float32)
+    # Force many taps to add constructively between two samples.
+    kernel = firwin(257, 0.25, window=("kaiser", 10)) * 4
+    samples[140:204, 1] = 0.46 * np.sign(kernel[2::4][::-1])
+    reconstruction = resample_poly(samples, 4, 1, axis=0, window=kernel / 4)
+    reference = np.max(abs(reconstruction))
+    assert np.max(abs(samples)) < 0.5 and reference > 1
+    measured = audio.true_peak_amplitude(samples[i:i+block_length] for i in range(0, len(samples), block_length))
+    assert reference <= measured + 2e-6 <= reference + 0.005
 
 
 def test_transcode_preserves_nonempty_sub_filter_length_wavs(tmp_path):
@@ -407,13 +599,32 @@ def test_universr_receives_antialiased_fp32_and_the_exact_ode_options():
     def enhance(samples, **opts):
         assert samples.dtype == np.float32
         assert opts == {"input_sr": 16_000, "target_sr": 48_000, "ode_method": "midpoint",
-                        "ode_steps": 4, "guidance_scale": 1.5}
+                        "ode_steps": 4, "guidance_scale": 1.5, "seed": 42}
         reference = 0.3 * np.sin(2 * np.pi * 1000 * np.arange(16_000) / 16_000)
         np.testing.assert_allclose(samples[64:15_936], reference[64:-64], atol=0.002)
         return SimpleNamespace(cpu=lambda: SimpleNamespace(numpy=lambda: np.zeros((1, 48_000 + 1536), np.float32)))
 
     model = SimpleNamespace(enhance=enhance)
     assert backends.universr_channel(model, source, 16_000).shape == (48_000,)
+
+
+def test_universr_keeps_near_dual_mono_phase_with_shared_flow_noise():
+    original = np.full((48_000, 2), 0.15, dtype=np.float32)
+    original[:, 1] = np.nextafter(original[:, 0], np.float32(1))
+    counter = 0
+
+    def enhance(low, seed=None, **options):
+        nonlocal counter
+        counter += 1
+        # The upstream model draws independent random high-band excitation
+        # unless given a seed. Use a repeatable impulse train to model it.
+        noise = np.random.default_rng(counter if seed is None else seed).normal(0, 0.03, (1, len(low) * 2))
+        return SimpleNamespace(cpu=lambda: SimpleNamespace(numpy=lambda: noise.astype(np.float32)))
+
+    actual = backends.per_channel(SimpleNamespace(enhance=enhance), original,
+                                  lambda model, wave: backends.universr_channel(model, wave, 24_000),
+                                  reuse_identical=True)
+    assert counter == 2 and np.corrcoef(actual.T)[0, 1] > 0.999
 
 
 def test_universr_memory_bounded_block_preserves_global_normalization():
@@ -556,6 +767,42 @@ def test_roformer_keeps_fp32_on_both_sides_of_the_half_precision_network():
     model.set_dtype.assert_called_once_with(np.float16)
     original = np.array([0.25], dtype=np.float32)
     assert model._forward_model(original, stem_idx=0).dtype == np.float32
+
+
+def test_loaded_roformer_norm_matches_checkpoint_on_silence_quiet_and_loud_frames(monkeypatch):
+    mx = pytest.importorskip("mlx.core")
+    nn = pytest.importorskip("mlx.nn")
+    from mlx.utils import tree_flatten
+    from mlx_audio_separator.separator.models.roformer import loader
+    from mlx_audio_separator.separator.models.roformer.bs_roformer import BandSplit, L2Norm
+
+    class TinyRoformer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.band_split = BandSplit(256, (8, 8), use_grouped=True)
+            self.final_norm = L2Norm(256)
+
+        def _forward_model(self, x, stem_idx=None):
+            return self.final_norm(x)
+
+    monkeypatch.setenv("MLX_AUDIO_SEPARATOR_ROFORMER_FAST_NORM", "1")
+    with mx.stream(mx.cpu):
+        model = TinyRoformer()
+        weights = np.linspace(.25, 1.5, 256).astype(np.float16)
+        model.final_norm.weight = mx.array(weights)
+        tensors = dict(tree_flatten(model.parameters()))
+        monkeypatch.setattr(backends, "_state_dict", lambda *_: tensors)
+        monkeypatch.setattr(loader, "convert_torch_to_mlx_weights", lambda state: state)
+        monkeypatch.setattr(loader, "create_bs_roformer_mlx", lambda _: model)
+        loaded = backends._mlx_roformer({"weights": "unused"}, mx, None, {})
+        values = np.linspace(-1, 1, 256)[None, :] * np.array([[0], [1e-6], [1], [400]])
+        x = values.astype(np.float16).astype(np.float32)
+        expected = x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12) * 16 * weights
+        actual = np.asarray(loaded._forward_model(mx.array(x)))
+        np.testing.assert_allclose(actual, expected, rtol=.002, atol=.002)
+        assert not loaded.band_split.use_grouped
+        band = mx.array(np.full((1, 8), 4, dtype=np.float16))
+        np.testing.assert_allclose(np.asarray(loaded.band_split.to_features_0.norm(band)), 1, atol=.001)
 
 
 def test_pymss_fallback_accepts_sample_major_predictions_and_uses_requested_stem(tmp_path):

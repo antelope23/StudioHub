@@ -10,6 +10,7 @@ import numpy as np
 
 from ..release3.runtime import is_allocation_failure
 from .audio import ChunkPlan, read_mono, write_wav
+from .bootstrap import SOULX
 from .models import VoiceLabError
 from .pitch import F0_RATE, sample_f0
 
@@ -168,8 +169,14 @@ def whisper(job, torch, device):
 
     def encode(path):
         source = read_mono(path, 16_000)
-        inputs = features(source, sampling_rate=16_000, return_tensors="pt")
-        features_on_device = inputs.input_features.to(device=device, dtype=torch.float32)
+        if job["model_id"] == SOULX:
+            # SoulX was trained with zero padding *after* log-mel extraction.
+            inputs = features(source, sampling_rate=16_000, return_tensors="pt", padding=False, truncation=False)
+            mel = inputs.input_features[..., :3000]
+            mel = torch.nn.functional.pad(mel, (0, 3000 - mel.shape[-1]))
+        else:
+            mel = features(source, sampling_rate=16_000, return_tensors="pt").input_features
+        features_on_device = mel.to(device=device, dtype=torch.float32)
         result = encoder(features_on_device).last_hidden_state
         return result[:, :math.ceil(len(source) / 320)].float().cpu().numpy()
 
@@ -234,6 +241,12 @@ def _soulx_weights(torch, path, prefix):
     return {key.removeprefix(prefix): value for key, value in state.items() if key.startswith(prefix)}
 
 
+def _soulx_pitch_bins(frequencies, n_bins):
+    base = 32.7031956625  # C1; this checkpoint uses 20 cents per learned category.
+    coarse = np.rint(1 + 60 * np.log2(np.maximum(frequencies, base) / base))
+    return np.where(frequencies > 0, np.clip(coarse, 1, n_bins - 1), 0).astype(np.int64)
+
+
 def soulx_acoustic(job, torch, device):
     from soulxsinger.models.modules.decoder import CFMDecoder
     from soulxsinger.models.modules.mel_transform import MelSpectrogramEncoder
@@ -256,14 +269,8 @@ def soulx_acoustic(job, torch, device):
         frequencies = _grid_f0(path, count, 50)
         if valid is not None:
             frequencies[valid:] = 0
-        f0 = torch.from_numpy(frequencies).to(device)
-        # Use the pretrained 20-cent embeddings. Interpolate adjacent bins so drift and
-        # vibrato below 20 cents still reach the decoder. Bin zero is reserved for silence.
-        coarse = ((torch.log2(f0.clamp(min=32.7031956625) / 32.7031956625) * 60) + 1)
-        coarse = torch.where(f0 > 0, coarse.clamp(max=embedding.num_embeddings - 1), 0)
-        low = coarse.long()
-        high = (low + 1).clamp(max=embedding.num_embeddings - 1)
-        return torch.lerp(embedding(low), embedding(high), (coarse - low)[None, :, None])
+        bins = _soulx_pitch_bins(frequencies, embedding.num_embeddings)
+        return embedding(torch.from_numpy(bins).to(device))[None]
 
     def align_features(array, count):
         tensor = torch.from_numpy(array).float().to(device)

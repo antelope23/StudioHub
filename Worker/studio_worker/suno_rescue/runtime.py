@@ -59,7 +59,6 @@ def _environment():
         "MLX_ENABLE_COMPILE": "0",
         "MLX_SAVE_SAFETENSORS": "0",
         "MLX_USE_FAST_SDP": "1",
-        "MLX_AUDIO_SEPARATOR_ROFORMER_FAST_NORM": "1",
         "MLX_AUDIO_SEPARATOR_ROFORMER_COMPILE_FULLGRAPH": "0",
     }
     settings.pop("MLX_FIXED_CHUNK_SAMPLES", None)

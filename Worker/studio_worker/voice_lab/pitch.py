@@ -3,8 +3,6 @@
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.ndimage import median_filter
-
 from .audio import hann_in
 
 
@@ -114,10 +112,10 @@ class SweetspotAnalyzer:
 
         candidates = np.array([0, 12, -12], np.float32)
         for start, end in voiced_regions(f0):
-            region = median_filter(12 * np.log2(f0[start:end]), size=9, mode="nearest")
+            region = 12 * np.log2(f0[start:end])
             options = region[:, None] + candidates
             outside = np.maximum(low - options, 0) + np.maximum(options - high, 0)
-            # Preserve notes that already sit in range. For that register a shift only wins
-            # when it improves the distance to the target by more than one semitone.
-            shifts[start:end] = candidates[np.argmin(outside + np.array([0, 1, 1]), axis=1)]
+            # One octave choice per voiced phrase preserves vibrato and melodic intervals.
+            # Moving the phrase must improve its mean range error by at least a semitone.
+            shifts[start:end] = candidates[np.argmin(outside.mean(axis=0) + [0, 1, 1])]
         return Sweetspot(source, shifts)

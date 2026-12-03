@@ -55,6 +55,16 @@ def test_sweetspot_moves_chest_an_octave_and_preserves_high_falsetto():
     np.testing.assert_allclose(result.semitones[100:], 0)
 
 
+def test_sweetspot_keeps_vibrato_continuous_at_register_boundary():
+    from studio_worker.voice_lab.pitch import SweetspotAnalyzer, VocalRange
+
+    time = np.arange(300) / 100
+    f0 = (152 * np.exp2(.48 * np.sin(2 * np.pi * 4 * time) / 12)).astype("float32")
+    shift = SweetspotAnalyzer().analyze(f0, VocalRange(200, 245)).semitones
+    conditioned = 12 * np.log2(f0) + shift
+    assert abs(np.diff(conditioned)).max() < .15
+
+
 @pytest.mark.parametrize(("preset", "count", "names"), [
     ("tight_doubles", 2, ["unison_L", "unison_R"]),
     ("tight_doubles", 4, ["unison_L", "unison_R", "octave_low", "octave_high"]),
@@ -121,6 +131,55 @@ def test_chunk_plan_pads_last_and_hann_reconstructs_with_unpaired_edges():
     assert len(ChunkPlan(sr, 1000, seconds=10).chunks) == 1
 
 
+def test_svc_chunk_splice_preserves_opposite_polarity_sustain_and_harmonics():
+    from studio_worker.voice_lab.audio import ChunkPlan
+
+    time = np.arange(11 * SR) / SR
+    source = (.2 * np.sin(2 * np.pi * 220 * time) + .03 * np.sin(2 * np.pi * 4400 * time)).astype("float32")
+    plan = ChunkPlan(SR, len(source), 10)
+    rendered = plan.join((plan.get(source, block) * (-1)**i for i, block in enumerate(plan.chunks)),
+                         independent_voices=True)
+    np.testing.assert_allclose(rendered, source, atol=1e-6)
+    assert np.abs(np.diff(rendered[8 * SR:10 * SR])).max() <= np.abs(np.diff(source)).max() + 1e-6
+
+
+def test_soulx_uses_trained_discrete_f0_bins():
+    from studio_worker.voice_lab.drivers import _soulx_pitch_bins
+
+    base = 32.7031956625
+    pitch = np.array([0, 20, base, base * 2**(9 / 1200), base * 2**(11 / 1200), 440, 4000])
+    assert _soulx_pitch_bins(pitch, 361).tolist() == [0, 1, 1, 1, 2, 226, 360]
+
+
+def test_soulx_whisper_pads_the_log_mel_grid(tmp_path, monkeypatch):
+    from studio_worker.voice_lab.drivers import whisper
+
+    torch = pytest.importorskip("torch")
+    source = tmp_path / "source.wav"
+    sf.write(source, tone(220), SR, subtype="FLOAT")
+    class Encoder(torch.nn.Module):
+        def forward(self, mel):
+            assert mel.shape == (1, 80, 3000)
+            assert torch.all(mel[:, :, 100:] == 0)
+            return SimpleNamespace(last_hidden_state=mel[:, :, ::2].transpose(1, 2))
+    def features(audio, **kwargs):
+        assert len(audio) == 16000
+        # A silent waveform gives nonzero log-mel padding with the default extractor.
+        n = len(audio) // 160 if kwargs.get("padding") is False else 3000
+        return SimpleNamespace(input_features=torch.full((1, 80, n), -1.5))
+    transformers = SimpleNamespace(
+        WhisperModel=SimpleNamespace(from_pretrained=lambda *a, **k: SimpleNamespace(encoder=Encoder())),
+        WhisperFeatureExtractor=SimpleNamespace(from_pretrained=lambda *a, **k: features))
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    files = {k: tmp_path / name for k, name in (("weights", "model.safetensors"), ("config", "config.json"),
+                                                 ("features", "preprocessor_config.json"))}
+    out = tmp_path / "content.npz"
+    whisper({"model_id": "soulx-singer-svc", "files": files, "params": {}}, torch, "cpu")(
+        {"input": source, "output": out})
+    with np.load(out) as content:
+        assert content["source"].shape == (1, 50, 80)
+
+
 def test_preprocessing_normalizes_k_weighted_loudness_and_filters_rumble():
     from studio_worker.voice_lab.audio import integrated_lufs, normalize, pre_filter
 
@@ -128,6 +187,19 @@ def test_preprocessing_normalizes_k_weighted_loudness_and_filters_rumble():
     output = normalize(dry)
     assert integrated_lufs(output) == pytest.approx(-16, abs=.05)
     assert abs(np.vdot(dry, tone(30, 2))) < .04 * abs(np.vdot(dry, tone(440, 2)))
+
+
+def test_export_ceiling_includes_upper_band_intersample_peaks():
+    from scipy import signal
+    from studio_worker.voice_lab.audio import export_headroom
+
+    time = np.arange(SR // 10) / SR
+    wave = 1.1 * np.sin(2 * np.pi * 20_000 * time + .4) * np.hanning(len(time))
+    stereo = np.column_stack((wave, .6 * wave)).astype("float32")
+    guarded = export_headroom(stereo)
+    oversampled = signal.resample_poly(guarded, 4, 1, axis=0, window=signal.firwin(257, .25, window=("kaiser", 10)))
+    assert 20 * np.log10(np.max(np.abs(oversampled))) <= -.999
+    np.testing.assert_allclose(guarded[:, 1], .6 * guarded[:, 0], atol=2e-7)
 
 
 def test_studio_post_dsp_controls_presence_and_both_sibilance_bands():
@@ -273,6 +345,7 @@ def test_v3_job_delivers_individual_dry_files_and_mono_safe_bus(tmp_path, monkey
     from studio_worker.voice_lab import run
     from studio_worker.voice_lab import stages
     from studio_worker.voice_lab.audio import phase_correlation
+    from studio_worker.mix_matcher.dsp import true_peak_dbtp
 
     request, context, events = job_paths(tmp_path)
     request.options["apply_studio_post_dsp"] = True
@@ -294,7 +367,8 @@ def test_v3_job_delivers_individual_dry_files_and_mono_safe_bus(tmp_path, monkey
             elif stage == "vocoder":
                 f0 = np.load(task["mel"], allow_pickle=False)
                 pitch = np.repeat(f0, task["output_rate"] // 100)
-                audio = np.sin(np.cumsum(2 * np.pi * pitch / task["output_rate"], dtype=np.float64)) * .09
+                phase = np.cumsum(2 * np.pi * pitch / task["output_rate"], dtype=np.float64)
+                audio = 1.25 * np.sin(phase) + .05 * np.sin(10 * phase)
                 sf.write(task["output"], audio, task["output_rate"], subtype="FLOAT")
             elif stage == "universr":
                 audio, sample_rate = sf.read(task["input"], dtype="float32")
@@ -307,19 +381,81 @@ def test_v3_job_delivers_individual_dry_files_and_mono_safe_bus(tmp_path, monkey
     artifacts = run(request, context)
     dry = [artifact.path for artifact in artifacts if artifact.role == "dry_voice"]
     assert [item.name for item in dry] == [f"voice_{i:02}.wav" for i in range(1, 7)]
-    for path in dry:
+    for path, target in zip(dry, received_f0, strict=True):
         assert path.is_relative_to(context.work_dir)
         info = sf.info(path)
         assert (info.samplerate, info.channels, info.frames, info.subtype) == (SR, 1, 62_880, "FLOAT")
+        samples, _ = sf.read(path, dtype="float32")
+        assert np.isfinite(samples).all() and true_peak_dbtp(samples) <= -0.999
+        voiced = samples[SR // 4:3 * SR // 4]
+        spectrum = np.abs(np.fft.rfft(voiced * np.hanning(len(voiced)))) ** 2
+        fundamental = float(np.median(target[25:75]))
+        freqs = np.fft.rfftfreq(len(voiced), 1 / SR)
+        assert freqs[np.argmax(spectrum)] == pytest.approx(fundamental, rel=.02)
+        passband = (freqs >= .97 * fundamental) & (freqs <= 1.03 * fundamental)
+        assert spectrum[passband].sum() / spectrum.sum() > .94
     assert np.median(received_f0[1][:131]) == pytest.approx(130.8, abs=1)  # bass octave
     assert np.median(received_f0[2][:131]) == pytest.approx(392, abs=3)    # open fifth
     assert not np.any(received_f0[2][131:])
     mix = next(artifact.path for artifact in artifacts if artifact.role == "voice_mix")
-    assert phase_correlation(sf.read(mix, dtype="float32")[0]) > .5
+    mixed, rate = sf.read(mix, dtype="float32")
+    assert phase_correlation(mixed) > .5
+    assert rate == SR and np.isfinite(mixed).all() and true_peak_dbtp(mixed) <= -.999
     layout = json.loads(next(artifact.path for artifact in artifacts if artifact.role == "voice_layout").read_text())
     assert layout["layers"][1]["name"] == "bass_drone"
     progress = [event["progress"] for event in events if event["event"] == "progress"]
     assert progress and progress == sorted(progress) and progress[-1] < 1
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_svc_preserves_dry_pauses_unvoiced_consonants_and_quiet_singing(tmp_path, monkeypatch, native):
+    from studio_worker.voice_lab import pipeline
+
+    request, context, _ = job_paths(tmp_path)
+    request.options = {"model_id": "soulx-singer-svc", "reference": request.options["reference"],
+                       "chunk_seconds": 10, "render_mix": False}
+    context.request = request
+    if not native:
+        request.options["f0_backend"] = "swiftf0"
+    monkeypatch.setattr(memory, "pressure", lambda: 1)
+    # A quiet recording with room bleed, two phrases, a short internal closure
+    # and a softer unvoiced fricative. The middle inference chunk is all bleed.
+    source = tone(190, 21.0, level=2e-8)
+    source[SR:2*SR] = tone(190, level=.0002)
+    source[SR+15_000:SR+16_440] = 0
+    source[19*SR:20*SR] = tone(230, level=.0002)
+    breath = slice(2*SR, 2*SR+SR//4)
+    source[breath] = tone(5100, .25, level=.000018)
+    sf.write(request.input, source, SR, subtype="FLOAT")
+    generated = np.full_like(source, .2)
+    conditioned = []
+
+    def external_pitch(_runtime, model, stage, tasks, params, directory, **kwargs):
+        assert stage == "pitch"
+        for index, task in enumerate(tasks):
+            times = np.arange(1000)*.01
+            absolute = times+index*8
+            hz = np.where((absolute >= 2.0) & (absolute < 2.25), 0., 190.)
+            np.savez(task["output"], f0=hz, confidence=np.ones_like(hz), time_sec=times)
+
+    def convert(_stages, voice, audio, pitch, *args):
+        conditioned.append(pitch)
+        return generated.copy()
+
+    monkeypatch.setattr(pipeline.Runtime, "run", external_pitch)
+    monkeypatch.setattr(pipeline.RenderStages, "reference", lambda *args: ({}, None))
+    monkeypatch.setattr(pipeline.RenderStages, "convert", convert)
+    monkeypatch.setattr(pipeline.RenderStages, "native_lead", lambda *args: generated.copy())
+    artifacts = pipeline.run(request, context)
+    converted, rate = sf.read(next(a.path for a in artifacts if a.role == "dry_voice"))
+    assert rate == SR and len(converted) == len(source)
+    if not native:
+        assert np.all(conditioned[0][120:180] > 0)
+        assert not np.any(conditioned[0][280:1850])
+    assert np.max(np.abs(converted[3*SR:18*SR])) < .0002
+    assert np.min(converted[SR+5000:2*SR-5000]) > .19
+    assert np.min(converted[breath][2500:-2500]) > .18
+    assert np.max(np.abs(np.diff(converted))) < .002
 
 
 def test_commercial_filter_rejects_nested_voice_before_any_stage(tmp_path):
@@ -612,11 +748,13 @@ def test_universr_restarts_all_chunks_in_python_after_a_native_abort(tmp_path, m
     runtime = stages.Runtime(ctx, True)
     monkeypatch.setattr(runtime, "prepare_native", lambda _: "universr" not in runtime.native_unavailable)
     outputs = [ctx.work_dir / f"enhanced-{index}.wav" for index in range(2)]
-    tasks = [{"input": request.input, "output": file, "output_rate": SR, "frames": 10, "seed": 0} for file in outputs]
+    source = ctx.work_dir / "vocoder.wav"
+    sf.write(source, np.full(256, .25, np.float32), 24_000, subtype="FLOAT")
+    tasks = [{"input": source, "output": file, "output_rate": SR, "frames": 512, "seed": 0} for file in outputs]
 
     def native(_ctx, *, output_path, **_):
-        if output_path == outputs[0]:
-            sf.write(output_path, np.ones(10, np.float32), SR, subtype="FLOAT")
+        if not outputs[0].exists():
+            sf.write(output_path, np.ones(512, np.float32), SR, subtype="FLOAT")
         else:
             ctx.emit({"event": "warning", "code": NATIVE_FALLBACK, "message": "audio-cli exited with status -6"})
             raise CreativeError(NATIVE_FALLBACK, "audio-cli exited with status -6")
@@ -625,7 +763,7 @@ def test_universr_restarts_all_chunks_in_python_after_a_native_abort(tmp_path, m
         assert profile.backend == "pytorch_cpu"
         for task in stages:
             assert not task["output"].exists()
-            sf.write(task["output"], np.full(10, .25, np.float32), SR, subtype="FLOAT")
+            sf.write(task["output"], np.full(task["frames"], .25, np.float32), SR, subtype="FLOAT")
         return {"peak_footprint_bytes": 1000, "peak_gpu_bytes": 0}
 
     monkeypatch.setattr(stages, "audio_cpp_bridge", native)
@@ -648,3 +786,52 @@ def test_rvc_stage_requires_profile_for_exact_voice_and_index(tmp_path, monkeypa
         runtime.run("rvc-mlx-48k", "acoustic", [], {"weights": voice, "index_rate": .4, "index": tmp_path / "other.index"},
                     context.work_dir, seconds=10, sample_rate=SR)
     assert error.value.code == "unsupported_backend"
+
+
+@pytest.mark.parametrize("profile", [False, True])
+def test_native_universr_crossfades_before_the_backend_can_hard_splice(tmp_path, monkeypatch, profile):
+    from studio_worker.voice_lab import stages
+
+    request, ctx, _ = job_paths(tmp_path)
+    ctx.request = request
+    runtime = stages.Runtime(ctx, True)
+    source = ctx.work_dir / "vocoder.wav"
+    destination = ctx.work_dir / "extended.wav"
+    rate = 24_000
+    t = np.arange(10 * rate) / rate
+    audio = (.18 * np.sin(2 * np.pi * 220 * t) + .05 * np.sin(2 * np.pi * 3000 * t)).astype("float32")
+    sf.write(source, audio, rate, subtype="FLOAT")
+    task = dict(input=source, output=destination, frames=len(t) * 2, output_rate=SR, seed=7)
+    call_lengths = []
+
+    def enhance(src, dst):
+        x, sr = sf.read(src, dtype="float32")
+        assert sr == rate
+        call_lengths.append(len(x))
+        # Independent predictions can differ in DC at their edges. Mimic a native
+        # hard splice if given a buffer larger than the backend analysis window.
+        y = np.repeat(x, 2) + (.12 if len(call_lengths) % 2 else -.12)
+        y[287232:] -= .24
+        sf.write(dst, y, SR, subtype="FLOAT")
+
+    monkeypatch.setattr(runtime, "prepare_native", lambda _: True)
+    if profile:
+        def command(argv, *args, **kwargs):
+            enhance(argv[argv.index("--audio") + 1], argv[argv.index("--out") + 1])
+            return 0
+        monkeypatch.setattr(runtime, "command", command)
+        runtime._run_audio_cpp(SimpleNamespace(model_id="universr", stage="universr",
+                                               files={"executable": "audio-cli", "weights": "gguf"}), [task])
+    else:
+        def native(_, *, input_path, output_path, **kwargs):
+            enhance(input_path, output_path)
+        monkeypatch.setattr(stages, "audio_cpp_bridge", native)
+        runtime.run("universr", "universr", [task], {}, ctx.work_dir, seconds=10, sample_rate=rate)
+
+    rendered, out_rate = sf.read(destination, dtype="float32")
+    assert len(call_lengths) >= 2 and max(call_lengths) <= 143616
+    assert all(n % 256 == 0 for n in call_lengths)
+    assert out_rate == SR and rendered.shape == (10 * SR,)
+    residual = rendered - np.repeat(audio, 2)
+    assert np.max(np.abs(np.diff(residual))) < .0001
+    assert np.isfinite(rendered).all() and np.max(np.abs(rendered)) < .999

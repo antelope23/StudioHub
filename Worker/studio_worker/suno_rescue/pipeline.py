@@ -13,10 +13,14 @@ from ..release3.contracts import V3Artifact, V3Error
 from ..release3.profiles import admit_license
 from ..release3.runtime import CRITICAL_PRESSURE, pressure
 from ..storage import SSD
-from .audio import STUDIO_RATE, limit_bandwidth, overlap_add, reject_sustained_notes, transcode
+from .audio import (
+    NATIVE_UNIVERSR_FRAMES, STUDIO_RATE, align_export, export_peak, instrumental_residual, limit_bandwidth,
+    overlap_add, reject_sustained_notes, transcode, write_export,
+)
 from .catalog import APOLLO, APOLLO_ORIGINAL, DEEFFECT, DEREVERB, KARAOKE, MOSSFORMER, UNIVERSR, VOCAL_REFERENCE, Catalog
 from .macos import supervise
 from .runtime import BackendError, ChunkMemoryError, MemoryBudgetError, run_stage_process, validate_mps_watermark
+from .spectral import preserve_vocal_detail
 
 
 SPECTRAL = "suno-spectral-rescue"
@@ -101,8 +105,11 @@ class Render:
 
         if self.ctx is not None and model_id in METAL:
             spec["backend"] = "audio_cpp"
+            native_spec = dict(spec)
+            if model_id == UNIVERSR:
+                native_spec["chunk_seconds"] = min(spec["chunk_seconds"], NATIVE_UNIVERSR_FRAMES / STUDIO_RATE)
             try:
-                self._with_adaptive_chunks(spec, output, lambda attempt: self._native(attempt, output, source, on_chunk))
+                self._with_adaptive_chunks(native_spec, output, lambda attempt: self._native(attempt, output, source, on_chunk))
                 self.position += 1
                 return output
             except (CreativeError, V3Error) as exc:
@@ -167,9 +174,11 @@ class Render:
     def _native(self, spec, output, source, on_chunk):
         operation, model = METAL[spec["id"]]
         rate = spec["sample_rate"]
-        options = {"input_sample_rate": self.input_sr} if model == "universr" else None
-        if options is not None and spec["chunk_seconds"] < 6:
-            options["audio_chunk_duration_sec"] = spec["chunk_seconds"]
+        options = None
+        if model == "universr":
+            # audio.cpp concatenates its own internal segments with no taper.
+            # Give it one complete hop-aligned window; the outer Hann owns all joins.
+            options = {"input_sample_rate": self.input_sr, "audio_chunk_duration_sec": 0}
 
         with tempfile.TemporaryDirectory(prefix=f"metal-{model}-", dir=self.scratch) as folder:
             inputs = Path(folder) / "input.wav"
@@ -205,7 +214,7 @@ class Render:
                     audio = np.pad(audio, ((0, len(block) - len(audio)), (0, 0)))
                 return audio[:len(block)]
 
-            overlap_add(source, output, spec["chunk_seconds"], 2, predict, on_chunk)
+            overlap_add(source, output, spec["chunk_seconds"], spec["overlap_seconds"], predict, on_chunk)
 
 
 def _render(ssd, supervisor, catalog, request, mode, source, destination, emit, ctx=None):
@@ -245,6 +254,7 @@ def _render(ssd, supervisor, catalog, request, mode, source, destination, emit, 
         stage_count = (1 + use_universr if mono else
                        2 + (not source_is_vocals) + deeffect + (2 if mode == SPECTRAL else 0))
         render = Render(catalog, scratch, supervisor, emit, stage_count, input_sr, ctx)
+        export_grid = None
         if mono:
             reject_sustained_notes(mix, supervisor.check)
             clean = render.predict(MOSSFORMER, mix)
@@ -260,27 +270,51 @@ def _render(ssd, supervisor, catalog, request, mode, source, destination, emit, 
             stems = {}
             if mode == SPECTRAL:
                 apollo = APOLLO if ctx is None else catalog.apollo_for_v3()
-                clean = render.predict(apollo, clean)
-                at_48k = transcode(clean, scratch / "apollo_48k.wav", STUDIO_RATE, 2, check=supervisor.check)
-                clean = render.predict(UNIVERSR, at_48k)
+                restored = render.predict(apollo, clean)
+                at_48k = transcode(restored, scratch / "apollo_48k.wav", STUDIO_RATE, 2, check=supervisor.check)
+                enhanced = render.predict(UNIVERSR, at_48k)
+                if "input_sr" not in request:
+                    enhanced = preserve_vocal_detail(clean, enhanced, scratch / "spectral_lead.wav", supervisor.check)
+                clean = enhanced
                 stems["vocals_backing"] = combine([(vocals, 1), (lead, -1)], scratch / "backing.wav")
+                # Preserve the input master above the separator's 22.05 kHz Nyquist.
+                # Decode directly onto the delivery grid, also authoritative for duration.
+                master = transcode(source, scratch / "master_48k.wav", STUDIO_RATE, 2, check=supervisor.check)
+                export_grid = sf.info(master).frames
                 if not source_is_vocals:
-                    stems["instrumental"] = combine([(mix, 1), (vocals, -1)], scratch / "instrumental.wav")
+                    bus = transcode(vocals, scratch / "bus_48k.wav", STUDIO_RATE, 2, check=supervisor.check)
+                    align_export(bus, export_grid)
+                    stems["instrumental"] = instrumental_residual(master, bus, scratch / "instrumental.wav",
+                                                                  supervisor.check)
             stems["vocals_lead"] = clean
 
         emit({"event": "progress", "stage": "export", "progress": 0.97})
         publish = scratch / "publish"
         publish.mkdir()
         subtype = "FLOAT" if wav_bits == 32 else "PCM_24"
-        for name, path in stems.items():
-            transcode(path, publish / f"{name}.wav", STUDIO_RATE, 2 if mode == SPECTRAL else 1,
-                      subtype=subtype, check=supervisor.check)
+        channels = 2 if mode == SPECTRAL else 1
+        names = {"vocals_lead": "lead_rescued", "vocals_backing": "backing_vocals"} if mode == SPECTRAL else {}
+        peak = 0.0
+        for role, path in stems.items():
+            info = sf.info(path)
+            if (info.samplerate, info.channels) != (STUDIO_RATE, channels):
+                path = transcode(path, scratch / f"export-{role}.wav", STUDIO_RATE, channels, check=supervisor.check)
+                stems[role] = path
+            if export_grid is not None:
+                align_export(path, export_grid)
+            peak = max(peak, export_peak(path, supervisor.check))
+        # One constant attenuation maintains stereo imaging and relative stem levels.
+        ceiling = 10 ** (-1 / 20) - 2 ** -23
+        gain = ceiling / peak if peak > ceiling else 1.0
+        files = {role: f"{names.get(role, role)}.wav" for role in stems}
+        for role, path in stems.items():
+            write_export(path, publish / files[role], gain, subtype, supervisor.check)
         supervisor.check()
         ssd.path(destination.parent).mkdir(parents=True, exist_ok=True)
         publish.rename(ssd.path(destination))
     return {
         "mode": mode, "output_dir": str(destination), "sample_rate_hz": STUDIO_RATE, "wav_bits": wav_bits,
-        "peak_memory_bytes": render.peak, "stems": {name: str(destination / f"{name}.wav") for name in stems},
+        "peak_memory_bytes": render.peak, "stems": {role: str(destination / filename) for role, filename in files.items()},
     }
 
 
