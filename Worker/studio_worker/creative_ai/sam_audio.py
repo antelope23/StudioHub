@@ -3,7 +3,6 @@
 import re
 import tempfile
 import warnings
-from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -69,15 +68,50 @@ def run(request, ctx, prompt):
     return [V3Artifact("separated_audio", target, "audio/wav"), V3Artifact("residual_audio", residual, "audio/wav")]
 
 
+def _write_complement(source, target, residual, check):
+    """Keep the rendered target unless either solo would overload, and preserve the original mix."""
+    import soxr
+
+    with (sf.SoundFile(source) as mix, sf.SoundFile(target, "r+") as voice,
+          sf.SoundFile(residual, "w", samplerate=mix.samplerate, channels=mix.channels, subtype="FLOAT") as remainder):
+        meter = soxr.ResampleStream(mix.samplerate, 4 * mix.samplerate, 2 * mix.channels, dtype="float32")
+        gain = 1.0
+        for block in mix.blocks(blocksize=65_536, dtype="float32", always_2d=True):
+            check()
+            center = block * 0.5
+            difference = voice.read(len(block), dtype="float32", always_2d=True) - center
+            components = np.column_stack((center, difference))
+            oversampled = meter.resample_chunk(components, last=mix.tell() == mix.frames)
+            for samples in (components, oversampled):
+                half, delta = np.hsplit(np.abs(samples), 2)
+                # The two solos are center +/- gain * difference; their largest
+                # absolute value is exactly abs(center) + gain * abs(difference).
+                overload = (half + delta >= 1.0) & (delta > 0)
+                if np.any(overload):
+                    limit = (10 ** (-0.1 / 20) - half[overload]) / delta[overload]
+                    gain = max(0.0, min(gain, float(np.min(limit))))
+
+        mix.seek(0)
+        voice.seek(0)
+        for block in mix.blocks(blocksize=65_536, dtype="float32", always_2d=True):
+            check()
+            start = voice.tell()
+            selected = voice.read(len(block), dtype="float32", always_2d=True)
+            if gain < 1:
+                center = block * 0.5
+                selected = center + gain * (selected - center)
+                voice.seek(start)
+                voice.write(selected)
+            remainder.write(block - selected)
+
+
 def separate_file(source, target, residual, predict, check, progress):
     """Run one 10 s block at a time with complementary 2 s Hann fades."""
     fade = (0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, OVERLAP_FRAMES))).astype(np.float32)[:, None]
-    with ExitStack() as stack:
-        mix = stack.enter_context(sf.SoundFile(source))
-        outputs = [stack.enter_context(sf.SoundFile(path, "w", samplerate=SAMPLE_RATE, channels=mix.channels,
-                                                  subtype="FLOAT")) for path in (target, residual)]
+    with (sf.SoundFile(source) as mix,
+          sf.SoundFile(target, "w", samplerate=SAMPLE_RATE, channels=mix.channels, subtype="FLOAT") as output):
         total = max(1, (mix.frames - OVERLAP_FRAMES + HOP_FRAMES - 1) // HOP_FRAMES)
-        pending = [None, None]
+        pending = None
         for index in range(total):
             check()
             start = index * HOP_FRAMES
@@ -86,16 +120,15 @@ def separate_file(source, target, residual, predict, check, progress):
             audio = mix.read(CHUNK_FRAMES, dtype="float32", always_2d=True, fill_value=0.0)
             if mix.tell() - start != count or not np.isfinite(audio).all():
                 raise CreativeError("invalid_request", "Input audio is truncated or contains non-finite samples.")
-            estimates = predict(audio)
-            last = index == total - 1
-            for stem, (output, estimate) in enumerate(zip(outputs, estimates, strict=True)):
-                if estimate.shape != audio.shape or not np.isfinite(estimate).all():
-                    raise CreativeError("stage_failed", "SAM-Audio returned an invalid chunk.")
-                if pending[stem] is not None:
-                    estimate[:OVERLAP_FRAMES] = pending[stem] * (1 - fade) + estimate[:OVERLAP_FRAMES] * fade
-                output.write(estimate[:count if last else HOP_FRAMES])
-                pending[stem] = estimate[HOP_FRAMES:].copy()
+            selected, model_residual = predict(audio)
+            if any(stem.shape != audio.shape or not np.isfinite(stem).all() for stem in (selected, model_residual)):
+                raise CreativeError("stage_failed", "SAM-Audio returned an invalid chunk.")
+            if pending is not None:
+                selected[:OVERLAP_FRAMES] = pending * (1 - fade) + selected[:OVERLAP_FRAMES] * fade
+            output.write(selected[:count if index == total - 1 else HOP_FRAMES])
+            pending = selected[HOP_FRAMES:].copy()
             progress(index + 1, total)
+    _write_complement(source, target, residual, check)
 
 
 def encode_text(payload, directory, mx, check, notify):

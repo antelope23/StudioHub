@@ -10,7 +10,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from ..release3.runtime import MPS_WATERMARKS, StageMemory
+from ..release3.runtime import MPS_WATERMARKS
+from ..vocal_align.runtime import stage_memory
 from ..storage import inference_lock_fds
 
 
@@ -68,7 +69,7 @@ class StageRunner:
 
     def call(self, command, directory, *, name=None):
         self._wait_for_input()
-        memory = StageMemory(RemakeError)
+        memory = stage_memory(RemakeError)
         parent, _ = memory.check(force=True)
         scratch = str(self.ssd.path(directory))
         env = {

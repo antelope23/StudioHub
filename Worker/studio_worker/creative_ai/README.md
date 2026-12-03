@@ -13,7 +13,10 @@ field carries the V3 error code.
 - `sam_audio` accepts `prompt` and optional `mode` (`isolate` or `remove`).
   It writes `target.wav` and `residual.wav` at 48 kHz float32, preserving the
   input's channel count. The `separated_audio` artifact selects the target
-  for isolation and the residual for removal. The SAM License puts this
+  for isolation and the residual for removal. The worker subtracts the
+  crossfaded target from the source so both files reconstruct the mix.
+  If either solo would overload, one stereo-linked adjustment preserves
+  the sum across the recording. The SAM License puts this
   checkpoint in the V3 Personal/Camp tier.
 
 ## SSD runtime

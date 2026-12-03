@@ -6,12 +6,14 @@ from math import exp, isfinite, log
 
 import numpy as np
 
-from ..release3.runtime import StageMemory
-from .budget import MatcherError, check_watermark
+from .budget import MatcherError, check_watermark, watch_fit
 from .dsp import BUTTERWORTH_Q, _render, db_gain, eq_response_db, eq_sos, integrated_lufs, protect_subbass, true_peak_dbtp
 from .features import StyleLoss
 from .schema import SAMPLE_RATE, neutral_preset, validate_preset
 from .segments import array_excerpt, rate_ok
+
+
+DEFAULT_CEILING_DBTP = -1.0
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,8 @@ def _settings(scope, preset_id, name, target_lufs):
     for name in ("saturation", "reverb", "delay"):
         settings[name]["wet"] = 0.0
     if scope == "mix":
-        settings["limiter"] = {"ceiling_dbtp": -1.0, "lookahead_ms": 3.0, "release_ms": 100.0, "drive_db": 0.0}
+        settings["limiter"] = {"ceiling_dbtp": DEFAULT_CEILING_DBTP, "lookahead_ms": 3.0,
+                               "release_ms": 100.0, "drive_db": 0.0}
     return settings
 
 
@@ -270,8 +273,6 @@ def _measure_afx(embed, audio, rate):
 def _fit(source, reference, rate, scope, *, steps, target_lufs, analysis_seconds, preset_id, name,
          seed, afx, eq_builder, check_cancelled, progress):
     check_watermark()
-    memory = StageMemory(MatcherError, mps=getattr(afx, "mps", None))
-    memory.check()
     if not rate_ok(rate):
         raise MatcherError("invalid_request", "Expected sample rate from 24 to 192 kHz")
     if type(steps) is not int or not 100 <= steps <= 300:
@@ -314,7 +315,6 @@ def _fit(source, reference, rate, scope, *, steps, target_lufs, analysis_seconds
     def evaluate(vector, perceptual):
         nonlocal evaluated
         check_cancelled()
-        memory.check()
         evaluated += 1
         if evaluated % 8 == 0:
             progress(min(0.98, evaluated / total), evaluated, total)
@@ -364,7 +364,10 @@ def _fit(source, reference, rate, scope, *, steps, target_lufs, analysis_seconds
         settings = _decode(best, neutral, knobs, rate)
         rendered = _render(source, rate, settings, eq_builder=eq_builder)
         gain = settings["output_gain_db"]
-        correction = loss.target_lufs - integrated_lufs(rendered, rate)
+        peak_correction = DEFAULT_CEILING_DBTP - true_peak_dbtp(rendered)
+        if gain + peak_correction < -24:
+            raise MatcherError("stage_failed", "Vocal render exceeds the true-peak ceiling at minimum output gain")
+        correction = min(loss.target_lufs - integrated_lufs(rendered, rate), peak_correction)
         if isfinite(correction):
             settings["output_gain_db"] = float(np.clip(gain + correction, -24, 24))
             rendered *= db_gain(settings["output_gain_db"] - gain)
@@ -372,7 +375,7 @@ def _fit(source, reference, rate, scope, *, steps, target_lufs, analysis_seconds
         after = measure(rendered, style, False)
     validate_preset(settings, sample_rate=rate)
     true_peak = true_peak_dbtp(rendered)
-    memory.check(force=True)
+    check_cancelled()
     progress(0.99, total, total)
     return FitResult(settings, steps, before, after, loss.source.lufs, loss.reference.lufs, style.lufs, true_peak,
                      loss.source.sub_db if mix else None, loss.reference.sub_db if mix else None,
@@ -383,15 +386,17 @@ def fit_vocal(source, reference, sample_rate=SAMPLE_RATE, *, steps=160, target_l
               preset_id="reference-fit", name="Vocal Reference Fit", seed=35,
               check_cancelled=lambda: None, progress=lambda fraction, completed, total: None):
     """Fit a DiffVox-style vocal chain with a Gaussian prior over studio presets."""
-    return _fit(source, reference, sample_rate, "vocal", steps=steps, target_lufs=target_lufs,
-                analysis_seconds=analysis_seconds, preset_id=preset_id, name=name, seed=seed, afx=None,
-                eq_builder=eq_sos, check_cancelled=check_cancelled, progress=progress)
+    with watch_fit(check_cancelled) as check:
+        return _fit(source, reference, sample_rate, "vocal", steps=steps, target_lufs=target_lufs,
+                    analysis_seconds=analysis_seconds, preset_id=preset_id, name=name, seed=seed, afx=None,
+                    eq_builder=eq_sos, check_cancelled=check, progress=progress)
 
 
 def fit_mastering(source, reference, sample_rate=SAMPLE_RATE, *, steps=120, target_lufs=None, analysis_seconds=20,
                   preset_id="reference-fit", name="Mix Reference Fit", seed=35, afx=None, eq_builder=eq_sos,
                   check_cancelled=lambda: None, progress=lambda fraction, completed, total: None):
     """Fit the mastering chain; pass AFx-Rep for joint perceptual refinement."""
-    return _fit(source, reference, sample_rate, "mix", steps=steps, target_lufs=target_lufs,
-                analysis_seconds=analysis_seconds, preset_id=preset_id, name=name, seed=seed, afx=afx,
-                eq_builder=eq_builder, check_cancelled=check_cancelled, progress=progress)
+    with watch_fit(check_cancelled) as check:
+        return _fit(source, reference, sample_rate, "mix", steps=steps, target_lufs=target_lufs,
+                    analysis_seconds=analysis_seconds, preset_id=preset_id, name=name, seed=seed, afx=afx,
+                    eq_builder=eq_builder, check_cancelled=check, progress=progress)

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,8 +12,8 @@ import numpy as np
 
 from ..release3.contracts import V3Artifact, V3Error
 from ..storage import SSD
-from .alignment import Settings, identity, lyrics_map, textless_map
-from .audio import ANALYSIS_RATE, DELIVERY_RATE, resample_wav, wav_info
+from .alignment import Settings, ctc_map, identity, lyrics_map, textless_map
+from .audio import ANALYSIS_RATE, DELIVERY_RATE, protect_delivery_peak, resample_wav, wav_info
 from .features import extract, with_embeddings
 from .models import infer, profiles
 from .phonemes import Phone
@@ -53,7 +54,7 @@ def _progress(ctx, stage, progress, **fields):
     ctx.emit({"event": "progress", "stage": f"auto_aligner.{stage}", "progress": progress, **fields})
 
 
-def _maps(reference, backings, infos, settings, transcript, language, commercial_only, ssd, work, ctx):
+def _maps(reference, reference_info, backings, infos, settings, transcript, language, commercial_only, ssd, work, ctx):
     if not settings.tightness:
         for info in infos:
             ctx.check_cancelled()
@@ -105,20 +106,27 @@ def _maps(reference, backings, infos, settings, transcript, language, commercial
         return [Phone(**span) for span in json.loads(path.read_text(encoding="utf-8"))]
 
     lead = load_features(0) if textless else load_phones(0)
+    mms_lead = extract(analysis[0], ctx.check_cancelled) if profile and profile.model_id == "mms-300m" else None
     _progress(ctx, "align", 0.25, completed_chunks=0, total_chunks=len(backings))
     for i, info in enumerate(infos, 1):
         ctx.check_cancelled()
         check_memory()
+        same_duration = info.frames * reference_info.samplerate == reference_info.frames * info.samplerate
         if textless:
             backing = load_features(i)
-            yield textless_map(lead, backing, info.samplerate, info.frames, settings, ctx.check_cancelled)
+            yield textless_map(lead, backing, info.samplerate, info.frames, settings, ctx.check_cancelled,
+                               preserve_duration=same_duration)
             del backing
-        else:
-            stationary = profile.model_id == "mms-300m"
-            acoustic = extract(analysis[i], ctx.check_cancelled) if stationary else None
-            yield lyrics_map(lead, load_phones(i), info.samplerate, info.frames, settings,
-                             stationary_vowels=stationary, features=acoustic)
+        elif mms_lead is not None:
+            acoustic = extract(analysis[i], ctx.check_cancelled)
+            warp, warning = ctc_map(lead, load_phones(i), mms_lead, acoustic, info.samplerate, info.frames, settings,
+                                    ctx.check_cancelled, preserve_duration=same_duration)
+            if warning:
+                ctx.emit({"event": "warning", "code": "unreliable_lyrics", "message": warning, "backing": i})
             del acoustic
+            yield warp
+        else:
+            yield lyrics_map(lead, load_phones(i), info.samplerate, info.frames, settings, preserve_duration=same_duration)
 
 
 def _input_path(value, field):
@@ -154,7 +162,7 @@ def run(request, ctx):
         raise AlignmentError("invalid_request", "backings must be an array of absolute WAV paths.")
     reference = _input_path(options.get("reference"), "reference")
     paths = [_input_path(request.input, "input"), *(_input_path(path, "backings") for path in additional)]
-    wav_info(reference)
+    reference_info = wav_info(reference)
     input_info = [wav_info(path) for path in paths]
     ssd = _root(ctx.ssd_root)
     work = _managed_work(ssd, ctx.work_dir)
@@ -167,7 +175,8 @@ def run(request, ctx):
         scratch = Path(private)
         pending = scratch / "aligned"
         pending.mkdir()
-        maps = _maps(reference, paths, input_info, settings, transcript, language, commercial_only, ssd, scratch, ctx)
+        maps = _maps(reference, reference_info, paths, input_info, settings, transcript, language,
+                     commercial_only, ssd, scratch, ctx)
         artifacts = []
         for i, (source, info, warp) in enumerate(zip(paths, input_info, maps, strict=True), 1):
             wav = f"aligned_{i:02}.wav"
@@ -180,6 +189,7 @@ def run(request, ctx):
             if info.samplerate != DELIVERY_RATE:
                 resample_wav(rendered, pending / wav, DELIVERY_RATE, ctx.check_cancelled)
                 rendered.unlink()
+            protect_delivery_peak(pending / wav, ctx.check_cancelled)
             artifacts.extend([V3Artifact("aligned_vocal", ready / wav, "audio/wav"),
                               V3Artifact("warp_map", ready / mapping, "application/json")])
         ctx.check_cancelled()
@@ -197,10 +207,15 @@ def align_pair(reference, backing, *, options=None, ssd_root=None):
     workspace = ssd.path("tmp")
     workspace.mkdir(exist_ok=True)
     reference, backing = Path(reference).resolve(), Path(backing).resolve()
-    wav_info(reference)
+    reference_info = wav_info(reference)
     info = wav_info(backing)
     settings = Settings.from_options(options or {})
     transcript, language = _request_text(options or {})
-    ctx = SimpleNamespace(emit=lambda event: None, check_cancelled=lambda: None)
+    def report(event):
+        if event.get("code") == "unreliable_lyrics":
+            warnings.warn(event["message"], RuntimeWarning, stacklevel=2)
+
+    ctx = SimpleNamespace(emit=report, check_cancelled=lambda: None)
     with ssd.temporary_workspace(), tempfile.TemporaryDirectory(prefix="vocal-align-", dir=workspace) as private:
-        return next(_maps(reference, [backing], [info], settings, transcript, language, False, ssd, Path(private), ctx))
+        return next(_maps(reference, reference_info, [backing], [info], settings, transcript, language, False,
+                          ssd, Path(private), ctx))

@@ -3,9 +3,11 @@
 import json
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
-from ..release3.runtime import StageMemory, clear_model_caches, is_allocation_failure
+from ..release3.runtime import clear_model_caches, is_allocation_failure
+from ..vocal_align.runtime import stage_memory
 from .runtime import MEMORY_EXIT, RemakeError
 
 
@@ -64,7 +66,72 @@ def _convert(payload):
                        Path(payload["output"]))
 
 
-def _harmonix(payload):
+@contextmanager
+def _bounded_harmonix(mx, check, tile_frames=1024):
+    """Bound intermediate FFT and CNN activations inside the isolated Harmonix CLI."""
+    import numpy as np
+    from allin1_mlx import spectrogram
+    from allin1_mlx.models.allinone_mlx import AllInOneBlockMLX, AllInOneEmbeddingsMLX
+
+    def tiles(frames, context, render):
+        pieces = []
+        for start in range(0, frames, tile_frames):
+            stop = min(start + tile_frames, frames)
+            left = max(0, start - context)
+            right = min(frames, stop + context)
+            piece = render(left, right)[:, start - left:stop - left]
+            mx.eval(piece)
+            check()
+            pieces.append(piece)
+        return mx.concatenate(pieces, axis=1)
+
+    def spectrogram_tiles(original):
+        def transformed(signals, sample_rate, return_mx=False):
+            hop, remainder = divmod(sample_rate, spectrogram._SPEC_FPS)
+            if not signals or remainder or len(signals[0]) <= hop * tile_frames:
+                return original(signals, sample_rate, return_mx=return_mx)
+            frames = (len(signals[0]) + hop - 1) // hop
+            half_window = spectrogram._SPEC_FRAME_SIZE // 2
+            context = (half_window + hop - 1) // hop
+
+            def render(left, right):
+                samples = [track[left * hop:right * hop] for track in signals]
+                return original(samples, sample_rate, return_mx=True)
+
+            result = tiles(frames, context, render)
+            return result if return_mx else np.asarray(result)
+        return transformed
+
+    reference = spectrogram._mlx_log_spectrogram_batch
+    fast = spectrogram._mlx_log_spectrogram_fast_batch
+    embedding = AllInOneEmbeddingsMLX.__call__
+    block = AllInOneBlockMLX.__call__
+
+    def embed(layer, samples):
+        # Two time convolutions of width three need two real frames on each side.
+        return tiles(samples.shape[1], 2, lambda left, right: embedding(layer, samples[:, left:right]))
+
+    def encode(layer, samples, output_attentions=None):
+        result = block(layer, samples, output_attentions)
+        # Dilated attention must see the complete timeline, including distant downbeats.
+        mx.eval(result[0])
+        check()
+        return result
+
+    try:
+        spectrogram._mlx_log_spectrogram_batch = spectrogram_tiles(reference)
+        spectrogram._mlx_log_spectrogram_fast_batch = spectrogram_tiles(fast)
+        AllInOneEmbeddingsMLX.__call__ = embed
+        AllInOneBlockMLX.__call__ = encode
+        yield
+    finally:
+        AllInOneBlockMLX.__call__ = block
+        AllInOneEmbeddingsMLX.__call__ = embedding
+        spectrogram._mlx_log_spectrogram_fast_batch = fast
+        spectrogram._mlx_log_spectrogram_batch = reference
+
+
+def _harmonix(mx, payload, check):
     from ..drum_to_midi import allin1_cli
 
     sys.argv = ["allin1-mlx",
@@ -72,7 +139,8 @@ def _harmonix(payload):
                 "--no-multiprocess", "--no-ensemble-parallel", "--no-mlx-in-memory", "--no-mlx-compile",
                 "--mlx-weights-dir", payload["weights"], "--out-dir", payload["output"],
                 "--stems-dir", payload["stems"], payload["source"]]
-    allin1_cli()
+    with _bounded_harmonix(mx, check):
+        allin1_cli()
 
 
 def _cpu(stage, payload, check):
@@ -108,7 +176,7 @@ def main():
         uses_mlx = name in {"roformer", "drumsep", "convert", "harmonix"}
         if uses_mlx:
             mx = _mlx()
-        memory = StageMemory(RemakeError, mx=mx)
+        memory = stage_memory(RemakeError)
 
         def check(force=False):
             memory.check(force=force, peer_pid=parent)
@@ -118,7 +186,7 @@ def main():
             if name == "convert":
                 _convert(payload)
             elif name == "harmonix":
-                _harmonix(payload)
+                _harmonix(mx, payload, check)
             else:
                 _separate(mx, payload, check)
         else:

@@ -17,12 +17,12 @@ import numpy as np
 import soundfile as sf
 
 from ..release3.contracts import V3Artifact
-from ..release3.runtime import StageMemory
 from ..storage import SSD
+from ..vocal_align.runtime import stage_memory
 from .budget import MatcherError, check_watermark
 from .dsp import integrated_lufs, render_preset, true_peak_dbtp
 from .features import subbass_db
-from .matcher import FitResult, fit_mastering, fit_vocal
+from .matcher import DEFAULT_CEILING_DBTP, FitResult, fit_mastering, fit_vocal
 from .schema import SAMPLE_RATE, dumps_preset
 from .segments import read_excerpt
 
@@ -74,7 +74,7 @@ def _vocal_or_mix(scope, source, reference, ssd, checkpoint, device, stage_runne
 
 def _native_render(cli, source_path, preset_path, rendered_path, check_cancelled):
     command = [cli, "--input", source_path, "--preset", preset_path, "--output", rendered_path]
-    memory = StageMemory(MatcherError)
+    memory = stage_memory(MatcherError)
     with TemporaryDirectory(prefix="renderer-", dir=preset_path.parent) as directory:
         with (Path(directory) / "stderr.log").open("w+b") as log:
             with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log) as process:
@@ -102,11 +102,12 @@ def _native_render(cli, source_path, preset_path, rendered_path, check_cancelled
                 raise MatcherError("stage_failed", message or f"studio-preset-render-cli exited with {code}")
 
 
-def _checked_render(source, fit, cli, root, emit, check_cancelled):
+def _checked_render(source, fit, cli, root, emit, check_cancelled, *, trim_preview=False):
     preset_path = root / f'{fit.preset["id"]}.json'
     rendered_path = root / f'{fit.preset["id"]}-preview.wav'
     scope = fit.preset["scope"]
-    ceiling = fit.mastering_controls["limiter.ceiling_dbtp"] if scope == "mix" else np.inf
+    ceiling = fit.mastering_controls["limiter.ceiling_dbtp"] if scope == "mix" else DEFAULT_CEILING_DBTP
+    max_frames = len(source) + (30 * SAMPLE_RATE if scope == "vocal" else 0)
     preset = fit.preset
     if cli is not None:
         input_path = root.parent / "excerpt.wav"
@@ -125,48 +126,54 @@ def _checked_render(source, fit, cli, root, emit, check_cancelled):
         with sf.SoundFile(rendered_path) as output:
             if (output.format not in ("WAV", "WAVEX", "RF64") or output.subtype != "FLOAT"
                     or output.samplerate != SAMPLE_RATE or output.channels != source.shape[1]
-                    or not len(source) <= output.frames <= len(source) + 30 * SAMPLE_RATE):
+                    or not len(source) <= output.frames <= max_frames):
                 raise MatcherError("stage_failed", "Invalid WAV from studio-preset-render-cli")
             return output.read(dtype="float32", always_2d=True)
 
-    rendered = render()
-    if not np.isfinite(rendered).all():
-        raise MatcherError("stage_failed", "Preset renderer returned nonfinite samples")
-    aligned = rendered[:len(source)]
-    measured = integrated_lufs(aligned)
-    peak = true_peak_dbtp(rendered)
-    if not np.isfinite(measured) or not np.isfinite(peak):
-        raise MatcherError("stage_failed", "Preset render is below the BS.1770 loudness gate")
-    correction = min(preset["target_lufs"] - measured, ceiling - peak)
+    def measure(samples):
+        if not np.isfinite(samples).all():
+            raise MatcherError("stage_failed", "Preset renderer returned nonfinite samples")
+        measured = integrated_lufs(samples[:len(source)])
+        full_peak = true_peak_dbtp(samples)
+        if not np.isfinite(measured) or not np.isfinite(full_peak):
+            raise MatcherError("stage_failed", "Preset render is below the BS.1770 loudness gate")
+        checked_peak = full_peak
+        if trim_preview and len(samples) > len(source):
+            samples = samples[:len(source)].copy()
+            # Cutting an active reverb or delay at the excerpt boundary can leave a step to silence.
+            fade_frames = min(len(samples), round(0.002 * SAMPLE_RATE))
+            fade = 0.5 * (1 + np.cos(np.linspace(0, np.pi, fade_frames)))
+            samples[-fade_frames:] *= fade[:, None]
+            checked_peak = max(full_peak, true_peak_dbtp(samples))
+        return samples, measured, full_peak, checked_peak
+
+    rendered, measured, peak, checked_peak = measure(render())
+    correction = min(preset["target_lufs"] - measured, ceiling - checked_peak)
     if abs(correction) > 0.01:
         adjusted_gain = float(np.clip(preset["output_gain_db"] + correction, -24, 24))
         if adjusted_gain != preset["output_gain_db"]:
             preset = dict(preset, output_gain_db=adjusted_gain)
-            rendered = render()
-            aligned = rendered[:len(source)]
-            measured, peak = integrated_lufs(aligned), true_peak_dbtp(rendered)
-    if not np.isfinite(rendered).all() or not np.isfinite(measured) or not np.isfinite(peak):
-        raise MatcherError("stage_failed", "Invalid level after preset gain calibration")
-    if peak > ceiling + 0.01:
-        raise MatcherError("stage_failed", "Projected mix exceeds the true-peak ceiling at minimum output gain")
+            rendered, measured, peak, checked_peak = measure(render())
+    if checked_peak > ceiling + 0.01:
+        raise MatcherError("stage_failed", "Preset render exceeds the true-peak ceiling at minimum output gain")
     if abs(measured - preset["target_lufs"]) > 0.75:
         emit({"event": "warning", "code": "target_lufs_unreachable",
               "message": f"Target {preset['target_lufs']:.2f} LUFS, verified {measured:.2f} LUFS at allowed gain"})
-    sub = subbass_db(aligned, SAMPLE_RATE) if scope == "mix" else None
+    sub = subbass_db(rendered[:len(source)], SAMPLE_RATE) if scope == "mix" else None
     return preset, rendered, preset_path, rendered_path, measured, peak, sub
 
 
-def match_wavs(source_path, reference_path, output_dir, *, scope, ssd_root=None, preview=False,
+def match_wavs(source_path, reference_path, output_dir, *, scope, ssd_root=None, preview=False, include_tail=False,
                target_lufs=None, analysis_seconds=20, source_start_seconds=None, reference_start_seconds=None,
                steps=None, preset_id="reference-fit", name=None, checkpoint=None, device="mps",
                require_reference_renderer=False, check_cancelled=lambda: None, emit=lambda event: None,
                stage_runner=None):
     """Fit WAV excerpts and stage a v1 preset and optional 48 kHz float preview on SSD."""
     check_watermark()
-    memory = StageMemory(MatcherError)
+    memory = stage_memory(MatcherError)
     memory.check()
-    if scope not in ("vocal", "mix") or type(preview) is not bool:
-        raise MatcherError("invalid_request", "Expected vocal or mix scope and a boolean preview flag")
+    if scope not in ("vocal", "mix") or type(preview) is not bool or type(include_tail) is not bool:
+        raise MatcherError("invalid_request", "Expected vocal or mix scope and boolean preview and include_tail flags")
     if type(analysis_seconds) not in (int, float) or not 15 <= analysis_seconds <= 30:
         raise MatcherError("invalid_request", "Analysis window must be 15–30 seconds")
     ssd_root = ssd_root if ssd_root is not None else os.environ.get("STUDIOHUB_SSD_ROOT")
@@ -210,10 +217,11 @@ def match_wavs(source_path, reference_path, output_dir, *, scope, ssd_root=None,
     with TemporaryDirectory(prefix=".mix-matcher-", dir=output_dir.parent) as staging:
         artifacts = Path(staging) / "verified"
         artifacts.mkdir()
+        trim_preview = preview and scope == "vocal" and not include_tail
         preset, rendered, preset_path, rendered_path, lufs, peak, sub = _checked_render(
-            source, fit, cli, artifacts, emit, check_cancelled,
+            source, fit, cli, artifacts, emit, check_cancelled, trim_preview=trim_preview,
         )
-        if preview and cli is None:
+        if preview and (cli is None or trim_preview):
             sf.write(rendered_path, rendered, SAMPLE_RATE, subtype="FLOAT")
         if not preview:
             rendered_path.unlink(missing_ok=True)
@@ -247,7 +255,7 @@ def run(request, ctx):
             raise MatcherError("invalid_request", f"Cannot decode the reference audio: {reference}") from exc
     result = match_wavs(request.input, reference, Path(ctx.work_dir) / "mix_matcher", scope=options.get("scope"),
                         ssd_root=ctx.ssd_root, target_lufs=options.get("target_lufs"), preview=options.get("preview", False),
-                        preset_id=f"reference-fit-{uuid4().hex}",
+                        include_tail=options.get("include_tail", False), preset_id=f"reference-fit-{uuid4().hex}",
                         require_reference_renderer=True, check_cancelled=ctx.check_cancelled,
                         emit=ctx.emit, stage_runner=ctx.run_stage)
     artifacts = [V3Artifact("preset", result.preset_path, "application/json")]

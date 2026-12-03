@@ -60,6 +60,23 @@ parts. The individual parts use the current DAW project's tempo. WAV guides
 and one-shots are 48 kHz float. Kick one-shots include pitch when it can be
 measured.
 
+The chord lane recognizes sustained triads and broken triads supported by a
+bar of transcribed notes. When the measured bass and upper line support only
+two notes, the chord symbol identifies the interval (for example, F5 or
+Fm(no5)). The melody lane retains the played arpeggio. On bass-dominated
+windows Basic Pitch checks a band-limited upper-register input as well.
+Melody selection weighs pitch continuity, measured duration and detector
+confidence. Drum gates end before the next trigger of the same pitch.
+
+The renderer checks the summed stems against the decoded source before
+stretching. When their phase diverges substantially, it uses the estimated
+vocal and accompaniment energies to divide the original stereo mix between
+the guides. After stretching, it repeats the phase check against the full mix
+stretched on the same beat map. Both guide pairs share one attenuation when a stem or their sum
+exceeds −1 dBFS sample peak. One-shots retain their attack in both channels.
+For a hit that loses over 12 dB on mono fold-down, the export uses the stronger
+channel as dual mono.
+
 ## Storage and memory
 
 The stem cache uses source SHA-256, separation profile, resolved model

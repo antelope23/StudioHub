@@ -1,12 +1,13 @@
 """Turn acoustic and lyric correspondences into sample-accurate, bounded WarpMaps."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .dtw import pyramid, rigid_shift
 from .features import BREATH, CONSONANT, SILENCE, STEP, VOICED, Features
+from .runtime import check_memory
 from .warp import AlignmentError, Anchor, WarpMap, sample_frame
 
 
@@ -64,7 +65,8 @@ def _bounded_path(ideal, minimum, maximum):
     return fitted
 
 
-def _fit_map(source, desired, kinds, locked, important, rate, frames, settings, trim_before):
+def _fit_map(source, desired, kinds, locked, important, rate, frames, settings, trim_before,
+             *, preserve_duration=False):
     source = np.asarray(source, dtype=np.int64)
     desired = np.asarray(desired, dtype=np.float64)
     trim_index = int(np.searchsorted(source, trim_before))
@@ -93,6 +95,12 @@ def _fit_map(source, desired, kinds, locked, important, rate, frames, settings, 
                      / np.add.reduceat(weight, group_starts) + 0.5).astype(np.int64)
     # The shortest possible map must place the first audible sample at or after zero.
     ideal[0] = max(ideal[0], -np.sum(minimum[:trim_index]))
+    if preserve_duration:
+        # A pair recorded on the same timeline has a known end even when the last
+        # matching articulation is early or late. Keep the end reachable without
+        # violating any protected duration or local stretch bound.
+        ideal[0] = np.clip(ideal[0], frames - maximum.sum(), frames - minimum.sum())
+        ideal[-1] = frames - fixed_length[-1]
     mandatory = np.unique(groups[important])
     lo, hi = minimum[~fixed], maximum[~fixed]
     lower = np.r_[0, np.cumsum(lo)]
@@ -159,7 +167,8 @@ def _match_edges(lead, backing, mapped, delay):
     return pairs
 
 
-def textless_map(lead: Features, backing: Features, rate, frames, settings, check_cancelled):
+def textless_map(lead: Features, backing: Features, rate, frames, settings, check_cancelled,
+                 *, preserve_duration=False):
     if not settings.tightness or not np.any(lead.state >= CONSONANT) or not np.any(backing.state >= CONSONANT):
         return identity(rate, frames)
     delay = rigid_shift(lead.energy, backing.energy)
@@ -183,7 +192,7 @@ def textless_map(lead: Features, backing: Features, rate, frames, settings, chec
     for index, (left, right) in enumerate(zip(grid, grid[1:])):
         state = labels[left]
         kind = ("breath", "breath", "consonant", "vowel")[state]
-        quiet_edge = state == SILENCE and (left == 0 or right == last)
+        quiet_edge = state == SILENCE and (left == 0 or (right == last and not preserve_duration))
         protected = (settings.protect_breaths and (state == BREATH or quiet_edge)
                      or kind == "consonant" and settings.protect_consonants)
         # Keep the coarse edge match and retain interior DTW motion in longer vowels.
@@ -205,7 +214,7 @@ def textless_map(lead: Features, backing: Features, rate, frames, settings, chec
             important.append(knot == right)
     first_sound = np.flatnonzero(backing.state != SILENCE)[0] * STEP
     return _fit_map(source, desired, kinds, locked, np.asarray(important), rate, frames, settings,
-                    min(frames, sample_frame(float(first_sound), rate)))
+                    min(frames, sample_frame(float(first_sound), rate)), preserve_duration=preserve_duration)
 
 
 def _lyric_targets(lead, backing):
@@ -263,10 +272,16 @@ def _vowel_body(start, end, features):
     return ((first + a) * STEP, (first + b) * STEP) if b - a >= 3 else None
 
 
-def lyrics_map(lead, backing, rate, frames, settings=Settings(), *, stationary_vowels=False, features=None):
+def lyrics_map(lead, backing, rate, frames, settings=Settings(), *, stationary_vowels=False, features=None,
+               preserve_duration=False, timing_guide=None):
     refs, times = _lyric_targets(lead, backing)
+    if timing_guide is not None:
+        refs = np.asarray([p.src_sec for p in timing_guide])
+        times = np.asarray([p.dst_sec for p in timing_guide])
     source, desired, kinds, locked = [0], [], [], []
     duration = frames / rate
+    audible = np.flatnonzero(features.state != SILENCE) if features is not None else np.empty(0, dtype=int)
+    silence_start = min(duration, (audible[-1] + 1) * STEP) if audible.size else duration
     def fitted(sec):
         return sec + np.interp(sec, refs, times - refs)
 
@@ -274,6 +289,11 @@ def lyrics_map(lead, backing, rate, frames, settings=Settings(), *, stationary_v
 
     def interval(end, kind, protected):
         end = min(duration, end)
+        if preserve_duration and kind == "breath" and protected and end == duration and silence_start < end:
+            # CTC blank can include both an audible breath and recorded silence.
+            # Keep the breath sample-exact and absorb the endpoint correction in silence.
+            interval(silence_start, kind, True)
+            protected = False
         frame = sample_frame(end, rate)
         if frame > source[-1]:
             source.append(frame)
@@ -296,9 +316,54 @@ def lyrics_map(lead, backing, rate, frames, settings=Settings(), *, stationary_v
             interval(phone.end, phone.kind, protected)
     interval(duration, "breath", settings.protect_breaths and stationary_vowels)
     first_sound = next(p.start for p in backing if p.label not in ("SP", "<SP>", "pau"))
-    if features is not None:
-        audible = np.flatnonzero(features.state != SILENCE)
-        if audible.size:
-            first_sound = min(first_sound, audible[0] * STEP)
+    if audible.size:
+        first_sound = min(first_sound, audible[0] * STEP)
     return _fit_map(source, desired, kinds, locked, np.ones(len(source), dtype=bool), rate, frames, settings,
-                    min(frames, sample_frame(float(first_sound), rate)))
+                    min(frames, sample_frame(float(first_sound), rate)), preserve_duration=preserve_duration)
+
+
+def _acoustic_error(lead, backing, warp, check_cancelled):
+    """Compare acoustic timbre and activity on the same backing-frame grid for every candidate."""
+    src = np.asarray([k.src_sec for k in warp])
+    dst = np.asarray([k.dst_sec for k in warp])
+    error = np.zeros(2, dtype=np.float64)
+    for start in range(0, len(backing.state), 2_048):
+        check_cancelled()
+        check_memory()
+        stop = min(start + 2_048, len(backing.state))
+        sec = (np.arange(start, stop) + 0.5) * STEP
+        mapped = np.interp(sec, src, dst)
+        indices = np.floor(mapped / STEP).astype(np.int64)
+        present = (sec >= src[0]) & (sec <= src[-1]) & (indices < len(lead.state))
+        indices = np.minimum(indices, len(lead.state) - 1)
+        spectral = lead.vector[indices] * present[:, None] - backing.vector[start:stop]
+        activity = lead.energy[indices] * present - backing.energy[start:stop]
+        error[0] += np.sum(spectral ** 2)
+        error[1] += np.sum(activity ** 2)
+    return error
+
+
+def ctc_map(lead_phones, backing_phones, lead, backing, rate, frames, settings, check_cancelled, *, preserve_duration):
+    def fit(guide=None):
+        return lyrics_map(lead_phones, backing_phones, rate, frames, settings, stationary_vowels=True,
+                          features=backing, preserve_duration=preserve_duration, timing_guide=guide)
+
+    lyrics = fit()
+    original = identity(rate, frames)
+    original_error = _acoustic_error(lead, backing, original, check_cancelled)
+    if np.all(_acoustic_error(lead, backing, lyrics, check_cancelled) <= original_error):
+        return lyrics, None
+    # Forced CTC paths can exist even for incorrect words. When that path worsens
+    # the acoustic match, refine its placement while retaining its protected phones.
+    try:
+        guide = textless_map(lead, backing, rate, frames, replace(settings, tightness=100),
+                             check_cancelled, preserve_duration=preserve_duration)
+    except AlignmentError as exc:
+        if exc.code != "stage_failed":
+            raise
+    else:
+        refined = fit(guide)
+        refined_error = _acoustic_error(lead, backing, refined, check_cancelled)
+        if np.all(refined_error <= original_error) and np.any(refined_error < original_error):
+            return refined, "Acoustic timing refined an inconsistent MMS lyric path within the phone stretch bounds."
+    return original, "The MMS lyric path worsened the acoustic match. The take keeps its original timing."

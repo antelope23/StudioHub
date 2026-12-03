@@ -12,7 +12,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..release3.runtime import MPS_WATERMARKS, StageMemory
+from ..release3.runtime import MPS_WATERMARKS
+from ..vocal_align.runtime import stage_memory
 from .budget import MatcherError, check_watermark
 from .dsp import mid_side
 from .schema import SAMPLE_RATE
@@ -78,7 +79,7 @@ class AfxRep:
         check_watermark()
         self.cancel = check_cancelled
         self.device = torch.device(device)
-        self.memory = StageMemory(MatcherError)
+        self.memory = stage_memory(MatcherError)
         self.memory.check()
         checkpoint = Path(checkpoint)
         _verify_checkpoint(checkpoint)

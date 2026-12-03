@@ -12,6 +12,13 @@ WORKER = Path(__file__).resolve().parents[1]
 RATE = 48_000
 
 
+def test_native_dsp_kernels_release_the_gil_for_memory_sampling():
+    from studio_worker.mix_matcher import dsp
+
+    for kernel in (dsp._follow, dsp._fdn, dsp._ping_pong, dsp._true_peak_frames, dsp._limiter_recovery):
+        assert kernel.targetoptions.get("nogil"), kernel.py_func.__name__
+
+
 def test_matcher_reaches_input_validation_at_six_gb(monkeypatch):
     from studio_worker.mix_matcher.budget import MatcherError
     from studio_worker.mix_matcher.matcher import fit_vocal
@@ -25,6 +32,45 @@ def test_matcher_reaches_input_validation_at_six_gb(monkeypatch):
     monkeypatch.setattr(runtime, "pressure", lambda: 4)
     with pytest.raises(MatcherError, match="critical memory pressure"):
         fit_vocal(np.zeros(1), np.zeros(1), sample_rate=5)
+
+
+def test_slow_fit_kernel_is_sampled_during_a_sustained_breach(monkeypatch):
+    from time import sleep
+    from studio_worker.mix_matcher import matcher
+    from studio_worker.mix_matcher.budget import MatcherError
+    from studio_worker.release3 import runtime
+
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    monkeypatch.setattr(runtime, "physical_bytes", lambda: runtime.MODEL_MEMORY_CEILING + 1)
+    monkeypatch.setattr(runtime, "clear_model_caches", lambda **kwargs: None)
+
+    def slow_excerpt(audio, rate, seconds, check_cancelled):
+        sleep(0.65)
+        check_cancelled()
+        pytest.fail("A sustained breach went undetected throughout a slow processing step")
+
+    monkeypatch.setattr(matcher, "array_excerpt", slow_excerpt)
+    with pytest.raises(MatcherError, match="stayed above"):
+        matcher.fit_vocal(np.zeros(RATE), np.zeros(RATE))
+
+
+def test_warn_at_soft_threshold_reclaims_all_loaded_matcher_caches(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from studio_worker.mix_matcher.budget import watch_fit
+    from studio_worker.release3 import runtime
+
+    calls = []
+    mx = SimpleNamespace(clear_cache=lambda: calls.append("mlx"))
+    mps = SimpleNamespace(is_available=lambda: True, empty_cache=lambda: calls.append("mps"))
+    monkeypatch.setitem(sys.modules, "mlx.core", mx)
+    monkeypatch.setitem(sys.modules, "torch.mps", mps)
+    monkeypatch.setattr(runtime.gc, "collect", lambda: calls.append("gc"))
+    monkeypatch.setattr(runtime, "pressure", lambda: 2)
+    monkeypatch.setattr(runtime, "physical_bytes", lambda: runtime.MODEL_MEMORY_TARGET)
+    with watch_fit(lambda: None) as check:
+        check()
+    assert sorted(set(calls)) == ["gc", "mlx", "mps"]
 
 
 def test_afx_replaces_legacy_mps_watermarks_before_initializing_the_allocator(monkeypatch):
@@ -274,7 +320,7 @@ def test_vocal_wav_job_exports_preset_and_float_preview(tmp_path):
     assert result.fit.after_loss < result.fit.before_loss
     info = sf.info(result.preview_path)
     assert (info.samplerate, info.channels, info.subtype) == (RATE, 1, "FLOAT")
-    assert info.frames >= 2 * RATE
+    assert info.frames == 2 * RATE
     assert not result.reference_verified
 
 
@@ -288,3 +334,75 @@ def test_release_renderer_requirement_leaves_no_unverified_artifact(tmp_path):
                    scope="vocal", ssd_root=tmp_path, require_reference_renderer=True)
     assert error.value.code == "unsupported_backend"
     assert not output.exists()
+
+
+def test_vocal_calibration_limits_true_peak_when_loudness_is_unreachable(tmp_path):
+    import soundfile as sf
+    from studio_worker.mix_matcher import match_wavs
+    from studio_worker.mix_matcher.dsp import true_peak_dbtp
+
+    time = np.arange(RATE) / RATE
+    source = (0.03 * np.sin(2 * np.pi * 220 * time)).astype(np.float32)
+    source[RATE // 2] += 0.85
+    path = tmp_path / "source.wav"
+    sf.write(path, source, RATE, subtype="FLOAT")
+    events = []
+    result = match_wavs(path, path, tmp_path / "match", scope="vocal", ssd_root=tmp_path,
+                        target_lufs=-1.0, steps=100, preview=True, emit=events.append)
+
+    audio, _ = sf.read(result.preview_path, dtype="float32")
+    assert result.fit.rendered_true_peak <= -0.99
+    assert true_peak_dbtp(audio) <= -0.99
+    assert any(event.get("code") == "target_lufs_unreachable" for event in events)
+
+
+def test_mastering_rejects_unexpected_extra_frames_from_native_renderer(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import soundfile as sf
+    from studio_worker.mix_matcher import job
+    from studio_worker.mix_matcher.budget import MatcherError
+    from studio_worker.mix_matcher.schema import neutral_preset
+
+    source = _mix(seconds=1)
+    out = tmp_path / "render"
+    out.mkdir()
+    fit = SimpleNamespace(preset=neutral_preset("mix"), mastering_controls={"limiter.ceiling_dbtp": -1.0})
+
+    def render_with_padding(cli, input_path, preset_path, rendered_path, check_cancelled):
+        samples, rate = sf.read(input_path, dtype="float32", always_2d=True)
+        sf.write(rendered_path, np.pad(samples, ((0, 256), (0, 0))), rate, subtype="FLOAT")
+
+    monkeypatch.setattr(job, "_native_render", render_with_padding)
+    with pytest.raises(MatcherError, match="Invalid WAV"):
+        job._checked_render(source, fit, "stub-cli", out, lambda event: None, lambda: None)
+
+
+def test_vocal_preview_is_excerpt_length_with_explicit_natural_tail_option(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import soundfile as sf
+    from studio_worker.mix_matcher import job
+    from studio_worker.mix_matcher.dsp import true_peak_dbtp
+    from studio_worker.mix_matcher.schema import neutral_preset
+
+    source = 0.15 * np.cos(2 * np.pi * 220 * np.arange(RATE) / RATE)
+    path = tmp_path / "source.wav"
+    sf.write(path, source, RATE, subtype="FLOAT")
+    preset = neutral_preset("vocal")
+    preset["delay"].update(enabled=True, time_ms=100, feedback=.3, wet=.3)
+    monkeypatch.setattr(job, "fit_vocal", lambda *args, **kwargs: SimpleNamespace(preset=preset))
+
+    def preview(name, **options):
+        return job.match_wavs(path, path, tmp_path / name, scope="vocal", preview=True, ssd_root=tmp_path, **options)
+
+    short = preview("default")
+    long = preview("tail", include_tail=True)
+    excerpt, _ = sf.read(short.preview_path, dtype="float32")
+    full, _ = sf.read(long.preview_path, dtype="float32")
+    assert len(excerpt) == len(source) < len(full)
+    np.testing.assert_array_equal(excerpt[:-96], full[:len(source)-96])
+    assert excerpt[-1] == 0
+    assert abs(full[len(source)-1]) > 0.01
+    assert true_peak_dbtp(excerpt) <= short.rendered_true_peak + .01
+    assert short.rendered_true_peak == pytest.approx(true_peak_dbtp(full), abs=1e-6)
+    with pytest.raises(job.MatcherError, match="boolean"):
+        preview("invalid", include_tail=1)
