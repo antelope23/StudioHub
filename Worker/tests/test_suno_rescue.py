@@ -145,6 +145,86 @@ def test_multiband_export_keeps_calibration_and_pitch_on_both_input_grids(job, s
         np.testing.assert_allclose(error_db, 0, atol=0.1)
 
 
+@pytest.mark.parametrize("source_rate", [24_000, 44_100, 48_000])
+def test_automatic_spectral_preserves_supported_sibilants_and_rejects_stationary_hiss(tmp_path, source_rate):
+    from scipy.signal import butter, sosfilt
+    from studio_worker.suno_rescue.spectral import _restore_attacks, preserve_vocal_detail
+
+    def vocal(t, oscillator, audible):
+        # Alternate 160 ms sibilants and rests across the streamed processing boundaries.
+        envelope = np.exp(-((np.remainder(t + .2, .4) - .2) / .046) ** 2)
+        tone = .1 * np.sin(2 * np.pi * 440 * t)
+        air = .018 * oscillator(2 * np.pi * 13_250 * t) * envelope if audible else 0
+        return np.column_stack((tone + air, .4 * (tone + air)))
+
+    dry, restored, output = (tmp_path / f"{n}.wav" for n in ("dry", "sr", "output"))
+    duration = 4
+    t = np.arange(48_000 * duration) / 48_000
+    source_t = np.arange(source_rate * duration) / source_rate
+    src = vocal(source_t, np.sin, source_rate > 24_000)
+    if source_rate > 24_000:
+        noise = np.random.default_rng(42).standard_normal(len(src))
+        hiss = sosfilt(butter(5, [15_000, 17_000], fs=source_rate, btype="bandpass", output="sos"), noise)
+        src += .012 * np.column_stack((hiss, .4 * hiss))
+    predicted = vocal(t, np.cos, True)
+    sf.write(dry, src, source_rate, subtype="FLOAT")
+    sf.write(restored, predicted, 48_000, subtype="FLOAT")
+    preserve_vocal_detail(dry, restored, output, lambda: None)
+    y, rate = sf.read(output, dtype="float32", always_2d=True)
+    assert rate == 48_000 and y.shape == predicted.shape and np.isfinite(y).all()
+    np.testing.assert_allclose(y[:, 1], .4 * y[:, 0], atol=2e-6)
+    if source_rate == rate:
+        # A continuous analysis and a memory-bounded export must match at every splice.
+        continuous = _restore_attacks(src.astype("float32"), predicted.astype("float32"))
+        np.testing.assert_allclose(y, continuous, atol=2e-7)
+    band = butter(5, [12_500, 14_000], fs=rate, btype="bandpass", output="sos")
+    target = vocal(t, np.sin, True) if source_rate > 24_000 else predicted
+    expected = sosfilt(band, target[:, 0])
+    assert np.corrcoef(sosfilt(band, y[:, 0]), expected)[0, 1] > .96
+    rejection = sosfilt(butter(5, [15_000, 17_000], fs=rate, btype="bandpass", output="sos"), y[:, 0])
+    assert np.sqrt(np.mean(rejection ** 2)) < .00015
+
+
+@pytest.mark.parametrize("frames", [1, 143, 390_144])
+def test_automatic_spectral_keeps_exact_silence_and_short_grids(tmp_path, frames):
+    from studio_worker.suno_rescue.spectral import preserve_vocal_detail
+
+    dry, restored, output = (tmp_path / f"{n}.wav" for n in ("dry", "sr", "output"))
+    for path in (dry, restored):
+        sf.write(path, np.zeros((frames, 2), dtype="float32"), 48_000, subtype="FLOAT")
+    preserve_vocal_detail(dry, restored, output, lambda: None)
+    y, rate = sf.read(output, always_2d=True)
+    assert rate == 48_000 and y.shape == (frames, 2) and not y.any()
+
+
+def test_spectral_blend_uses_both_channels_when_only_one_has_strong_evidence(tmp_path):
+    from studio_worker.suno_rescue.spectral import preserve_vocal_detail
+
+    dry, restored, output = (tmp_path / f"{n}.wav" for n in ("dry", "sr", "output"))
+    t = np.arange(48_000 * 3) / 48_000
+    envelope = np.exp(-((np.remainder(t + .2, .4) - .2) / .046) ** 2)
+    original = .1 * envelope * np.sin(2 * np.pi * 13_250 * t)
+    predicted = .1 * envelope * np.cos(2 * np.pi * 13_250 * t)
+    sf.write(dry, np.column_stack((original, .08 * original)), 48_000, subtype="FLOAT")
+    sf.write(restored, np.column_stack((predicted, predicted)), 48_000, subtype="FLOAT")
+    preserve_vocal_detail(dry, restored, output, lambda: None)
+    y = sf.read(output)[0]
+    attack = (envelope > .85) & (t > .25) & (t < 2.75)
+    # The right channel alone disagrees by ~22 dB. The stereo evidence retains
+    # its original phase and level on the same sibilants as the left channel.
+    np.testing.assert_allclose(y[attack, 1], .08 * original[attack], atol=.002)
+
+
+@pytest.mark.parametrize("input_rate", [None, 16_000, 24_000])
+def test_original_high_band_is_only_restored_for_automatic_spectral(job, monkeypatch, input_rate):
+    source, _, _ = job
+    preserve = Mock(side_effect=lambda dry, restored, output, check: restored)
+    monkeypatch.setattr(pipeline, "preserve_vocal_detail", preserve)
+    options = {} if input_rate is None else {"input_sr": input_rate}
+    run_suno_rescue({"input": str(source), **options}, None)
+    assert preserve.call_count == (1 if input_rate is None else 0)
+
+
 def test_native_universr_uses_a_single_aligned_window_with_smooth_joins(job, monkeypatch):
     from scipy.signal import resample_poly
 

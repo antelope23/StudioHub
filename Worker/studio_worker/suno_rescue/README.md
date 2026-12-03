@@ -19,6 +19,9 @@ backing in Spectral Rescue. The exporter measures 4× intersample peaks after
 resampling, then applies the same constant gain to all stems if a peak exceeds
 −1 dBTP. This preserves relative stem levels in both float and PCM exports.
 
+- When `input_sr` is omitted, Spectral Rescue preserves upper-band vocal attacks
+  that rise above the local noise floor in both the dry lead and the UniverSR
+  prediction. Both stereo channels share the same blend.
 - Set `input_sr` to `24000` for De-Sand 12 kHz or `16000` for Heavy De-Sand 8 kHz.
   UniverSR synthesizes the upper band up to the 24 kHz Nyquist limit using
   four midpoint steps and CFG 1.5. Audio is low-pass filtered and resampled

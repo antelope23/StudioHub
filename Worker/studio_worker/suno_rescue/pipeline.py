@@ -20,6 +20,7 @@ from .audio import (
 from .catalog import APOLLO, APOLLO_ORIGINAL, DEEFFECT, DEREVERB, KARAOKE, MOSSFORMER, UNIVERSR, VOCAL_REFERENCE, Catalog
 from .macos import supervise
 from .runtime import BackendError, ChunkMemoryError, MemoryBudgetError, run_stage_process, validate_mps_watermark
+from .spectral import preserve_vocal_detail
 
 
 SPECTRAL = "suno-spectral-rescue"
@@ -269,9 +270,12 @@ def _render(ssd, supervisor, catalog, request, mode, source, destination, emit, 
             stems = {}
             if mode == SPECTRAL:
                 apollo = APOLLO if ctx is None else catalog.apollo_for_v3()
-                clean = render.predict(apollo, clean)
-                at_48k = transcode(clean, scratch / "apollo_48k.wav", STUDIO_RATE, 2, check=supervisor.check)
-                clean = render.predict(UNIVERSR, at_48k)
+                restored = render.predict(apollo, clean)
+                at_48k = transcode(restored, scratch / "apollo_48k.wav", STUDIO_RATE, 2, check=supervisor.check)
+                enhanced = render.predict(UNIVERSR, at_48k)
+                if "input_sr" not in request:
+                    enhanced = preserve_vocal_detail(clean, enhanced, scratch / "spectral_lead.wav", supervisor.check)
+                clean = enhanced
                 stems["vocals_backing"] = combine([(vocals, 1), (lead, -1)], scratch / "backing.wav")
                 # Preserve the input master above the separator's 22.05 kHz Nyquist.
                 # Decode directly onto the delivery grid, also authoritative for duration.
