@@ -34,9 +34,8 @@ import SwiftUI
                     }
                 }
             } else if case .failed(let message) = session.sharing {
-                Label("Не удалось запустить телесуфлёр", systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red)
-                    .help(message)
+                StudioIssueView("Не удалось запустить телесуфлёр. Проверьте подключение Mac к локальной сети.",
+                                details: message)
             } else if case .waiting = session.sharing {
                 Text("Ожидаем подключения к локальной сети…").foregroundStyle(.secondary)
             }
@@ -50,10 +49,8 @@ import SwiftUI
                            "Выделяйте разделы заголовками в квадратных скобках, например [Куплет] или [Припев].")
 
             if let error = session.saveError {
-                HStack {
-                    Label("Не удалось сохранить текст", systemImage: "exclamationmark.circle")
-                        .foregroundStyle(.red)
-                        .help(error)
+                HStack(alignment: .top) {
+                    StudioIssueView("Не удалось сохранить текст. Проверьте доступ к папке проекта.", details: error)
                     Spacer()
                     Button("Повторить") { try? session.save() }
                         .quickHelp("Повторяет сохранение текста.", "Проверьте доступность папки проекта на SSD.")

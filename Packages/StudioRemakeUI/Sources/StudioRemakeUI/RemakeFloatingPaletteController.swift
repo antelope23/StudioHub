@@ -1,12 +1,13 @@
 import AppKit
+import StudioQuickHelp
 import SwiftUI
 
 @MainActor
-public final class RemakeFloatingPaletteController {
+public final class RemakeFloatingPaletteController: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private var host: PaletteHostingView?
 
-    public init() {}
+    private weak var auditionPlayer: RemakeChipAuditionPlayer?
 
     public var isVisible: Bool { panel?.isVisible == true }
 
@@ -16,6 +17,7 @@ public final class RemakeFloatingPaletteController {
         onHoverHelp: RemakeHoverHelp? = nil
     ) {
         guard viewModel.manifest != nil else { return }
+        self.auditionPlayer = auditionPlayer
         let root = RemakeFloatingPaletteView(viewModel: viewModel, player: auditionPlayer, onHoverHelp: onHoverHelp)
         if let panel, let host {
             host.rootView = root
@@ -32,8 +34,14 @@ public final class RemakeFloatingPaletteController {
 
     public func close() {
         panel?.close()
-        panel = nil
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow, closing === panel else { return }
+        auditionPlayer?.stop()
+        auditionPlayer = nil
         host = nil
+        panel = nil
     }
 
     private func makePanel(host: PaletteHostingView) -> NSPanel {
@@ -47,6 +55,7 @@ public final class RemakeFloatingPaletteController {
             backing: .buffered,
             defer: false
         )
+        panel.delegate = self
         panel.title = "Плавающая палитра"
         panel.isFloatingPanel = true
         panel.level = .floating
@@ -100,7 +109,9 @@ private struct RemakeFloatingPaletteView: View {
                 }
                 RemakeChordStrip(manifest: manifest, compact: true, onHoverHelp: onHoverHelp)
                 Divider()
-                if let message = player.errorMessage {
+                if let message = player.errorMessage, let details = player.errorDetails {
+                    StudioIssueView(message, details: details)
+                } else if let message = player.errorMessage {
                     Label(message, systemImage: "exclamationmark.circle")
                         .font(.caption)
                         .foregroundStyle(RemakeStyle.error)

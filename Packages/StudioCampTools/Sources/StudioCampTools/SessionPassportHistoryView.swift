@@ -56,7 +56,8 @@ import SwiftUI
         case .loading:
             ProgressView("Загружаем паспорта…").frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
-            ContentUnavailableView("История недоступна", systemImage: "exclamationmark.circle", description: Text(message))
+            StudioIssueView("Не удалось загрузить историю. Проверьте SSD и обновите список.", details: message)
+                .padding()
         case .ready(let passports, _) where passports.isEmpty:
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ContentUnavailableView(
@@ -192,7 +193,7 @@ import SwiftUI
                 .task(id: showFullSize) { await loadFullSize() }
                 .quickHelp("Переключает размер снимка цепочки.", "Откройте полный размер, чтобы прочитать значения плагинов.")
         } else if let loadError {
-            Label(loadError, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
+            StudioIssueView("Не удалось открыть сохранённые материалы сессии.", details: loadError)
         } else if let assets {
             Text(assets.screenshotPNG == nil ? "Снимок не сохранён" : "Не удалось прочитать снимок.")
                 .foregroundStyle(.secondary)

@@ -3,6 +3,7 @@ import AVFAudio
 import StudioMLBridge
 import StudioPitchEditor
 import StudioQuickHelp
+import StudioRemakeUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -61,8 +62,6 @@ struct VocalMixLabView: View {
     let model: StudioHubModel
     @State private var activeRecipe: VocalRecipe?
 
-    @State private var lastSunoMode: SunoRescueMode?
-
     @State private var selectedVoiceMode = VoiceMode.conversion
     @State private var selectedVoiceModel = VoiceLabModel.yingMusic
     @State private var voiceReferences: [URL] = []
@@ -94,7 +93,9 @@ struct VocalMixLabView: View {
 
     private var lab: VocalMixLab { model.vocalMixLab }
     private var unavailable: Bool {
-        model.ssdRoot == nil || lab.isBusy || model.stem.isBusy || model.isRenderingRemake || model.isCleaningSSDCache
+        let renderBusy = lab.tool == .pitch
+            ? lab.isBusy || model.stem.isBusy || model.isRenderingRemake : model.renderInProgress
+        return model.ssdRoot == nil || renderBusy || model.remake.isBuilding || model.isCleaningSSDCache
     }
     private var commercialOnly: Bool { model.commercialSafeOnly }
     private var activeBeatKey: PitchKey? {
@@ -129,7 +130,11 @@ struct VocalMixLabView: View {
                     VStack(spacing: 0) {
                         if let recipe = activeRecipe, recipe.tool == lab.tool,
                            let restriction = recipe.licenseHint(commercialOnly: commercialOnly) {
-                            Label(restriction, systemImage: "exclamationmark.triangle")
+                            HStack {
+                                Label(restriction, systemImage: "exclamationmark.triangle")
+                                Spacer()
+                                Button("Снять рецепт") { activeRecipe = nil }
+                            }
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -141,21 +146,29 @@ struct VocalMixLabView: View {
                         if lab.tool == .pitch {
                             pitchEditor
                         } else {
-                            StudioWorkspaceForm {
-                                recipeGuidance
-                                Group {
-                                    switch lab.tool {
-                                    case .suno: sunoRescue
-                                    case .voice: voiceLab
-                                    case .align: autoAlign
-                                    case .matcher: mixMatcher
-                                    case .creative: creativeAI
-                                    case .pitch: EmptyView()
+                            ScrollViewReader { reader in
+                                StudioWorkspaceForm {
+                                    if let result = lab.results[lab.tool] {
+                                        VocalResultView(render: result, model: model)
+                                            .id(result.result.outputDirectory)
                                     }
+                                    if let notice = lab.notices[lab.tool] { NoticeLabel(notice: notice) }
+                                    recipeGuidance
+                                    Group {
+                                        switch lab.tool {
+                                        case .suno: sunoRescue
+                                        case .voice: voiceLab
+                                        case .align: autoAlign
+                                        case .matcher: mixMatcher
+                                        case .creative: creativeAI
+                                        case .pitch: EmptyView()
+                                        }
+                                    }
+                                    .disabled(lab.isBusy)
                                 }
-                                .disabled(lab.isBusy)
-                                if let notice = lab.notices[lab.tool] { NoticeLabel(notice: notice) }
-                                if let result = lab.results[lab.tool] { outputs(result) }
+                                .onChange(of: lab.results[lab.tool]?.result.outputDirectory) { _, output in
+                                    if let output { reader.scrollTo(output, anchor: .top) }
+                                }
                             }
                             .id(lab.tool)
                         }
@@ -163,16 +176,14 @@ struct VocalMixLabView: View {
                         footer
                     }
                 }
-                .onDisappear { lab.audition.pause() }
             }
         }
         .onChange(of: commercialOnly, initial: true) { previous, current in
             if previous != current { activeRecipe = nil }
             enforceLicenseMode()
         }
-        .onChange(of: lab.tool) { previous, tool in
+        .onChange(of: lab.tool) { _, tool in
             if activeRecipe?.tool != tool { activeRecipe = nil }
-            if previous == .voice { lab.audition.pause() }
         }
         .onChange(of: lab.voiceRemakeMetadata) { _, _ in voiceKeyOverride = nil }
         .onChange(of: choir) { _, _ in
@@ -186,14 +197,17 @@ struct VocalMixLabView: View {
                 Button { apply(recipe) } label: {
                     if activeRecipe == recipe && matches(recipe) {
                         Label(recipe.rawValue, systemImage: "checkmark")
+                    } else if recipe.licenseHint(commercialOnly: commercialOnly) != nil {
+                        Label(recipe.rawValue + " · Personal / Camp", systemImage: "lock")
                     } else {
                         Text(recipe.rawValue)
                     }
                 }
-                .help(recipe.summary)
+                .help(recipe.licenseHint(commercialOnly: commercialOnly) ?? recipe.summary)
             }
         }
         .menuStyle(.borderedButton)
+        .fixedSize()
         .disabled(lab.isBusy)
         .quickHelp("Применяет настройки для готового сценария.",
                    "Выберите рецепт и добавьте исходные файлы в открывшемся инструменте.")
@@ -315,7 +329,6 @@ struct VocalMixLabView: View {
             runButton("Запустить очистку", enabled: lab.sunoInput != nil) {
                 guard let sunoInput = lab.sunoInput else { return }
                 let options = sunoOptions
-                lastSunoMode = options.mode
                 submit(sunoInput, .sunoRescue(options), .suno)
             }
             .quickHelp("Запускает выбранную цепочку очистки на SSD.",
@@ -477,10 +490,14 @@ struct VocalMixLabView: View {
         Section {
             LabFileRow("Лид · WAV", url: alignmentLead, types: [.wav], start: model.ssdRoot,
                        tip: .init("Задаёт лид, по которому выравниваются дубли.",
-                                  "Экспортируйте чистый лид и бэки с одной начальной позиции в Logic.")) { alignmentLead = $0 }
+                                  "Экспортируйте чистый лид и бэки с одной начальной позиции в Logic.")) { url in
+                if alignmentLead != url { lab.clearResult(for: .align); alignmentLead = url }
+            }
             LabFileRow("Бэки · WAV", files: backings, types: [.wav], start: model.ssdRoot,
                        tip: .init("Добавляет дорожки, которые нужно подтянуть к лиду.",
-                                  "Загрузите отдельные сухие дубли с теми же словами и общей точкой старта.")) { backings = $0 }
+                                  "Загрузите отдельные сухие дубли с теми же словами и общей точкой старта.")) { files in
+                if backings != files { lab.clearResult(for: .align); backings = files }
+            }
             QuickHelpPicker("Режим выравнивания", selection: Binding(get: { alignMode }, set: { selectedAlignMode = $0 }),
                             choices: (commercialOnly ? [.textless, .hubert] : VocalAlignMode.allCases).map(\.quickHelpChoice))
             if alignMode == .mms {
@@ -532,7 +549,9 @@ struct VocalMixLabView: View {
             LabFileRow(scope == .vocal ? "Сухой вокал · WAV" : "Сухой микс · WAV",
                        url: matcherInput, types: [.wav], start: model.ssdRoot,
                        tip: .init("Выбирает материал, к которому применится цепочка.",
-                                  "Возьмите сухой лид или микс без финального лимитера.")) { matcherInput = $0 }
+                                  "Возьмите сухой лид или микс без финального лимитера.")) { url in
+                if matcherInput != url { lab.clearResult(for: .matcher); matcherInput = url }
+            }
             LabFileRow("Аудиореференс", url: lab.matcherReference, types: [.audio], start: model.ssdRoot,
                        tip: .init("Задаёт целевое звучание для подгонки.",
                                   "Для вокала дайте сольную фразу с похожей подачей. Для микса сравните одинаковые части трека.")) {
@@ -635,54 +654,13 @@ struct VocalMixLabView: View {
                 HStack {
                     Label("Баунс HQ готов", systemImage: "checkmark.circle")
                     Spacer()
-                    revealButton(result)
+                    Button("В Finder", systemImage: "folder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([result.main.id])
+                    }
                 }
                 .padding(.horizontal, 22).padding(.vertical, 8)
             }
         }
-    }
-
-    @ViewBuilder private func outputs(_ result: WorkerV3Result) -> some View {
-        let dryVoices = result.artifacts.filter { $0.role == "dry_voice" && $0.mediaType == .wav }.map(\.url)
-        Section("Результат") {
-            ForEach(result.artifacts.filter { $0.role != "dry_voice" || dryVoices.count <= 1 }) { artifact in
-                LabeledContent(artifact.url.lastPathComponent) {
-                    Button("Показать в Finder", systemImage: "folder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([artifact.url])
-                    }
-                    .labelStyle(.iconOnly)
-                    .quickHelp("Показывает файл в Finder.", "Перетащите WAV в Logic с исходной точки старта.",
-                               detail: artifact.url.lastPathComponent)
-                }
-            }
-            if lab.tool == .suno, lastSunoMode == .dryLead,
-               let lead = result.artifacts.first(where: { $0.role == "rescued_vocal" && $0.mediaType == .wav }) {
-                Button("Открыть лид в Voice & Choir Lab", systemImage: "arrow.right.circle") {
-                    lab.sendDryLeadToVoiceLab(lead.url)
-                }
-                .quickHelp("Подставляет очищенный лид как исходник Voice Lab.",
-                           "Добавьте сухой сольный референс тембра перед рендером.")
-            }
-            if let preset = result.artifacts.first(where: { $0.role == "preset" && $0.mediaType == .json }) {
-                let report = result.artifacts.first { $0.role == "fit_report" && $0.mediaType == .json }?.url
-                MatcherPresetView(preset: preset.url, report: report, vocalStrip: model.vocalStrip)
-            }
-            if lab.tool == .voice && dryVoices.count > 1 {
-                MultiStemAuditionView(player: lab.audition)
-                    .task(id: dryVoices) {
-                        do { try lab.audition.load(files: dryVoices) }
-                        catch { lab.report(error.localizedDescription, for: .voice) }
-                    }
-            }
-            revealButton(result)
-        }
-    }
-
-    private func revealButton(_ result: WorkerV3Result) -> some View {
-        Button("Открыть результаты в Finder", systemImage: "folder") {
-            NSWorkspace.shared.activateFileViewerSelecting([result.outputDirectory])
-        }
-        .quickHelp("Открывает папку результата на SSD.", "Импортируйте связанные WAV вместе, чтобы сохранить синхронность.")
     }
 
     private var footer: some View {
@@ -711,7 +689,7 @@ struct VocalMixLabView: View {
                         .monospacedDigit().foregroundStyle(.secondary)
                 }
                 Button("Отменить", role: .cancel, action: lab.cancel)
-                    .disabled(lab.phase == .cancelling)
+                    .disabled(lab.phase == .cancelling || lab.phase == .finishing)
                     .quickHelp("Останавливает текущий рендер.", "Дождитесь окончания отмены перед повторным запуском.")
             } else {
                 Spacer()
@@ -734,7 +712,7 @@ struct VocalMixLabView: View {
             run()
         }
         .buttonStyle(.borderedProminent)
-        .disabled(unavailable || !enabled)
+        .disabled(unavailable || !enabled || activeRecipe?.licenseHint(commercialOnly: commercialOnly) != nil)
     }
 
     private func submit(_ input: URL, _ operation: WorkerV3Operation, _ tool: VocalMixLab.Tool) {
@@ -850,6 +828,254 @@ private struct VoiceReferenceHint: View {
             }
             let result = await withTaskCancellationHandler { await scan.value } onCancel: { scan.cancel() }
             if !Task.isCancelled { longReference = result }
+        }
+    }
+}
+
+private struct VocalResultView: View {
+    let render: VocalRenderResult
+    let model: StudioHubModel
+
+    @State private var player = MultiStemAuditionPlayer()
+    @State private var mixer = MultiStemAuditionPlayer()
+    @State private var layerTitles: [URL: String] = [:]
+    @State private var loadNotice: StudioNotice?
+    @State private var playbackError: String?
+    @State private var scrub: TimeInterval?
+    @State private var showsLayers = true
+    @State private var mixerExpanded = false
+    @State private var mixerError: String?
+
+    private var main: VocalRenderResult.File { render.main }
+    private var dryLayers: [URL] { render.layers.filter { $0.artifact.role == "dry_voice" }.map(\.id) }
+    private var isMatcher: Bool { render.request.operation.module == .mixMatcher }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Главный результат").font(.headline).foregroundStyle(.secondary)
+            HStack(alignment: .center) {
+                fileLabel(main, primary: true)
+                Spacer(minLength: 8)
+                finderButton(main)
+            }
+            if main.artifact.mediaType == .wav {
+                transport
+                if player.stems.isEmpty && loadNotice == nil {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Готовим прослушивание и сравнение…").foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                }
+                if let original = main.original {
+                    Text("Оригинал · " + original.lastPathComponent)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(original.path)
+                }
+                if let loadNotice { NoticeLabel(notice: loadNotice) }
+                if let playbackError { StudioIssueView("Не удалось воспроизвести аудио.", details: playbackError) }
+            }
+            if case .sunoRescue(let options) = render.request.operation, options.mode == .dryLead,
+               main.artifact.role == "rescued_vocal" {
+                Button("Открыть лид в Voice & Choir Lab", systemImage: "arrow.right.circle") {
+                    model.vocalMixLab.sendDryLeadToVoiceLab(main.id)
+                }
+            }
+            if !render.layers.isEmpty {
+                Divider()
+                DisclosureGroup("Дополнительные стемы / слои · \(render.layers.count)", isExpanded: $showsLayers) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(render.layers) { file in fileRow(file) }
+                        if dryLayers.count > 1 { layerMixer }
+                    }
+                    .padding(.top, 6)
+                }
+            }
+            if let preset = render.result.artifacts.first(where: { $0.role == "preset" && $0.mediaType == .json }) {
+                MatcherPresetView(preset: preset.url, report: render.documents.first { $0.artifact.role == "fit_report" }?.id,
+                                  vocalStrip: model.vocalStrip)
+            }
+            if !render.documents.isEmpty {
+                DisclosureGroup("Пресеты и данные обработки · \(render.documents.count)") {
+                    ForEach(render.documents) { file in fileRow(file) }
+                }
+            }
+        }
+        .padding(.vertical, 8)
+        .disclosureGroupStyle(ResultDisclosureStyle())
+        .onChange(of: showsLayers) { _, visible in
+            if !visible {
+                mixerExpanded = false
+                mixer.unload()
+            }
+        }
+        .task {
+            await preparePlayback()
+            guard !Task.isCancelled else { return }
+            let render = render
+            let titles = await Task.detached(priority: .utility) { render.voiceLayerTitles() }.value
+            if !Task.isCancelled { layerTitles = titles }
+        }
+        .onDisappear {
+            mixerExpanded = false
+            player.unload()
+            mixer.unload()
+        }
+    }
+
+    private func fileLabel(_ file: VocalRenderResult.File, primary: Bool = false) -> some View {
+        Button { reveal(file) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: file.artifact.mediaType == .wav ? "waveform" : "doc.text")
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(layerTitles[file.id] ?? file.title)
+                        .font(primary ? .title3.weight(.semibold) : .body)
+                    Text(file.id.lastPathComponent)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    if primary && file.artifact.mediaType == .wav {
+                        Label("Перетащите в Logic или FL Studio", systemImage: "hand.draw")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dawFileDrag(file.id) { reveal(file) }
+        .accessibilityHint("Показать в Finder. Файл можно перетащить в DAW.")
+        .quickHelp("Файл результата на SSD.", "Перетащите его в Logic или FL Studio.", detail: file.id.path)
+    }
+
+    private func fileRow(_ file: VocalRenderResult.File) -> some View {
+        HStack {
+            fileLabel(file)
+            Spacer()
+            finderButton(file)
+        }
+    }
+
+    private func reveal(_ file: VocalRenderResult.File) {
+        NSWorkspace.shared.activateFileViewerSelecting([file.id])
+    }
+
+    private func finderButton(_ file: VocalRenderResult.File) -> some View {
+        Button("В Finder", systemImage: "folder") { reveal(file) }
+            .accessibilityLabel("В Finder · \(file.title)")
+    }
+
+    private var transport: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Button(player.isPlaying ? "Пауза" : "Слушать", systemImage: player.isPlaying ? "pause.fill" : "play.fill") {
+                    if player.isPlaying { player.pause() } else { startPlayback() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(player.stems.isEmpty)
+                if let original = main.original, player.stems.count == 2 {
+                    Picker("A/B с оригиналом", selection: Binding(
+                        get: { player.stems.first(where: \.isSoloed)?.id ?? main.id },
+                        set: { choice in
+                            player.soloOnly(choice)
+                            startPlayback()
+                        }
+                    )) {
+                        Text("Оригинал").tag(original)
+                        Text("После обработки").tag(main.id)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .quickHelp("Переключает оригинал и результат в той же точке записи.",
+                               isMatcher ? "Сравнивайте обработанный фрагмент с тем же отрывком исходника."
+                                         : "Слушайте одну и ту же фразу, переключая A/B на ходу.")
+                }
+            }
+            if player.duration > 0 {
+                HStack {
+                    Text(time(scrub ?? player.position))
+                    Slider(value: Binding(get: { scrub ?? player.position }, set: { value in
+                        if scrub != nil { scrub = value } else { seek(value) }
+                    }), in: 0...player.duration, onEditingChanged: { editing in
+                        if editing { scrub = player.position }
+                        else if let value = scrub { scrub = nil; seek(value) }
+                    })
+                    .accessibilityLabel("Позиция прослушивания")
+                    Text(time(player.duration))
+                }
+                .font(.caption.monospacedDigit())
+            }
+        }
+    }
+
+    private var layerMixer: some View {
+        DisclosureGroup("Микшер сухих партий", isExpanded: $mixerExpanded) {
+            if let mixerError { StudioIssueView("Не удалось открыть сухие партии.", details: mixerError) }
+            else {
+                MultiStemAuditionView(player: mixer, titles: layerTitles, willPlay: player.pause)
+            }
+        }
+        .disclosureGroupStyle(ResultDisclosureStyle())
+        .onChange(of: mixerExpanded) { _, expanded in
+            if expanded {
+                do { try mixer.load(files: dryLayers); mixerError = nil }
+                catch { mixerError = error.localizedDescription }
+            } else { mixer.unload() }
+        }
+    }
+
+    private func preparePlayback() async {
+        guard main.artifact.mediaType == .wav else { return }
+        loadNotice = nil
+        playbackError = nil
+        do {
+            if let diagnostic = try await render.prepareAudition(player) {
+                loadNotice = .init(text: "Оригинал недоступен для A/B. Можно слушать результат.",
+                                   isError: true, details: diagnostic)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            loadNotice = .init(text: "Не удалось открыть файл результата. Проверьте подключение SSD.",
+                               isError: true, details: error.localizedDescription)
+        }
+    }
+
+    private func seek(_ value: TimeInterval) {
+        do { try player.seek(to: value); playbackError = nil }
+        catch { playbackError = error.localizedDescription }
+    }
+
+    private func startPlayback() {
+        mixer.pause()
+        do { try player.play(); playbackError = nil }
+        catch { playbackError = error.localizedDescription }
+    }
+
+    private func time(_ seconds: TimeInterval) -> String {
+        String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
+    }
+}
+
+/// Lists can omit the native disclosure triangle on a group nested inside a row.
+private struct ResultDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button { configuration.isExpanded.toggle() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 12)
+                        .accessibilityHidden(true)
+                    configuration.label
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Развёрнуто" : "Свёрнуто")
+            if configuration.isExpanded {
+                configuration.content.padding(.leading, 17)
+            }
         }
     }
 }

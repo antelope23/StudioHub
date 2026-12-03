@@ -191,3 +191,84 @@ private func expectLevel(_ engine: AVAudioEngine, left: Float, right: Float) thr
     }
     Issue.record("Rendered levels \(actual), expected (\(left), \(right))")
 }
+
+@MainActor
+@Test func comparisonKeepsBothTakesOnTheSameSampleAcrossAnABSwitch() throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let original = directory.appending(path: "Original.wav")
+    let processed = directory.appending(path: "Final.wav")
+    try writeWAV(original, frames: 40_000) { ($0 == 200 + 6144 ? 0.4 : 0, 0) }
+    try writeWAV(processed, frames: 8192) { (0, $0 == 79 ? 0.3 : 0) }
+
+    let engine = try offlineEngine()
+    let player = MultiStemAuditionPlayer(engine: engine)
+    defer { player.unload() }
+    try player.loadComparison(original: original, result: processed, originalFrames: 200..<8392)
+    #expect(player.duration == 8192 / testSampleRate)
+    try player.play()
+    let first = try render(engine)
+    expectImpulse(in: first.right, at: 79, level: 0.3)
+    player.soloOnly(original)
+    #expect(player.isPlaying)
+    for _ in 1..<24 { _ = try render(engine) }
+    let switched = try render(engine)
+    expectImpulse(in: switched.left, at: 0, level: 0.4)
+}
+
+@Test func matcherFindsTheSameTwentySecondPhraseInLongInputs() throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "verse.wav")
+    let rate = Int(testSampleRate)
+    try writeWAV(file, frames: rate * 30) { frame in
+        let amplitude: Float = (5 * rate ..< 25 * rate).contains(frame) ? 0.5 : 0.01
+        return (amplitude, amplitude)
+    }
+    #expect(try MatcherExcerpt.frames(in: file) == Int64(5 * rate)..<Int64(25 * rate))
+}
+
+@MainActor
+@Test func matcherStillPlaysThePublishedWAVWhenTheOriginalHasMoved() async throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let processed = directory.appending(path: "preview.wav")
+    let original = directory.appending(path: "moved.wav")
+    try writeWAV(processed, frames: 2048) { _ in (0.25, 0.1) }
+    let object: [String: Any] = [
+        "output_dir": directory.path, "progress": 1,
+        "artifacts": [["role": "mix_preview", "path": processed.path, "media_type": "audio/wav"]]
+    ]
+    let output = try JSONDecoder().decode(WorkerV3Result.self, from: JSONSerialization.data(withJSONObject: object))
+    let render = VocalRenderResult(result: output, request: .init(input: original,
+        operation: .mixMatcher(.init(reference: original, scope: .vocal))))
+    let engine = try offlineEngine()
+    let player = MultiStemAuditionPlayer(engine: engine)
+    defer { player.unload() }
+    let diagnostic = try await render.prepareAudition(player)
+    #expect(diagnostic?.isEmpty == false)
+    #expect(render.main.id == processed)
+    #expect(player.stems.map(\.id) == [processed])
+    try player.play()
+    try expectLevel(engine, left: 0.25, right: 0.1)
+}
+
+@MainActor
+@Test func auditionWaitsForItsFirstValidRenderTimestamp() throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "preview.wav")
+    try writeWAV(file, frames: 4096) { _ in (0.25, 0) }
+    let engine = try offlineEngine()
+    let player = MultiStemAuditionPlayer(engine: engine)
+    defer { player.unload() }
+    try player.load(files: [file])
+    try player.play()
+    player.refreshPosition()
+    #expect(player.isPlaying)
+    #expect(player.position == 0)
+    _ = try render(engine)
+    _ = try render(engine)
+    player.refreshPosition()
+    #expect(player.position > 0)
+}

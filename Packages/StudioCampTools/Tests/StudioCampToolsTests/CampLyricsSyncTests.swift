@@ -143,6 +143,13 @@ import Vision
     #expect(firstEdit.projectID == initial.projectID)
     #expect(try await nextLyrics(from: second).revision == firstEdit.revision)
 
+    try await sendLyrics("Правка с телефона", at: firstEdit.revision, to: first)
+    let reply = try await nextEditReply(from: first)
+    #expect(reply.accepted == true)
+    #expect(session.text == "Правка с телефона")
+    let fromPhone = try await nextLyrics(from: second) { $0.revision == reply.snapshot.revision }
+    #expect(fromPhone.text == session.text)
+
     try session.openProject(CampLyricsProject(folder: directory, title: "Next Session"))
     let switched = try await nextLyrics(from: first) { $0.projectID != initial.projectID }
     #expect(switched.projectTitle == "Next Session")
@@ -173,8 +180,9 @@ import Vision
     #expect(share.url.lastPathComponent != previous.url.lastPathComponent)
 
     let oldLink = share.url.deletingLastPathComponent().appending(path: previous.url.lastPathComponent)
-    let (_, forbidden) = try await client.data(from: oldLink)
+    let (explanation, forbidden) = try await client.data(from: oldLink)
     #expect((forbidden as? HTTPURLResponse)?.statusCode == 404)
+    #expect(String(decoding: explanation, as: UTF8.self).contains("QR-код"))
 
     let (data, _) = try await client.data(from: share.url)
     let page = try #require(String(data: data, encoding: .utf8))

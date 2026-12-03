@@ -55,6 +55,7 @@ import UniformTypeIdentifiers
                 editor
             case .history:
                 SessionPassportHistoryView(ssdRoot: ssdRoot)
+                    .id(ssdRoot)
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
@@ -119,7 +120,8 @@ import UniformTypeIdentifiers
                 draft.folder = folder
                 saveStatus = nil
             case .failure(let error):
-                saveStatus = .failed(error.localizedDescription)
+                guard (error as? CocoaError)?.code != .userCancelled else { return }
+                saveStatus = .failed("Не удалось выбрать папку проекта.", details: error.localizedDescription)
             }
         }
     }
@@ -178,9 +180,11 @@ import UniformTypeIdentifiers
             .quickHelp("Выбирает окно для снимка в паспорте.",
                        "Откройте видимую цепочку плагинов и обновите список окон.")
 
-            if let windowError {
+            if let windowError = windowError as? SessionPassportCaptureError {
                 Label(windowError.localizedDescription, systemImage: "exclamationmark.circle")
                     .foregroundStyle(.secondary)
+            } else if let windowError {
+                StudioIssueView("Не удалось получить список окон.", details: windowError.localizedDescription)
             } else if windows.isEmpty && !refreshingWindows {
                 Text("Откройте нужное окно UAD Console, Logic Pro или другого приложения и обновите список.")
                     .foregroundStyle(.secondary)
@@ -213,8 +217,12 @@ import UniformTypeIdentifiers
                 switch saveStatus {
                 case .saved(let track):
                     Label("Паспорт «\(track)» сохранён", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                case .failed(let message):
-                    Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                case .failed(let message, let details):
+                    if let details {
+                        StudioIssueView(message, details: details)
+                    } else {
+                        Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                    }
                 }
             } else if ssdRoot == nil {
                 Text("Подключите SSD StudioHub для сохранения паспорта.").foregroundStyle(.secondary)
@@ -293,10 +301,12 @@ import UniformTypeIdentifiers
                 let saved = try await store.captureAndSave(passport, window: window, lyricsText: lyrics, using: captureService)
                 saveStatus = .saved(saved.trackTitle)
             } catch let error as SessionPassportCaptureError {
-                windowError = error
-                saveStatus = .failed("Не удалось сохранить паспорт. Проверьте настройки снимка окна.")
-            } catch {
                 saveStatus = .failed(error.localizedDescription)
+            } catch let error as SessionPassportStoreError {
+                saveStatus = .failed(error.localizedDescription)
+            } catch {
+                saveStatus = .failed("Не удалось сохранить паспорт. Проверьте папку проекта и SSD.",
+                                     details: error.localizedDescription)
             }
         }
     }
@@ -313,7 +323,7 @@ import UniformTypeIdentifiers
     }
 
     private enum Page: Hashable { case newPassport, history }
-    private enum SaveStatus { case saved(String), failed(String) }
+    private enum SaveStatus { case saved(String), failed(String, details: String? = nil) }
 
     private struct Draft {
         var folder: URL?

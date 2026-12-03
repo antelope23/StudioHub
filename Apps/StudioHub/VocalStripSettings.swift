@@ -74,9 +74,10 @@ final class VocalStripSettings {
             let file = try await Task.detached(priority: .userInitiated) {
                 try Self.installNAM(source)
             }.value
-            notice = .init(text: "Imported \(file.lastPathComponent). Reinsert Vocal Strip to refresh the profile list.")
+            notice = .init(text: "Профиль \(file.lastPathComponent) импортирован. Заново вставьте Vocal Strip, чтобы обновить список.")
         } catch {
-            notice = .init(text: error.localizedDescription, isError: true)
+            notice = .init(text: "Не удалось импортировать профиль NAM. Проверьте формат A1 или A2.",
+                           isError: true, details: error.localizedDescription)
         }
     }
 
@@ -316,8 +317,9 @@ struct VocalStripSettingsSection: View {
             switch response {
             case .success(let source):
                 Task { await plugin.importNAM(source) }
+            case .failure(let error as CocoaError) where error.code == .userCancelled: break
             case .failure(let error):
-                importerNotice = .init(text: error.localizedDescription, isError: true)
+                importerNotice = .init(text: "Не удалось открыть профиль NAM.", isError: true, details: error.localizedDescription)
             }
         }
 
@@ -365,7 +367,7 @@ struct MatcherPresetView: View {
                     let saved = try await vocalStrip.saveMatcherPreset(preset)
                     notice = .init(text: "Пресет \(saved.name) сохранён. Заново вставьте Vocal Strip, чтобы обновить список.")
                 } catch {
-                    notice = .init(text: error.localizedDescription, isError: true)
+                    notice = .init(text: "Не удалось сохранить пресет в AUv3.", isError: true, details: error.localizedDescription)
                 }
             }
         }
@@ -373,10 +375,23 @@ struct MatcherPresetView: View {
         .quickHelp("Копирует проверенный JSON-пресет в общую папку AUv3.",
                    "Заново вставьте плагин в Logic, чтобы обновить список пресетов.")
         .task(id: preset) {
+            details = nil
+            fitDetails = nil
+            notice = nil
             do {
-                details = try await Self.formattedPreset(preset)
-                if let report { fitDetails = try await Self.formattedPreset(report) }
-            } catch { notice = .init(text: error.localizedDescription, isError: true) }
+                let contents = try await Self.formattedPreset(preset)
+                try Task.checkCancellation()
+                details = contents
+                if let report {
+                    let contents = try await Self.formattedPreset(report)
+                    try Task.checkCancellation()
+                    fitDetails = contents
+                }
+            } catch {
+                if !Task.isCancelled {
+                    notice = .init(text: "Не удалось прочитать данные подгонки.", isError: true, details: error.localizedDescription)
+                }
+            }
         }
         if let notice { NoticeLabel(notice: notice) }
     }

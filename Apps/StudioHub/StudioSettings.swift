@@ -194,7 +194,6 @@ struct StudioSettingsView: View {
                     if model.exportingDiagnostics { ProgressView().controlSize(.small) }
                 }
             }
-            if let notice = model.settingsNotice { NoticeLabel(notice: notice) }
             Section {
                 Button("Открыть руководство", systemImage: "book", action: model.openUserGuide)
                     .quickHelp("Открывает руководство StudioHub на русском.",
@@ -203,9 +202,18 @@ struct StudioSettingsView: View {
         }
         .formStyle(.grouped)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if model.stem.isBusy {
-                Label("Часть настроек недоступна во время рендера стемов", systemImage: "lock")
+            if model.renderInProgress {
+                Label("Часть настроек недоступна до завершения обработки.", systemImage: "lock")
                     .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 8)
+                    .background(.bar)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let notice = model.settingsNotice {
+                NoticeLabel(notice: notice)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 8)
@@ -244,9 +252,13 @@ struct NoticeLabel: View {
     let notice: StudioNotice
 
     var body: some View {
-        Label(notice.text, systemImage: notice.isError ? "exclamationmark.circle" : "info.circle")
-            .font(.callout)
-            .foregroundStyle(notice.isError ? Color.orange : Color.secondary)
-            .textSelection(.enabled)
+        if let details = notice.details, !details.isEmpty {
+            StudioIssueView(notice.text, details: details)
+        } else {
+            Label(notice.text, systemImage: notice.isError ? "exclamationmark.circle" : "info.circle")
+                .font(.callout)
+                .foregroundStyle(notice.isError ? Color.orange : Color.secondary)
+                .textSelection(.enabled)
+        }
     }
 }

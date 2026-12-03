@@ -21,6 +21,7 @@ final class VocalMixLab {
         case running = "Обработка"
         case paused = "Пауза на время записи в DAW"
         case cancelling = "Отмена"
+        case finishing = "Завершение"
     }
 
     struct RemakeVocalMetadata: Equatable {
@@ -40,8 +41,7 @@ final class VocalMixLab {
             if oldValue != sunoInput {
                 if sunoRemakeMetadata != nil { sunoSettings.sourceIsVocals = false }
                 sunoRemakeMetadata = nil
-                results[.suno] = nil
-                notices[.suno] = nil
+                clearResult(for: .suno)
             }
         }
     }
@@ -49,17 +49,14 @@ final class VocalMixLab {
         didSet {
             if oldValue != voiceInput {
                 voiceRemakeMetadata = nil
-                results[.voice] = nil
-                notices[.voice] = nil
-                audition.unload()
+                clearResult(for: .voice)
             }
         }
     }
     var matcherReference: URL? {
         didSet {
             if oldValue != matcherReference {
-                results[.matcher] = nil
-                notices[.matcher] = nil
+                clearResult(for: .matcher)
             }
         }
     }
@@ -72,10 +69,9 @@ final class VocalMixLab {
     private(set) var phase = Phase.preparing
     private(set) var progress: WorkerV3Progress?
     private(set) var download: WorkerDownloadProgress?
-    private(set) var warning: WorkerWarning?
-    private(set) var results: [Tool: WorkerV3Result] = [:]
+    private var warnings: [WorkerWarning] = []
+    private(set) var results: [Tool: VocalRenderResult] = [:]
     private(set) var notices: [Tool: StudioNotice] = [:]
-    let audition = MultiStemAuditionPlayer()
 
     @ObservationIgnored private var renderTask: Task<Void, Never>?
     @ObservationIgnored private var job: WorkerJob?
@@ -106,18 +102,24 @@ final class VocalMixLab {
             } onCancel: { analysis.cancel() }
             try Task.checkCancellation()
             pitchSession = PitchEditorSession(document: document, key: key)
-            results[.pitch] = nil
-            notices[.pitch] = nil
+            clearResult(for: .pitch)
             pitchNotice = nil
         } catch is CancellationError {
             pitchNotice = nil
         } catch {
-            pitchNotice = StudioNotice(text: error.localizedDescription, isError: true)
+            pitchNotice = StudioNotice(text: "Не удалось открыть вокал. Проверьте, что это монофайл WAV.",
+                                       isError: true, details: error.localizedDescription)
         }
     }
 
-    func report(_ message: String, for tool: Tool, isError: Bool = true) {
-        notices[tool] = .init(text: message, isError: isError)
+    func clearResult(for tool: Tool) {
+        results[tool] = nil
+        notices[tool] = nil
+    }
+
+    func report(_ error: any Error, for tool: Tool) {
+        let summary = (error as? StudioMLBridgeError)?.userMessage ?? "Не удалось завершить обработку аудио."
+        notices[tool] = .init(text: summary, isError: true, details: error.localizedDescription)
     }
 
     func render(_ request: WorkerV3Request, tool: Tool, using bridge: StudioMLBridge,
@@ -128,10 +130,8 @@ final class VocalMixLab {
         phase = .preparing
         progress = nil
         download = nil
-        warning = nil
-        notices[tool] = nil
-        results[tool] = nil
-        audition.pause()
+        warnings.removeAll()
+        clearResult(for: tool)
         renderTask = Task {
             await before()
             do {
@@ -144,17 +144,19 @@ final class VocalMixLab {
                     case .running: if phase != .cancelling { phase = .running }
                     case .pausedForRecording: if phase != .cancelling { phase = .paused }
                     case .cancelling: phase = .cancelling
-                    case .event(let event): apply(event, tool: tool)
+                    case .event(let event): apply(event, request: request, tool: tool)
                     }
                 }
             } catch is CancellationError {
-                report("Рендер отменён.", for: tool, isError: false)
+                notices[tool] = .init(text: "Рендер отменён.")
             } catch {
-                report(error.localizedDescription, for: tool)
+                report(error, for: tool)
             }
-            if let warning, notices[tool] == nil {
-                report(warning.message, for: tool, isError: false)
+            if !warnings.isEmpty, notices[tool] == nil {
+                let log = warnings.map { "\($0.code): \($0.message)" }.joined(separator: "\n")
+                notices[tool] = .init(text: "Обработка завершена с предупреждением.", details: log)
             }
+            phase = .finishing
             job = nil
             cleanup()
             await after()
@@ -164,7 +166,7 @@ final class VocalMixLab {
     }
 
     func cancel() {
-        guard isBusy else { return }
+        guard isBusy, phase != .finishing, phase != .cancelling else { return }
         phase = .cancelling
         job?.cancel()
     }
@@ -175,14 +177,13 @@ final class VocalMixLab {
     }
 
     func clearSSDResults() {
-        audition.unload()
         if sunoRemakeMetadata != nil { sunoInput = nil }
         if voiceRemakeMetadata != nil { voiceInput = nil }
         results.removeAll()
         if !isBusy { notices.removeAll() }
     }
 
-    private func apply(_ event: WorkerEvent, tool: Tool) {
+    private func apply(_ event: WorkerEvent, request: WorkerV3Request, tool: Tool) {
         switch event.payload {
         case .v3Progress(let value):
             progress = value
@@ -190,9 +191,9 @@ final class VocalMixLab {
         case .downloadProgress(let value):
             download = value
         case .warning(let value):
-            warning = value
+            if !warnings.contains(value) { warnings.append(value) }
         case .result(.v3(let result)):
-            results[tool] = result
+            results[tool] = VocalRenderResult(result: result, request: request)
         default:
             break
         }

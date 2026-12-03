@@ -43,14 +43,14 @@ final class CampTools {
             try bot.start()
             self.bot = bot
         } catch {
-            bounceNotice = StudioNotice(text: error.localizedDescription, isError: true)
+            bounceNotice = bounceIssue(error, fallback: "Не удалось открыть папку баунсов. Проверьте путь и доступ к ней.")
             return
         }
         do {
             try bot.registerGlobalHotKey(delivery: { [weak self] _ in self?.beginDelivery() },
                                          onResult: { [weak self] result in self?.finishDelivery(result) })
         } catch {
-            shortcutNotice = StudioNotice(text: error.localizedDescription, isError: true)
+            shortcutNotice = bounceIssue(error, fallback: "Сочетание ⌘⇧B недоступно. Баунс можно отправить кнопкой.")
         }
         watchTask = Task { [weak self, weak bot] in
             while !Task.isCancelled, let self, let bot {
@@ -91,8 +91,15 @@ final class CampTools {
         case .success(let receipt):
             bounceNotice = StudioNotice(text: "Файл \(receipt.bounce.lastPathComponent) отправлен в Telegram.")
         case .failure(let error):
-            bounceNotice = StudioNotice(text: error.localizedDescription, isError: true)
+            bounceNotice = bounceIssue(error, fallback: "Не удалось отправить баунс. Проверьте файл и подключение к сети.")
         }
+    }
+
+    private func bounceIssue(_ error: any Error, fallback: String) -> StudioNotice {
+        if let bounce = error as? CampBounceError {
+            return StudioNotice(text: bounce.localizedDescription, isError: true, details: String(describing: bounce))
+        }
+        return StudioNotice(text: fallback, isError: true, details: error.localizedDescription)
     }
 
     func setBeat(_ beat: BeatTrack, id: String) {
@@ -215,19 +222,21 @@ private struct CampBounceLyricsView: View {
 
     var body: some View {
         @Bindable var camp = camp
+        let bouncesFolder = model.resolve(model.preferences.bounces)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 GroupBox("Баунсы в Telegram") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            folderLabel("Папка баунсов", url: model.resolve(model.preferences.bounces))
+                            folderLabel("Папка баунсов", url: bouncesFolder)
                             Spacer()
                             Button("Выбрать папку…", action: model.chooseBounces)
                                 .disabled(model.isCleaningSSDCache)
                                 .quickHelp("Задаёт папку с готовыми баунсами Logic.",
                                            "Укажите ту же папку, куда Logic экспортирует WAV.")
                         }
-                        Text(camp.readyBounce?.lastPathComponent ?? "Ожидаем готовый баунс WAV")
+                        Text(camp.readyBounce?.lastPathComponent ?? (bouncesFolder == nil
+                             ? "Выберите папку с готовыми WAV" : "Ожидаем готовый баунс WAV"))
                             .font(.headline).lineLimit(1).truncationMode(.middle)
                             .quickHelp("Показывает последний готовый WAV для отправки.",
                                        "Сверьте имя версии и дождитесь, пока Logic допишет файл.")
@@ -246,7 +255,7 @@ private struct CampBounceLyricsView: View {
                             if camp.isSending {
                                 ProgressView().controlSize(.small)
                                 Text("Отправка…").foregroundStyle(.secondary)
-                            } else {
+                            } else if camp.shortcutNotice == nil, camp.readyBounce != nil {
                                 Text("⌘⇧B").foregroundStyle(.secondary)
                             }
                         }
@@ -267,8 +276,9 @@ private struct CampBounceLyricsView: View {
                                            "Укажите папку текущей сессии.")
                         }
                         .padding(.horizontal, 8).padding(.top, 8)
-                        if let error = camp.lyricsError {
-                            NoticeLabel(notice: StudioNotice(text: error, isError: true)).padding(.horizontal, 8)
+                        if let error = camp.lyricsError, !camp.lyricsAvailable || error != camp.lyrics?.saveError {
+                            StudioIssueView("Не удалось открыть проект с текстом. Проверьте папку проекта.", details: error)
+                                .padding(.horizontal, 8)
                         }
                         if let session = camp.lyrics, camp.lyricsAvailable {
                             CampLyricsEditor(session: session)

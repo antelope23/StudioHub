@@ -1,4 +1,5 @@
 import AppKit
+import StudioQuickHelp
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -44,7 +45,7 @@ public struct DAWRemakeView: View {
                 launchSection
                 if let manifest = viewModel.manifest {
                     projectCard(manifest)
-                    if let message = player.errorMessage { errorLabel(message) }
+                    if let message = player.errorMessage { errorLabel(message, details: player.errorDetails) }
                     RemakeChipGrid(groups: manifest.chipGroups(for: viewModel.dawTarget), target: viewModel.dawTarget,
                                    player: player, compact: false, onHoverHelp: onHoverHelp)
                     bridgeSection(manifest)
@@ -61,7 +62,7 @@ public struct DAWRemakeView: View {
             case .success(let url): viewModel.selectSource(url)
             case .failure(let error):
                 if (error as? CocoaError)?.code != .userCancelled {
-                    viewModel.reportInputError("Не удалось выбрать аудио. \(error.localizedDescription)")
+                    viewModel.reportInputError("Не удалось выбрать аудио.", details: error.localizedDescription)
                 }
             }
         }
@@ -114,7 +115,7 @@ public struct DAWRemakeView: View {
                     Text(buildUnavailable).font(.callout).foregroundStyle(.secondary)
                 }
             }
-            if let message = viewModel.errorMessage { errorLabel(message) }
+            if let message = viewModel.errorMessage { errorLabel(message, details: viewModel.errorDetails) }
         }
     }
 
@@ -254,8 +255,9 @@ public struct DAWRemakeView: View {
 
     private var progressTitle: String {
         if viewModel.isCancelling { return "Отмена сборки…" }
+        if let status = viewModel.progress?.status { return status }
         guard let remaining = viewModel.progress?.estimatedTimeRemaining else {
-            return viewModel.progress?.status ?? "Сборка… Оценка времени уточняется"
+            return "Сборка… Оценка времени уточняется"
         }
         let seconds = min(remaining.rounded(.up), 359_999)
         let pattern: Duration.TimeFormatStyle.Pattern = seconds >= 3_600 ? .hourMinuteSecond : .minuteSecond
@@ -354,11 +356,14 @@ public struct DAWRemakeView: View {
         .remakeHelp(title, help, onHoverHelp)
     }
 
-    private func errorLabel(_ message: String) -> some View {
-        Label(message, systemImage: "exclamationmark.circle")
-            .font(.subheadline)
-            .foregroundStyle(RemakeStyle.error)
-            .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private func errorLabel(_ message: String, details: String?) -> some View {
+        if let details {
+            StudioIssueView(message, details: details)
+        } else {
+            Label(message, systemImage: "exclamationmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(RemakeStyle.error)
+        }
     }
 }
 

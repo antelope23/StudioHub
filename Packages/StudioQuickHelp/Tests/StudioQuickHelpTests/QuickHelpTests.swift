@@ -26,3 +26,16 @@ import Testing
 
     #expect(inspector.tip == changed)
 }
+
+@MainActor @Test func leavingANestedControlRestoresItsHoveredParent() {
+    let inspector = QuickHelp()
+    let row = UUID()
+    let button = UUID()
+    inspector.enter(row, tip: .init("Row", "Drag"))
+    inspector.enter(button, tip: .init("Button", "Play"))
+    inspector.update(row, tip: .init("Row", "Drop"))
+    inspector.leave(button)
+    #expect(inspector.tip == .init("Row", "Drop"))
+    inspector.leave(row)
+    #expect(inspector.tip == nil)
+}

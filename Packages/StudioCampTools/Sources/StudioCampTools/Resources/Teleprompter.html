@@ -221,6 +221,7 @@
     let lastInputTime = 0;
     let socket;
     let connected = false;
+    let connectionFailed = false;
     let retryTimer;
     let retryDelay = 500;
 
@@ -286,7 +287,11 @@
         label = "Черновик";
         state = "error";
       } else if (!connected) {
-        label = draftBase ? "Черновик без связи" : shared ? "Нет связи" : "Подключение…";
+        if (draftBase) label = "Черновик без связи";
+        else if (!navigator.onLine) label = "Нет связи. Подключитесь к Wi-Fi.";
+        else if (shared || connectionFailed) label = "Нет связи с Mac. Проверьте Wi-Fi и QR-код.";
+        else label = "Подключение…";
+        if (connectionFailed || !navigator.onLine) state = "error";
       } else if (tooLarge) {
         label = "Текст слишком длинный";
         state = "error";
@@ -351,6 +356,7 @@
 
       shared = snapshot;
       connected = true;
+      connectionFailed = false;
       if (project.textContent !== shared.projectTitle) project.textContent = shared.projectTitle;
       if (textChanged) renderReader(shared.text, newProject);
       if (editor.disabled) enableEditor();
@@ -461,6 +467,7 @@
         if (socket !== connection) return;
         socket = undefined;
         connected = false;
+        connectionFailed = true;
         updateStatus();
         retryTimer = window.setTimeout(connect, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 4000);
@@ -566,6 +573,7 @@
     reader.addEventListener("wheel", stopAutoscroll, { passive: true });
 
     restoreDraft();
+    updateStatus();
     connect();
   </script>
 </body>

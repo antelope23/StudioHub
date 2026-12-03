@@ -120,3 +120,21 @@ func assertEventually(
     }
     Issue.record("Condition was not satisfied within two seconds", sourceLocation: sourceLocation)
 }
+
+@MainActor
+@Test func failedRebuildDoesNotPresentThePreviousKitAsItsResult() async throws {
+    let previous = try loadManifestFixture()
+    let model = RemakeViewModel(manifest: previous) { _, _ in
+        throw CocoaError(.fileReadCorruptFile)
+    }
+
+    model.startBuild()
+    #expect(model.manifest == nil)
+    await model.waitForBuild()
+
+    #expect(!model.isBuilding)
+    #expect(model.canBuild)
+    #expect(model.manifest == nil)
+    #expect(model.errorMessage == "Не удалось собрать Remake Kit.")
+    #expect(model.errorDetails == CocoaError(.fileReadCorruptFile).localizedDescription)
+}

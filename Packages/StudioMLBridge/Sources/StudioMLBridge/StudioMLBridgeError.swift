@@ -20,6 +20,33 @@ public enum StudioMLBridgeError: Error, Equatable, Sendable {
 }
 
 extension StudioMLBridgeError: LocalizedError {
+    public var userMessage: String {
+        switch self {
+        case .busy: "Дождитесь завершения текущей задачи и попробуйте ещё раз."
+        case .ssdOffline, .v3WorkerError(code: "ssd_unavailable", message: _):
+            "Подключите SSD StudioHub и проверьте выбранную папку в Settings."
+        case .invalidSSDLocation: "Выберите папку StudioHub на внешнем SSD в Settings."
+        case .tempContainsSessionPassport: "Перенесите паспорт сессии из временной папки перед очисткой."
+        case .diskArbitrationUnavailable, .mountFailed: "Не удалось подключить SSD. Проверьте, виден ли диск в Finder."
+        case .mountInProgress: "Диск подключается. Дождитесь его появления в Finder."
+        case .workerUnavailable: "Среда обработки недоступна. Проверьте настройку Python на SSD."
+        case .invalidInputURL: "Выберите исходный файл на диске и повторите задачу."
+        case .v3WorkerError(code: "license_tier_blocked", message: _):
+            "Эта модель недоступна в выбранном режиме лицензирования. Выберите другой профиль."
+        case .v3WorkerError(code: "memory_budget_exceeded", message: _):
+            "Для обработки не хватило памяти. Закройте ресурсоёмкие приложения и повторите задачу."
+        case .v3WorkerError(code: "unsupported_backend", message: _):
+            "Выбранный способ обработки недоступен. Проверьте модель и инструменты на SSD."
+        case .v3WorkerError(code: "invalid_request", message: _):
+            "Проверьте исходные файлы и параметры задачи. Подробности доступны в логе."
+        case .v3WorkerError(code: "invalid_warp_map", message: _):
+            "Не удалось применить карту сдвигов. Проверьте исходный дубль и правки времени."
+        case .pipeFailed, .processGroupUnavailable: "Не удалось запустить обработку. Проверьте окружение на SSD."
+        case .invalidProtocol, .missingResult: "Обработка не вернула готовый результат. Подробности доступны в логе."
+        case .workerError, .v3WorkerError, .workerExited: "Не удалось завершить обработку. Подробности доступны в логе."
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .busy: "The worker already has an active job."
@@ -35,7 +62,7 @@ extension StudioMLBridgeError: LocalizedError {
         case .processGroupUnavailable: "The worker could not start in a private process group."
         case .invalidProtocol(let message): "Invalid worker NDJSON: \(message)"
         case .workerError(let message): message
-        case .v3WorkerError(_, let message): message
+        case .v3WorkerError(let code, let message): "\(code): \(message)"
         case .workerExited(let status, let stderr): "Worker exited with status \(status). \(stderr)"
         case .missingResult(let stderr): "Worker exited without a result. \(stderr)"
         }

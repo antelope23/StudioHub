@@ -52,6 +52,7 @@ public final class RemakeViewModel: ObservableObject {
     @Published public private(set) var isBuilding = false
     @Published public private(set) var isCancelling = false
     @Published public private(set) var errorMessage: String?
+    public private(set) var errorDetails: String?
 
     private let build: RemakeBuildHandler
     private var buildTask: Task<Void, Never>?
@@ -85,12 +86,13 @@ public final class RemakeViewModel: ObservableObject {
               let values = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey]),
               values.isRegularFile == true,
               (values.contentType ?? UTType(filenameExtension: url.pathExtension))?.conforms(to: .audio) == true else {
-            errorMessage = "Выберите доступный локальный аудиофайл."
+            reportInputError("Выберите доступный локальный аудиофайл.")
             return false
         }
         if sourceURL != url { clearResult() }
         sourceURL = url
         sourceMetadata = metadata
+        errorDetails = nil
         errorMessage = nil
         return true
     }
@@ -104,6 +106,8 @@ public final class RemakeViewModel: ObservableObject {
         buildID = id
         acceptsBuildResult = true
         isBuilding = true
+        manifest = nil
+        errorDetails = nil
         progress = RemakeBuildProgress()
         errorMessage = nil
 
@@ -118,7 +122,8 @@ public final class RemakeViewModel: ObservableObject {
             } catch is CancellationError {
                 self?.finish(id)
             } catch {
-                self?.finish(id, message: error.localizedDescription)
+                let summary = (error as? StudioMLBridgeError)?.userMessage ?? "Не удалось собрать Remake Kit."
+                self?.finish(id, message: summary, details: error.localizedDescription)
             }
         }
     }
@@ -136,8 +141,10 @@ public final class RemakeViewModel: ObservableObject {
         manifest = nil
     }
 
-    func reportInputError(_ message: String) {
-        if !isBuilding { errorMessage = message }
+    func reportInputError(_ message: String, details: String? = nil) {
+        guard !isBuilding else { return }
+        errorDetails = details
+        errorMessage = message
     }
 
     private func receive(_ update: RemakeBuildProgress, for id: UUID, startedAt: ContinuousClock.Instant) {
@@ -152,10 +159,11 @@ public final class RemakeViewModel: ObservableObject {
         }
     }
 
-    private func finish(_ id: UUID, manifest: RemakeManifest? = nil, message: String? = nil) {
+    private func finish(_ id: UUID, manifest: RemakeManifest? = nil, message: String? = nil, details: String? = nil) {
         guard buildID == id else { return }
         if !isCancelling {
             if acceptsBuildResult, let manifest { self.manifest = manifest }
+            errorDetails = details
             errorMessage = message
         }
         buildTask = nil
