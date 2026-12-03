@@ -689,6 +689,42 @@ def test_roformer_keeps_fp32_on_both_sides_of_the_half_precision_network():
     assert model._forward_model(original, stem_idx=0).dtype == np.float32
 
 
+def test_loaded_roformer_norm_matches_checkpoint_on_silence_quiet_and_loud_frames(monkeypatch):
+    mx = pytest.importorskip("mlx.core")
+    nn = pytest.importorskip("mlx.nn")
+    from mlx.utils import tree_flatten
+    from mlx_audio_separator.separator.models.roformer import loader
+    from mlx_audio_separator.separator.models.roformer.bs_roformer import BandSplit, L2Norm
+
+    class TinyRoformer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.band_split = BandSplit(256, (8, 8), use_grouped=True)
+            self.final_norm = L2Norm(256)
+
+        def _forward_model(self, x, stem_idx=None):
+            return self.final_norm(x)
+
+    monkeypatch.setenv("MLX_AUDIO_SEPARATOR_ROFORMER_FAST_NORM", "1")
+    with mx.stream(mx.cpu):
+        model = TinyRoformer()
+        weights = np.linspace(.25, 1.5, 256).astype(np.float16)
+        model.final_norm.weight = mx.array(weights)
+        tensors = dict(tree_flatten(model.parameters()))
+        monkeypatch.setattr(backends, "_state_dict", lambda *_: tensors)
+        monkeypatch.setattr(loader, "convert_torch_to_mlx_weights", lambda state: state)
+        monkeypatch.setattr(loader, "create_bs_roformer_mlx", lambda _: model)
+        loaded = backends._mlx_roformer({"weights": "unused"}, mx, None, {})
+        values = np.linspace(-1, 1, 256)[None, :] * np.array([[0], [1e-6], [1], [400]])
+        x = values.astype(np.float16).astype(np.float32)
+        expected = x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12) * 16 * weights
+        actual = np.asarray(loaded._forward_model(mx.array(x)))
+        np.testing.assert_allclose(actual, expected, rtol=.002, atol=.002)
+        assert not loaded.band_split.use_grouped
+        band = mx.array(np.full((1, 8), 4, dtype=np.float16))
+        np.testing.assert_allclose(np.asarray(loaded.band_split.to_features_0.norm(band)), 1, atol=.001)
+
+
 def test_pymss_fallback_accepts_sample_major_predictions_and_uses_requested_stem(tmp_path):
     source, target = tmp_path / "source.wav", tmp_path / "out.wav"
     samples = np.full((160, 2), [0.25, -0.5], dtype=np.float32)

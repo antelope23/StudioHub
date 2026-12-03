@@ -73,7 +73,8 @@ JSON
 Each model runs batch-one in a child process, with a 10-second window and a
 2-second Hann crossfade. Apollo runs each stereo channel serially through the
 same checkpoint with a 4-second crossfade. RoFormer uses FP16 network layers
-and FP32 spectral transforms. The Python UniverSR stage runs in FP32 on CPU. It computes the
+and FP32 spectral transforms. Its learned RMS normalization accumulates power
+in FP32 and applies the checkpoint's per-feature gain once. The Python UniverSR stage runs in FP32 on CPU. It computes the
 largest ConvNeXt activations and conditioning projection in tiles while
 keeping each chunk's full spectrogram and global normalization.
 UniverSR can take several minutes per 10 seconds of mono input on an M1 Pro.
