@@ -92,3 +92,14 @@ final class RemakeFileDragView: NSView, NSDraggingSource {
         .copy
     }
 }
+
+public extension View {
+    /// Drag the existing SSD file to a DAW using AppKit's file-URL pasteboard representation.
+    func dawFileDrag(_ url: URL, onClick: @escaping () -> Void) -> some View {
+        overlay {
+            RemakeFileDragSurface(fileURL: url, help: "Перетащите файл в Logic или FL Studio.",
+                                  onPress: onClick, onHover: { _ in })
+                .accessibilityHidden(true)
+        }
+    }
+}

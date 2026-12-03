@@ -7,6 +7,7 @@ import RemakeSynth
 public final class RemakeChipAuditionPlayer: ObservableObject {
     @Published public private(set) var activeChipID: String?
     @Published public private(set) var errorMessage: String?
+    public private(set) var errorDetails: String?
 
     private let engine: AVAudioEngine
     private let wavNode = AVAudioPlayerNode()
@@ -47,7 +48,7 @@ public final class RemakeChipAuditionPlayer: ObservableObject {
             do {
                 try playWAV(url, id: id)
             } catch {
-                finish(id, message: "Не удалось проиграть WAV «\(url.lastPathComponent)». \(error.localizedDescription)")
+                finish(id, message: "Не удалось проиграть WAV «\(url.lastPathComponent)».", details: error.localizedDescription)
             }
         case "mid", "midi":
             playMIDI(url, role: chip.role, id: id)
@@ -58,6 +59,7 @@ public final class RemakeChipAuditionPlayer: ObservableObject {
 
     public func stop() {
         endPlayback()
+        errorDetails = nil
         errorMessage = nil
     }
 
@@ -74,9 +76,10 @@ public final class RemakeChipAuditionPlayer: ObservableObject {
         activeChipID = nil
     }
 
-    private func finish(_ id: UUID, message: String? = nil) {
+    private func finish(_ id: UUID, message: String? = nil, details: String? = nil) {
         guard playbackID == id else { return }
         endPlayback()
+        errorDetails = details
         errorMessage = message
     }
 
@@ -113,7 +116,7 @@ public final class RemakeChipAuditionPlayer: ObservableObject {
             } catch is CancellationError {
                 self?.finish(id)
             } catch {
-                self?.finish(id, message: "Не удалось проиграть MIDI «\(url.lastPathComponent)». \(error.localizedDescription)")
+                self?.finish(id, message: "Не удалось проиграть MIDI «\(url.lastPathComponent)».", details: error.localizedDescription)
             }
         }
     }

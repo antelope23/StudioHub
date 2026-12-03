@@ -45,13 +45,18 @@ public struct PitchEditorView: View {
             inspector
             if let message = audition.errorMessage ?? bounceMessage {
                 Divider()
-                Text(message)
-                    .font(.callout)
-                    .foregroundStyle(audition.errorMessage != nil || bounceFailed ? PitchEditorColors.trace : PitchEditorColors.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .textSelection(.enabled)
+                Group {
+                    if audition.errorMessage != nil {
+                        StudioIssueView("Не удалось воспроизвести вокал.", details: message)
+                    } else if bounceFailed {
+                        StudioIssueView("Не удалось подготовить вокал к рендеру.", details: message)
+                    } else {
+                        Text(message).font(.callout).textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
         }
         .background(PitchEditorColors.panel)
@@ -343,7 +348,9 @@ public struct PitchEditorView: View {
                     return
                 }
                 bounceFailed = false
-                bounceMessage = "Bounce inputs prepared in \(request.inputWAV.deletingLastPathComponent().path)"
+                if onNeuralBounce == nil {
+                    bounceMessage = "Файлы для рендера сохранены в \(request.inputWAV.deletingLastPathComponent().path)"
+                }
                 onNeuralBounce?(request)
             } catch {
                 guard !Task.isCancelled else { return }

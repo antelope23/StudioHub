@@ -10,6 +10,7 @@ import Synchronization
 struct StudioNotice {
     let text: String
     var isError = false
+    var details: String?
 }
 
 @MainActor @Observable
@@ -133,7 +134,8 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
                 settingsNotice = nil
                 configureSSD()
             } catch {
-                settingsNotice = StudioNotice(text: error.localizedDescription, isError: true)
+                settingsNotice = .init(text: (error as? StudioMLBridgeError)?.userMessage ?? "Не удалось открыть выбранную папку SSD.",
+                                       isError: true, details: error.localizedDescription)
             }
         }
     }
@@ -208,7 +210,8 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
                     try await StudioDiagnostics.export(to: destination)
                     settingsNotice = StudioNotice(text: "Сохранён файл \(destination.lastPathComponent)")
                 } catch {
-                    settingsNotice = StudioNotice(text: "Не удалось экспортировать журнал. \(error.localizedDescription)", isError: true)
+                    settingsNotice = .init(text: "Не удалось сохранить журнал. Проверьте выбранную папку.",
+                                           isError: true, details: error.localizedDescription)
                 }
             }
         }
@@ -271,7 +274,11 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
 
     func sendToStemStudio(_ track: BeatTrack) {
         guard !stem.isBusy else { return }
-        stem.add([URL(fileURLWithPath: track.path)])
+        let url = URL(fileURLWithPath: track.path)
+        guard stem.add([url]) else {
+            beats.reportUnavailableAudio(url)
+            return
+        }
         stemTool = .separation
         tab = .stems
     }
@@ -321,7 +328,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     }
 
     func renderStems() {
-        guard !isQuitting, !isCleaningSSDCache, !isRenderingRemake, !vocalMixLab.isBusy, let bridge, ssdRoot != nil,
+        guard !isQuitting, !isCleaningSSDCache, !renderInProgress, !remake.isBuilding, let bridge, ssdRoot != nil,
               let identity = preferences.ssd?.identity else { return }
         stem.render(using: bridge, catalog: beats, ssdIdentity: identity,
                     keepIntermediateStems: preferences.keepIntermediateStems ?? false)
@@ -395,7 +402,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
                 cacheNotice = StudioNotice(text: "В tmp/ сохранён паспорт сессии. Перенесите его перед очисткой.",
                                            isError: true)
             } catch {
-                cacheNotice = StudioNotice(text: "Не удалось очистить tmp/. \(error.localizedDescription)", isError: true)
+                cacheNotice = .init(text: "Не удалось очистить временные файлы на SSD.", isError: true, details: error.localizedDescription)
             }
         }
     }
@@ -403,12 +410,13 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     func renderV3(_ request: WorkerV3Request, tool: VocalMixLab.Tool,
                   cleanup: @escaping @MainActor () -> Void = {}) {
         guard !isQuitting, let bridge, ssdRoot != nil else {
-            vocalMixLab.report(StudioMLBridgeError.ssdOffline.localizedDescription, for: tool)
+            vocalMixLab.report(StudioMLBridgeError.ssdOffline, for: tool)
             cleanup()
             return
         }
-        guard !vocalMixLab.isBusy, !stem.isBusy, !isRenderingRemake, !isCleaningSSDCache else {
-            vocalMixLab.report(StudioMLBridgeError.busy.localizedDescription, for: tool)
+        guard !vocalMixLab.isBusy, !stem.isBusy, !remake.isBuilding, !isRenderingRemake, !isCleaningSSDCache,
+              tool == .pitch || pitchBouncesPreparing == 0 else {
+            vocalMixLab.report(StudioMLBridgeError.busy, for: tool)
             cleanup()
             return
         }
@@ -436,6 +444,7 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
     func openUserGuide() {
         guard let url = Bundle.main.url(forResource: "StudioHub-Guide-RU", withExtension: "html"),
               NSWorkspace.shared.open(url) else {
+            tab = .settings
             settingsNotice = StudioNotice(text: "Не удалось открыть руководство StudioHub.", isError: true)
             return
         }
@@ -479,7 +488,8 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.settingsNotice = StudioNotice(text: error.localizedDescription, isError: true)
+                self?.settingsNotice = .init(text: (error as? StudioMLBridgeError)?.userMessage ?? "Не удалось подключить хранилище StudioHub.",
+                                             isError: true, details: error.localizedDescription)
             }
         }
     }
@@ -498,6 +508,11 @@ final class StudioHubModel: NSObject, NSWindowDelegate {
         if case .onSSD = preferences.lyrics {
             camp.updateLyricsStorage(resolve(preferences.lyrics))
         }
+    }
+
+    func retryBeatCatalog() {
+        guard ssdRoot != nil, beats.library == nil, !beats.opening else { return }
+        configureBeats()
     }
 
     private func configureBeats() {

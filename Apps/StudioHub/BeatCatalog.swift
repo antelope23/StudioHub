@@ -44,7 +44,7 @@ final class BeatCatalog {
         self.folder = folder
         self.recording = recording
         self.mode = mode
-        opening = root != nil
+        opening = root != nil && folder != nil
         notice = nil
         revision += 1
         openingTask = Task { [weak self] in
@@ -85,7 +85,7 @@ final class BeatCatalog {
     }
 
     func reportUnavailableAudio(_ url: URL) {
-        notice = StudioNotice(text: "Не удалось открыть «\(url.lastPathComponent)» для DAW Remake.", isError: true)
+        notice = StudioNotice(text: "Не удалось открыть «\(url.lastPathComponent)». Проверьте файл на диске.", isError: true)
     }
 
     func changeHalfSpeed(_ enabled: Bool, track: BeatTrack) async -> BeatTrack? {
@@ -97,7 +97,9 @@ final class BeatCatalog {
             revision += 1
             return updated
         } catch {
-            if generation == self.generation { notice = StudioNotice(text: error.localizedDescription, isError: true) }
+            if generation == self.generation {
+                notice = .init(text: "Не удалось сохранить темп бита.", isError: true, details: error.localizedDescription)
+            }
             return nil
         }
     }
@@ -137,14 +139,15 @@ final class BeatCatalog {
                     try await watcher.run()
                 } catch {
                     guard !Task.isCancelled, let self, self.generation == generation else { return }
-                    notice = StudioNotice(text: "Не удалось отслеживать папку битов. \(error.localizedDescription)", isError: true)
+                    notice = .init(text: "Не удалось отслеживать папку битов.", isError: true, details: error.localizedDescription)
                 }
             }
             startTelegram()
         } catch {
             guard generation == self.generation, !Task.isCancelled else { return }
             opening = false
-            notice = StudioNotice(text: "Не удалось открыть каталог битов. \(error.localizedDescription)", isError: true)
+            notice = .init(text: "Не удалось открыть каталог битов. Проверьте папку на SSD.", isError: true, details: error.localizedDescription)
+            if channel != nil { telegramStatus = "Синхронизация ожидает открытия каталога" }
         }
     }
 
@@ -154,9 +157,12 @@ final class BeatCatalog {
         case .indexed:
             revision += 1
         case .failed(let url, let error):
-            let reason = (error as? SSDBeatAnalysisError) == .pythonUnavailable
-                ? "Настройте окружение Python на SSD перед индексацией." : error.localizedDescription
-            notice = StudioNotice(text: "\(url.lastPathComponent) · \(reason)", isError: true)
+            let reason = switch error as? SSDBeatAnalysisError {
+            case .pythonUnavailable: "Настройте окружение Python на SSD перед индексацией."
+            case .volumeUnavailable: "Подключите SSD для анализа битов."
+            default: "Не удалось проанализировать бит «\(url.lastPathComponent)»."
+            }
+            notice = .init(text: reason, isError: true, details: error.localizedDescription)
         }
     }
 
@@ -176,7 +182,11 @@ final class BeatCatalog {
             return
         }
         guard let root, let library, let indexer else {
-            telegramStatus = opening ? "Открываем каталог…" : "Ожидаем SSD"
+            if opening {
+                telegramStatus = "Открываем каталог…"
+            } else {
+                telegramStatus = self.root == nil ? "Ожидаем SSD" : "Синхронизация ожидает открытия каталога"
+            }
             return
         }
         telegramStatus = "Подключаемся к каналу…"

@@ -8,7 +8,7 @@ struct SSDManagerView: View {
     @State private var lastRoot: URL?
     @State private var snapshot: SSDStorageInventory?
     @State private var namProfiles: [URL] = []
-    @State private var scanError: String?
+    @State private var scanError: StudioNotice?
     @State private var finderNotice: StudioNotice?
     @State private var refresh = 0
     @State private var scanning = false
@@ -33,7 +33,7 @@ struct SSDManagerView: View {
                 ProgressView("Считаем объём папок…").controlSize(.small)
             }
             if let scanError {
-                Text(scanError).font(.callout).foregroundStyle(.secondary)
+                NoticeLabel(notice: scanError)
             }
             DisclosureGroup("Голоса RVC (.pth) · \(inventory?.rvcVoices.count ?? 0)") {
                 if model.ssdRoot == nil {
@@ -107,7 +107,10 @@ struct SSDManagerView: View {
     }
 
     private func scan() async {
-        guard model.tab == .settings, !model.isCleaningSSDCache else { return }
+        guard model.tab == .settings, !model.isCleaningSSDCache else {
+            scanning = false
+            return
+        }
         let root = model.ssdRoot
         scanning = true
         finderNotice = nil
@@ -123,8 +126,11 @@ struct SSDManagerView: View {
         scanning = false
         snapshot = (try? disk.get()) ?? nil
         namProfiles = (try? auv3.get()) ?? []
-        if case .failure(let error) = disk { scanError = error.localizedDescription }
-        else if case .failure = auv3 { scanError = "Не удалось прочитать сохранённые профили NAM из AUv3." }
+        if case .failure(let error) = disk {
+            scanError = .init(text: "Не удалось прочитать папки на SSD.", isError: true, details: error.localizedDescription)
+        } else if case .failure(let error) = auv3 {
+            scanError = .init(text: "Не удалось прочитать сохранённые профили NAM.", isError: true, details: error.localizedDescription)
+        }
     }
 
     private func usage(_ folder: SSDStorageInventory.Folder) -> some View {

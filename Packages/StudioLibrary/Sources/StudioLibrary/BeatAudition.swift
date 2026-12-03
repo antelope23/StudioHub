@@ -171,8 +171,9 @@ public final class BeatAudition {
     }
 
     private func updateTime(from source: Source) {
-        guard let renderTime = source.player.lastRenderTime,
-              let time = source.player.playerTime(forNodeTime: renderTime), time.sampleRate > 0 else { return }
+        guard let renderTime = source.player.lastRenderTime, renderTime.isSampleTimeValid,
+              let time = source.player.playerTime(forNodeTime: renderTime),
+              time.isSampleTimeValid, time.sampleRate > 0 else { return }
         currentTime = min(duration, max(currentTime, scheduleStart + Double(time.sampleTime) / time.sampleRate))
     }
 

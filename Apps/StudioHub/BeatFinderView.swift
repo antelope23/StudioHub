@@ -11,14 +11,15 @@ struct BeatFinderView: View {
     @State private var maxBPM = ""
     @State private var limit = 150
     @State private var tracks: [BeatTrack] = []
+    @State private var displayedFilters: Filters?
     @State private var more = false
-    @State private var queryError: String?
+    @State private var queryError: StudioNotice?
     @State private var selection: String?
     @State private var audition = BeatAudition()
     @State private var auditionFileVersion: BeatFileVersion?
     @State private var sectionResult: (path: String, sections: [BeatSection], error: String?)?
 
-    private struct Filters: Equatable {
+    private struct Filters: Hashable {
         var search: String
         var key: BeatKey?
         var minimum: String
@@ -26,8 +27,8 @@ struct BeatFinderView: View {
 
         func tempoRange() throws -> ClosedRange<Double>? {
             if minimum.isEmpty && maximum.isEmpty { return nil }
-            let lower = minimum.isEmpty ? 0 : Double(minimum)
-            let upper = maximum.isEmpty ? Double.greatestFiniteMagnitude : Double(maximum)
+            let lower = minimum.isEmpty ? 0 : Double(minimum.replacingOccurrences(of: ",", with: "."))
+            let upper = maximum.isEmpty ? Double.greatestFiniteMagnitude : Double(maximum.replacingOccurrences(of: ",", with: "."))
             guard let lower, let upper, lower.isFinite, upper.isFinite, lower >= 0, upper >= lower else {
                 throw CocoaError(.formatting)
             }
@@ -81,6 +82,14 @@ struct BeatFinderView: View {
                         .quickHelp("Открывает настройки хранилища.", "Подключите SSD и укажите папку StudioHub в разделе «Хранилище».")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.beats.library == nil {
+                ContentUnavailableView {
+                    Label("Каталог недоступен", systemImage: "externaldrive.badge.exclamationmark")
+                } actions: {
+                    Button("Повторить подключение", action: model.retryBeatCatalog)
+                    Button("Открыть настройки") { model.tab = .settings }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HSplitView {
                     results
@@ -121,8 +130,7 @@ struct BeatFinderView: View {
                     model.selectBeat(track)
                 }
             } else {
-                model.selectBeat(nil)
-                audition.close()
+                select(nil)
             }
         }
         .onDisappear(perform: pauseAudition)
@@ -160,8 +168,7 @@ struct BeatFinderView: View {
 
     @ViewBuilder private var results: some View {
         if let queryError {
-            ContentUnavailableView("Поиск битов", systemImage: "magnifyingglass",
-                                   description: Text(queryError))
+            NoticeLabel(notice: queryError).padding()
         } else if tracks.isEmpty {
             let unfiltered = search.isEmpty && key == nil && minBPM.isEmpty && maxBPM.isEmpty
             ContentUnavailableView(
@@ -186,6 +193,9 @@ struct BeatFinderView: View {
                                 .tag(track.path)
                         }
                     }
+                    // Give a different filtered result set its own native table. Reusing the
+                    // table while restoring rows can reenter its AppKit selection delegate.
+                    .id(displayedFilters)
                     .listStyle(.inset)
                     .scrollContentBackground(.hidden)
                     .onChange(of: selection) { _, path in
@@ -270,7 +280,7 @@ struct BeatFinderView: View {
 
     private var statusBar: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let notice = model.beats.notice { NoticeLabel(notice: notice).lineLimit(2).help(notice.text) }
+            if let notice = model.beats.notice { NoticeLabel(notice: notice) }
             HStack {
                 Label("Синхронизация Telegram", systemImage: "arrow.triangle.2.circlepath")
                     .fontWeight(.medium)
@@ -300,7 +310,7 @@ struct BeatFinderView: View {
         do {
             bpm = try query.filters.tempoRange()
         } catch {
-            queryError = "Проверьте диапазон BPM."
+            queryError = .init(text: "Проверьте диапазон BPM. Верхняя граница должна быть не ниже нижней.", isError: true)
             tracks = []
             more = false
             return
@@ -310,12 +320,13 @@ struct BeatFinderView: View {
             let matches = try await library.browse(search: query.filters.search, keys: query.filters.key?.aliases ?? [],
                                                   bpm: bpm, in: model.beats.folder, limit: query.limit + 1)
             try Task.checkCancellation()
+            displayedFilters = query.filters
             tracks = Array(matches.prefix(query.limit))
             more = matches.count > query.limit
             queryError = nil
         } catch {
             guard !Task.isCancelled else { return }
-            queryError = error.localizedDescription
+            queryError = .init(text: "Не удалось загрузить список битов.", isError: true, details: error.localizedDescription)
             tracks = []
             more = false
         }
@@ -415,6 +426,7 @@ private struct BeatDetail: View {
     let prepareAudition: () -> Void
     @State private var preview: BeatPreview?
     @State private var waveformError: String?
+    @State private var sourceUnavailable = false
     @State private var changingTempo = false
     @State private var sendingReference = false
     @State private var referenceNotice: StudioNotice?
@@ -443,25 +455,32 @@ private struct BeatDetail: View {
                 if let preview {
                     WaveformView(preview: preview, sections: sections, drop: drop, audition: audition)
                 } else if let waveformError {
-                    NoticeLabel(notice: StudioNotice(text: waveformError, isError: true))
+                    NoticeLabel(notice: .init(text: sourceUnavailable ? "Аудиофайл недоступен. Проверьте путь к биту на SSD."
+                                                                      : "Не удалось прочитать форму волны.",
+                                              isError: true, details: waveformError))
                         .frame(minHeight: 115)
                 } else {
                     ProgressView("Читаем волну…").frame(maxWidth: .infinity, minHeight: 115)
                 }
-                if let segmentsError { NoticeLabel(notice: StudioNotice(text: segmentsError, isError: true)) }
+                if let segmentsError {
+                    NoticeLabel(notice: .init(text: "Не удалось загрузить секции бита.", isError: true, details: segmentsError))
+                }
 
                 playerControls
-                if let error = audition.error { NoticeLabel(notice: StudioNotice(text: error, isError: true)) }
+                if waveformError == nil, let error = audition.error {
+                    NoticeLabel(notice: .init(text: "Не удалось воспроизвести бит. Проверьте файл и аудиовыход.",
+                                              isError: true, details: error))
+                }
                 Divider()
                 HStack {
                     Button("Добавить в очередь стемов", systemImage: "arrow.right", action: { model.sendToStemStudio(track) })
-                        .disabled(model.stem.isBusy)
+                        .disabled(model.stem.isBusy || track.isMissing || sourceUnavailable)
                         .quickHelp("Добавляет бит в очередь разделения стемов.",
                                    "Для первой проверки выберите «Быстрое прослушивание» или Balanced.")
                     Button("В DAW Remake", systemImage: "pianokeys") {
                         Task { await model.sendToDAWRemake(track, segments: sections.map(\.segment)) }
                     }
-                    .disabled(model.isRenderingRemake || track.isMissing)
+                    .disabled(model.isRenderingRemake || track.isMissing || sourceUnavailable)
                     .quickHelp("Открывает перебивку с выбранным битом, BPM и Key.",
                                "Если Beat Finder нашёл припев, его диапазон подставится в быстрый луп.")
                     Spacer()
@@ -469,12 +488,13 @@ private struct BeatDetail: View {
                         .padding(6)
                         .contentShape(Rectangle())
                         .onDrag { beatFileProvider(track) }
+                        .disabled(track.isMissing || sourceUnavailable)
                         .quickHelp("Переносит исходный аудиофайл в Logic.",
                                    "Перетащите на аудиодорожку и проверьте темп проекта перед записью.")
                 }
                 HStack {
                     Button("Добавить референс A/B в AUv3", systemImage: "waveform.badge.plus", action: sendReference)
-                        .disabled(model.auv3.isBusy || sendingReference)
+                        .disabled(model.auv3.isBusy || sendingReference || track.isMissing || sourceUnavailable)
                         .quickHelp("Копирует бит в библиотеку референсов Meter.",
                                    "В Logic обновите список Reference и включите Loudness Match перед A/B.")
                     if sendingReference {
@@ -492,6 +512,7 @@ private struct BeatDetail: View {
             preview = nil
             waveformError = nil
             prepareAudition()
+            sourceUnavailable = !audition.isReady && !FileManager.default.isReadableFile(atPath: url.path)
             do {
                 let value = try await library.preview(for: track) { [audition] gain in
                     if !Task.isCancelled, audition.fileURL == url { audition.finishLoudness(gainDB: gain) }
@@ -501,7 +522,8 @@ private struct BeatDetail: View {
                 if audition.fileURL == url { audition.finishLoudness(gainDB: value.autoGainDB) }
             } catch {
                 guard !Task.isCancelled else { return }
-                waveformError = "Не удалось прочитать волну. \(error.localizedDescription)"
+                sourceUnavailable = !FileManager.default.isReadableFile(atPath: url.path)
+                waveformError = error.localizedDescription
                 if audition.fileURL == fileURL { audition.finishLoudness(gainDB: nil) }
             }
         }

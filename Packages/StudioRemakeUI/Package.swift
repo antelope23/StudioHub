@@ -5,10 +5,10 @@ let package = Package(
     name: "StudioRemakeUI",
     platforms: [.macOS(.v15)],
     products: [.library(name: "StudioRemakeUI", targets: ["StudioRemakeUI"])],
-    dependencies: [.package(path: "../StudioMLBridge")],
+    dependencies: [.package(path: "../StudioMLBridge"), .package(path: "../StudioQuickHelp")],
     targets: [
         .target(name: "RemakeSynth", linkerSettings: [.linkedFramework("AVFoundation")]),
-        .target(name: "StudioRemakeUI", dependencies: ["RemakeSynth", .product(name: "StudioMLBridge", package: "StudioMLBridge")]),
+        .target(name: "StudioRemakeUI", dependencies: ["RemakeSynth", "StudioMLBridge", "StudioQuickHelp"]),
         .testTarget(
             name: "StudioRemakeUITests",
             dependencies: ["StudioRemakeUI"],

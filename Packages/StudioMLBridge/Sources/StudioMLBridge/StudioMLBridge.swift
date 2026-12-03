@@ -398,10 +398,12 @@ public final class StudioMLBridge: @unchecked Sendable {
             finish(job, throwing: failure)
         } else if let terminal = job.terminal, case .error(let message) = terminal.payload {
             job.updates.yield(.event(terminal))
+            let tail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let details = tail.isEmpty || message.contains(tail) ? message : message + "\n" + tail
             if terminal.v3Module != nil, let code = terminal.errorCode {
-                finish(job, throwing: StudioMLBridgeError.v3WorkerError(code: code, message: message))
+                finish(job, throwing: StudioMLBridgeError.v3WorkerError(code: code, message: details))
             } else {
-                finish(job, throwing: StudioMLBridgeError.workerError(message))
+                finish(job, throwing: StudioMLBridgeError.workerError(details))
             }
         } else if status != 0 {
             finish(job, throwing: StudioMLBridgeError.workerExited(status: status, stderr: stderr))

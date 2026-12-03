@@ -6,7 +6,7 @@ public enum SSDBeatAnalysisError: LocalizedError, Equatable {
     case pythonUnavailable
     case workerUnavailable
     case volumeUnavailable
-    case workerFailed(stage: String, status: Int32)
+    case workerFailed(stage: String, status: Int32, diagnostics: String = "")
     case invalidAudioAnalysis
 
     public var errorDescription: String? {
@@ -14,7 +14,8 @@ public enum SSDBeatAnalysisError: LocalizedError, Equatable {
         case .pythonUnavailable: "Set up the SSD Python environment before indexing."
         case .workerUnavailable: "The beat analysis script is missing from StudioHub."
         case .volumeUnavailable: "The Beat Finder SSD is unavailable."
-        case .workerFailed(let stage, let status): "Beat analysis failed during \(stage) (exit \(status))."
+        case .workerFailed(let stage, let status, let diagnostics):
+            ["Beat analysis failed during \(stage) (exit \(status)).", diagnostics].filter { !$0.isEmpty }.joined(separator: "\n")
         case .invalidAudioAnalysis: "The analyzer returned incomplete audio metadata."
         }
     }
@@ -182,20 +183,20 @@ private final class AnalysisProcesses: Sendable {
         }
         try checkRunning()
         if status != 0 {
-            let detail = (try? Self.lastDiagnosticLine(at: diagnosticURL)) ?? ""
-            log.error("Beat analysis stage \(stage, privacy: .public) exited with status \(status): \(detail, privacy: .public)")
-            throw SSDBeatAnalysisError.workerFailed(stage: stage, status: status)
+            let detail = (try? Self.diagnosticTail(at: diagnosticURL)) ?? ""
+            log.error("Beat analysis stage \(stage, privacy: .public) exited with status \(status)")
+            throw SSDBeatAnalysisError.workerFailed(stage: stage, status: status, diagnostics: detail)
         }
         log.notice("Finished beat analysis stage \(stage, privacy: .public)")
     }
 
-    private static func lastDiagnosticLine(at url: URL) throws -> String {
+    private static func diagnosticTail(at url: URL) throws -> String {
         let reader = try FileHandle(forReadingFrom: url)
         defer { try? reader.close() }
         let size = try reader.seekToEnd()
         try reader.seek(toOffset: size > 4_096 ? size - 4_096 : 0)
         let tail = try reader.read(upToCount: 4_096) ?? Data()
-        return String(decoding: tail, as: UTF8.self).split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        return String(decoding: tail, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func stop(because error: any Error) {

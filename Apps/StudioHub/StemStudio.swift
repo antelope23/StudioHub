@@ -39,6 +39,24 @@ final class StemStudio {
             guard let output else { return false }
             return !output.stems.isEmpty || !output.drumStems.isEmpty || output.restoredMix != nil
         }
+
+        /// Resolve only published layers at the current mount point. Intermediate WAVs and
+        /// summed mixes would play the same material twice in a synchronized audition.
+        func auditionFiles(in directory: URL) -> [URL] {
+            guard let output else { return [] }
+            var stems = output.stems
+            if !output.drumStems.isEmpty { stems.removeValue(forKey: "drums") }
+            var paths = Array(stems.values) + Array(output.drumStems.values)
+            if paths.isEmpty, let restored = output.restoredMix { paths = [restored] }
+            let originalDirectory = URL(fileURLWithPath: output.outputDirectory, isDirectory: true).standardizedFileURL
+            let files = paths.compactMap { path -> URL? in
+                let file = URL(fileURLWithPath: path).standardizedFileURL
+                let relative = StudioFolder.relativePath(of: file, in: originalDirectory)
+                let resolved = relative.map { directory.appending(path: $0) }
+                return resolved?.pathExtension.lowercased() == "wav" ? resolved : nil
+            }
+            return Set(files).sorted { $0.path < $1.path }
+        }
     }
 
     var options = StemStudioOptions()
@@ -49,13 +67,14 @@ final class StemStudio {
     private(set) var phase: Phase = .idle
     private(set) var progress: WorkerProgress?
     private(set) var download: WorkerDownloadProgress?
-    private(set) var error: String?
+    private(set) var error: StudioNotice?
+    private(set) var inspectingInput: URL?
 
     @ObservationIgnored private var renderTask: Task<Void, Never>?
     @ObservationIgnored private var job: WorkerJob?
     @ObservationIgnored private var cancelRequested = false
     @ObservationIgnored private var activeOutput: WorkerSeparation?
-    @ObservationIgnored private var activeWarning: String?
+    @ObservationIgnored private var activeWarnings: [String] = []
     @ObservationIgnored private var inspectionBridge: StudioMLBridge?
     @ObservationIgnored private var inspectionTask: Task<Void, Never>?
     @ObservationIgnored private var inspectionJob: WorkerJob?
@@ -72,7 +91,7 @@ final class StemStudio {
                 UTType(filenameExtension: url.pathExtension)?.conforms(to: .audio) == true
         }
         for url in audio where !queue.contains(url) { queue.append(url) }
-        error = audio.count == urls.count ? nil : "Часть файлов не добавлена. Выберите доступные аудиофайлы."
+        error = audio.count == urls.count ? nil : StudioNotice(text: "Часть файлов не добавлена. Выберите доступные аудиофайлы.", isError: true)
         inspectPendingSources()
         return !audio.isEmpty
     }
@@ -83,7 +102,10 @@ final class StemStudio {
         inspections[url] = nil
     }
 
-    func reportSelectionError(_ error: any Error) { self.error = error.localizedDescription }
+    func reportSelectionError(_ error: any Error) {
+        guard (error as? CocoaError)?.code != .userCancelled else { return }
+        self.error = StudioNotice(text: "Не удалось открыть выбранные файлы.", isError: true, details: error.localizedDescription)
+    }
 
     func connectInspector(_ bridge: StudioMLBridge?) {
         guard inspectionBridge !== bridge else { return }
@@ -112,6 +134,7 @@ final class StemStudio {
               queue.contains(where: { inspections[$0] == nil }) else { return }
         inspectionTask = Task(priority: .utility) {
             while !isBusy, inspectionBridge === bridge, let input = queue.first(where: { inspections[$0] == nil }) {
+                inspectingInput = input
                 let version = sourceVersion(input)
                 let outcome: SourceInspection.Outcome?
                 do {
@@ -131,6 +154,7 @@ final class StemStudio {
                     outcome = .unavailable(error.localizedDescription)
                 }
                 inspectionJob = nil
+                inspectingInput = nil
                 if inspectionBridge === bridge, queue.contains(input), let outcome {
                     inspections[input] = SourceInspection(outcome: outcome, version: version)
                 }
@@ -143,7 +167,7 @@ final class StemStudio {
     func render(using bridge: StudioMLBridge, catalog: BeatCatalog, ssdIdentity: String, keepIntermediateStems: Bool) {
         guard canRender, let first = queue.first, let inspection = inspections[first] else { return }
         guard inspection.version == sourceVersion(first) else {
-            error = "Исходник изменился. Проверьте обновлённые этапы рендера."
+            error = StudioNotice(text: "Исходник изменился. Проверьте обновлённые этапы рендера.", isError: true)
             refreshSourceInspections()
             return
         }
@@ -172,21 +196,26 @@ final class StemStudio {
                     self.job = job
                     if cancelRequested { job.cancel() }
                     for try await update in job.updates { apply(update, input: input, version: version) }
+                    if cancelRequested { throw CancellationError() }
                     guard let output = activeOutput else { throw StudioMLBridgeError.missingResult(stderr: "") }
                     let directory = URL(fileURLWithPath: output.outputDirectory, isDirectory: true).standardizedFileURL
                     let folder = StudioFolder.relativePath(of: directory, in: resolvedRoot)
                         .map { StudioFolder.onSSD(relativePath: $0, identity: ssdIdentity, original: directory) }
-                    completed.append(.init(input: input, output: output, outputFolder: folder,
-                                           notice: activeWarning.map { StudioNotice(text: $0) }))
+                    let warning = activeWarnings.isEmpty ? nil : StudioNotice(
+                        text: "Обработка завершена с предупреждениями.", details: activeWarnings.joined(separator: "\n")
+                    )
+                    completed.append(.init(input: input, output: output, outputFolder: folder, notice: warning))
                 } catch is CancellationError {
                     cancelled = true
                     break
                 } catch StudioMLBridgeError.ssdOffline {
-                    error = StudioMLBridgeError.ssdOffline.localizedDescription
+                    error = StudioNotice(text: StudioMLBridgeError.ssdOffline.userMessage, isError: true,
+                                         details: StudioMLBridgeError.ssdOffline.localizedDescription)
                     break
                 } catch {
                     completed.append(.init(input: input, output: nil, outputFolder: nil,
-                                           notice: StudioNotice(text: renderError(error), isError: true)))
+                                           notice: StudioNotice(text: (error as? StudioMLBridgeError)?.userMessage ?? "Не удалось обработать файл.",
+                                                                isError: true, details: error.localizedDescription)))
                 }
                 job = nil
                 active = nil
@@ -220,17 +249,7 @@ final class StemStudio {
         progress = nil
         download = nil
         activeOutput = nil
-        activeWarning = nil
-    }
-
-    private func renderError(_ error: any Error) -> String {
-        switch error {
-        case StudioMLBridgeError.workerExited(let status, _):
-            "Обработка прервана (код \(status)). Журнал можно экспортировать в Settings."
-        case StudioMLBridgeError.missingResult:
-            "Обработка завершилась без результата. Журнал можно экспортировать в Settings."
-        default: error.localizedDescription
-        }
+        activeWarnings.removeAll()
     }
 
     private func apply(_ update: WorkerJobUpdate, input: URL, version: BeatFileVersion?) {
@@ -255,7 +274,8 @@ final class StemStudio {
                 if warning.code == "source_probe_failed" {
                     inspections[input] = SourceInspection(outcome: .unavailable(warning.message), version: version)
                 }
-                activeWarning = warning.message
+                let detail = "\(warning.code): \(warning.message)"
+                if !activeWarnings.contains(detail) { activeWarnings.append(detail) }
             case .result(.separation(let result)): activeOutput = result
             case .v3Progress, .result(.v3): break
             case .error: break // The bridge throws the terminal worker error.
@@ -303,7 +323,7 @@ struct StemStudioView: View {
         let showsSeparation = model.stemTool == .separation
         let auditionTracks = stem.completed.filter { $0.hasWAVOutput && model.resolve($0.outputFolder) != nil }
         let selectedTrack = auditionTracks.first { $0.id == auditionSelection } ?? auditionTracks.first
-        let auditionDirectory = showsSeparation ? model.resolve(selectedTrack?.outputFolder) : nil
+        let files = showsSeparation ? model.resolve(selectedTrack?.outputFolder).flatMap { selectedTrack?.auditionFiles(in: $0) } : nil
 
         return StudioWorkspace(sidebarLabel: "Разделы Stem & Remake", selection: $model.stemTool) {
             EmptyView()
@@ -316,9 +336,9 @@ struct StemStudioView: View {
         .onChange(of: showsSeparation, initial: true) { _, visible in
             if visible { stem.refreshSourceInspections() }
         }
-        .task(id: auditionDirectory) {
+        .task(id: files) {
             guard !Task.isCancelled else { return }
-            loadAudition(auditionDirectory)
+            loadAudition(files)
         }
         .onChange(of: stem.completed.isEmpty) { _, isEmpty in
             if isEmpty { auditionSelection = nil }
@@ -338,8 +358,10 @@ struct StemStudioView: View {
             onVocalToVoiceAndChoirLab: toVoice,
             onOriginalToMixMatcher: toMatcher,
             onHoverHelp: { source, tip in
-                if let tip { quickHelp?.enter(source, tip: .init(tip.title, tip.advice)) }
-                else { quickHelp?.leave(source) }
+                DispatchQueue.main.async { [quickHelp] in
+                    if let tip { quickHelp?.enter(source, tip: .init(tip.title, tip.advice)) }
+                    else { quickHelp?.leave(source) }
+                }
             }
         )
     }
@@ -475,7 +497,7 @@ struct StemStudioView: View {
             if !stem.completed.isEmpty {
                 resultsSection
             }
-            if stem.completed.contains(where: { $0.output != nil }) {
+            if stem.completed.contains(where: \.hasWAVOutput) {
                 auditionSection(tracks: tracks, selected: selected)
             }
         }
@@ -522,11 +544,10 @@ struct StemStudioView: View {
                 .quickHelp("Показывает формат, частоту или битрейт источника.",
                            "Для MP3 до 192 кбит/с начните с режима «Авто» в Apollo.")
         case .unavailable(let reason):
-            AudioFormatBadge(text: "Формат неизвестен")
-                .quickHelp("Воркер не смог прочитать параметры файла.",
-                           "Проверьте, что файл читается и ffprobe установлен.", detail: reason)
+            StudioIssueView("Формат неизвестен", details: reason)
+                .quickHelp("Не удалось прочитать параметры файла.", "Можно запустить рендер без данных о формате.")
         case nil:
-            let isChecking = model.ssdRoot != nil && (!stem.isBusy || url == stem.active)
+            let isChecking = url == stem.inspectingInput || url == stem.active
             Text(isChecking ? "Проверка формата…" : "Ожидает проверки")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -542,7 +563,7 @@ struct StemStudioView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(completed.input.lastPathComponent).lineLimit(1).truncationMode(.middle)
                         if let notice = completed.notice {
-                            NoticeLabel(notice: notice).lineLimit(2).help(notice.text)
+                            NoticeLabel(notice: notice)
                         }
                     }
                     Spacer()
@@ -550,7 +571,6 @@ struct StemStudioView: View {
                         let directory = model.resolve(completed.outputFolder)
                         Button("Показать в Finder", systemImage: "folder") {
                             guard let directory else { return }
-                            if completed.hasWAVOutput { auditionSelection = completed.id }
                             NSWorkspace.shared.activateFileViewerSelecting([directory])
                         }
                         .disabled(directory == nil)
@@ -590,17 +610,17 @@ struct StemStudioView: View {
         }
     }
 
-    private func loadAudition(_ directory: URL?) {
+    private func loadAudition(_ files: [URL]?) {
         auditionNotice = nil
-        guard let directory else {
+        guard let files else {
             auditionPlayer.unload()
             return
         }
         do {
-            try auditionPlayer.load(directory: directory)
+            try auditionPlayer.load(files: files)
         } catch {
             auditionPlayer.unload()
-            auditionNotice = StudioNotice(text: "Не удалось открыть WAV. \(error.localizedDescription)", isError: true)
+            auditionNotice = StudioNotice(text: "Не удалось открыть WAV для прослушивания.", isError: true, details: error.localizedDescription)
         }
     }
 
@@ -646,8 +666,7 @@ struct StemStudioView: View {
                 } else {
                     Button(stem.queue.count > 1 ? "Запустить очередь" : "Рендер", systemImage: "play.fill", action: model.renderStems)
                         .buttonStyle(.borderedProminent)
-                        .disabled(model.ssdRoot == nil || !stem.canRender || model.vocalMixLab.isBusy ||
-                                  model.isRenderingRemake || model.isCleaningSSDCache)
+                        .disabled(model.ssdRoot == nil || !stem.canRender || model.renderInProgress || model.isCleaningSSDCache)
                         .quickHelp("Запускает последовательный рендер очереди на SSD.",
                                    "Проверьте пресет и сводку. Во время записи в DAW рендер подождёт.")
                 }
@@ -662,7 +681,7 @@ struct StemStudioView: View {
                 phaseLabel.foregroundStyle(.secondary)
             }
             if let error = stem.error {
-                NoticeLabel(notice: StudioNotice(text: error, isError: true)).lineLimit(2).help(error)
+                NoticeLabel(notice: error)
             }
         }
     }
@@ -670,8 +689,8 @@ struct StemStudioView: View {
     private var renderSummary: String {
         guard stem.currentInput != nil else { return "Добавьте аудиофайл, чтобы увидеть этапы рендера." }
         guard let inspection = stem.currentInspection else {
-            return model.ssdRoot == nil ? "Подключите SSD StudioHub для проверки формата."
-                : "Проверяем формат…"
+            if model.ssdRoot == nil { return "Подключите SSD StudioHub для проверки формата." }
+            return stem.currentInput == stem.inspectingInput ? "Проверяем формат…" : "Файл ожидает проверки формата."
         }
         let options = stem.options.effectiveOptions
         let disposition = options.restoration.apollo.disposition(for: inspection.source)

@@ -6,17 +6,21 @@ import SwiftUI
 @MainActor
 public struct MultiStemAuditionView: View {
     private let player: MultiStemAuditionPlayer
+    private let titles: [URL: String]
+    private let willPlay: () -> Void
     @State private var scrubPosition: TimeInterval?
     @State private var playbackError: String?
 
-    public init(player: MultiStemAuditionPlayer) {
+    public init(player: MultiStemAuditionPlayer, titles: [URL: String] = [:], willPlay: @escaping () -> Void = {}) {
         self.player = player
+        self.titles = titles
+        self.willPlay = willPlay
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if player.stems.isEmpty {
-                Text("No WAV stems to audition.")
+                Text("В результате нет WAV для прослушивания.")
                     .foregroundStyle(.secondary)
             } else {
                 transport
@@ -25,9 +29,7 @@ public struct MultiStemAuditionView: View {
                     stemControls(stem)
                 }
                 if let playbackError {
-                    Text(playbackError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    StudioIssueView("Не удалось воспроизвести стемы.", details: playbackError)
                 }
             }
         }
@@ -43,10 +45,15 @@ public struct MultiStemAuditionView: View {
             HStack {
                 Button {
                     perform {
-                        if player.isPlaying { player.pause() } else { try player.play() }
+                        if player.isPlaying {
+                            player.pause()
+                        } else {
+                            willPlay()
+                            try player.play()
+                        }
                     }
                 } label: {
-                    Label(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill")
+                    Label(player.isPlaying ? "Пауза" : "Слушать", systemImage: player.isPlaying ? "pause.fill" : "play.fill")
                         .labelStyle(.iconOnly)
                 }
                 .quickHelp("Запускает или останавливает все стемы на общей шкале.",
@@ -54,7 +61,7 @@ public struct MultiStemAuditionView: View {
                 Text(clock(scrubPosition ?? player.position))
                     .monospacedDigit()
                 Slider(value: seek, in: 0...max(player.duration, .ulpOfOne), onEditingChanged: editingSeek)
-                    .accessibilityLabel("Playback position")
+                    .accessibilityLabel("Позиция воспроизведения")
                     .accessibilityValue(clock(scrubPosition ?? player.position))
                     .quickHelp("Перематывает все партии на одну позицию.",
                                "Найдите переход или атаку и послушайте, как сошлись слои.")
@@ -66,7 +73,7 @@ public struct MultiStemAuditionView: View {
                     .accessibilityHidden(true)
                 Slider(value: Binding(get: { player.volume }, set: { player.setVolume($0) }), in: 0...1)
                     .frame(maxWidth: 140)
-                    .accessibilityLabel("Master volume")
+                    .accessibilityLabel("Общая громкость")
                     .accessibilityValue(percent(player.volume))
                     .quickHelp("Меняет общий уровень предпрослушивания.",
                                "Сравнивайте при одинаковой громкости, прежде чем выбрать лучший рендер.")
@@ -76,23 +83,24 @@ public struct MultiStemAuditionView: View {
     }
 
     private func stemControls(_ stem: MultiStemAuditionPlayer.Stem) -> some View {
-        HStack(spacing: 8) {
-            Text(stem.name)
+        let name = titles[stem.id] ?? stem.name
+        return HStack(spacing: 8) {
+            Text(name)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(stem.id.path(percentEncoded: false))
                 .frame(maxWidth: .infinity, alignment: .leading)
             Toggle("Solo", isOn: Binding(get: { stem.isSoloed }, set: { player.setSolo($0, for: stem.id) }))
-                .accessibilityLabel("Solo \(stem.name)")
+                .accessibilityLabel("Соло · \(name)")
                 .quickHelp("Оставляет слышимыми выбранные соло-партии.", "Проверьте стем отдельно на шум, остатки бита и артефакты.")
             Toggle("Mute", isOn: Binding(get: { stem.isMuted }, set: { player.setMute($0, for: stem.id) }))
-                .accessibilityLabel("Mute \(stem.name)")
+                .accessibilityLabel("Заглушить · \(name)")
                 .quickHelp("Выключает стем в предпрослушивании.", "Уберите одну партию и оцените её вклад в общий звук.")
             Slider(value: Binding(get: { stem.gain }, set: { player.setGain($0, for: stem.id) }), in: 0...1) {
-                Text("Gain")
+                Text("Уровень")
             }
             .frame(maxWidth: 120)
-            .accessibilityLabel("Gain for \(stem.name)")
+            .accessibilityLabel("Громкость · \(stem.name)")
             .accessibilityValue(percent(stem.gain))
             .quickHelp("Меняет уровень одного стема для прослушивания.", "Подстройте баланс перед сведением в Logic.")
         }

@@ -22,7 +22,11 @@ enum TeleprompterHTTP {
             return reply(status: "400 Bad Request")
         }
         guard parts[0] == "GET" else { return reply(status: "405 Method Not Allowed", headers: "Allow: GET\r\n") }
-        guard parts[1] == path else { return reply(status: "404 Not Found") }
+        guard parts[1] == path else {
+            return reply(status: "404 Not Found",
+                         body: Data("Ссылка на телесуфлёр недействительна. Отсканируйте текущий QR-код в Camp Tools на Mac.".utf8),
+                         headers: "Content-Type: text/plain; charset=utf-8\r\n")
+        }
         guard let webSocketPort else { return reply(status: "503 Service Unavailable") }
         let html = template.replacingOccurrences(of: "__STUDIOHUB_SOCKET_PORT__", with: String(webSocketPort))
             .replacingOccurrences(of: "__STUDIOHUB_SOCKET_MAX_MESSAGE_SIZE__", with: String(maximumEditMessageSize))

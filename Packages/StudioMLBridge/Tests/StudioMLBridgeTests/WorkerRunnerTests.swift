@@ -212,6 +212,7 @@ import Testing
     let fixture = try WorkerFixture()
     defer { fixture.remove() }
     let bridge = fixture.bridge(script: #"""
+        printf 'interpreter missing\n' >&2
         printf '%s\n' '{"event":"error","id":null,"message":"SSD setup failed"}'
         exit 1
         """#)
@@ -223,7 +224,7 @@ import Testing
         return
     }
     #expect(event.payload == .error("SSD setup failed"))
-    await #expect(throws: StudioMLBridgeError.workerError("SSD setup failed")) { try await updates.next() }
+    await #expect(throws: StudioMLBridgeError.workerError("SSD setup failed\ninterpreter missing")) { try await updates.next() }
 }
 
 @Test(.timeLimit(.minutes(1))) func v3RequestDeferredByRecordingUsesCurrentLicenseMode() async throws {

@@ -94,7 +94,8 @@ final class StudioAUv3 {
         case .failure(let error):
             references = []
             customIRs = []
-            storeNotice = StudioNotice(text: error.localizedDescription, isError: true)
+            storeNotice = .init(text: "Не удалось прочитать библиотеку референсов AUv3.",
+                                isError: true, details: error.localizedDescription)
         }
     }
 
@@ -134,7 +135,10 @@ final class StudioAUv3 {
                 return StudioNotice(text: "Загружен IR «\(slot.title)». Заново вставьте плагин в Logic.")
             }
         } catch {
-            return StudioNotice(text: error.localizedDescription, isError: true)
+            if let reason = error as? IRImportError {
+                return StudioNotice(text: reason.localizedDescription, isError: true)
+            }
+            return .init(text: "Не удалось импортировать аудио в AUv3.", isError: true, details: error.localizedDescription)
         }
     }
 
@@ -193,6 +197,7 @@ struct AUv3SettingsSection: View {
                 registration
                 Spacer()
                 Button("Обновить статус", systemImage: "arrow.clockwise") {
+                    notice = nil
                     Task { await plugin.refresh() }
                 }
                 .disabled(plugin.isBusy)
@@ -232,8 +237,7 @@ struct AUv3SettingsSection: View {
                 .quickHelp("Загружает WAV-отклик в выбранный профиль Meter.",
                            "Возьмите моно или стерео WAV до 250 мс и заново вставьте Meter в Logic.")
             if plugin.isImporting { ProgressView("Импорт аудио…").controlSize(.small) }
-            if let notice = plugin.storeNotice { NoticeLabel(notice: notice) }
-            if let notice { NoticeLabel(notice: notice) }
+            if let current = notice ?? plugin.storeNotice { NoticeLabel(notice: current) }
         }
         .task(id: plugin.isImporting) {
             if !plugin.isImporting { await plugin.refresh() }
@@ -243,8 +247,9 @@ struct AUv3SettingsSection: View {
             case .success(let url):
                 let target = target
                 Task { notice = await plugin.importAudio(url, as: target) }
+            case .failure(let error as CocoaError) where error.code == .userCancelled: break
             case .failure(let error):
-                notice = StudioNotice(text: error.localizedDescription, isError: true)
+                notice = .init(text: "Не удалось открыть выбранный файл.", isError: true, details: error.localizedDescription)
             }
         }
     }

@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import Testing
@@ -75,6 +76,34 @@ import Testing
     #expect(player.activeChipID == nil)
     #expect(player.errorMessage != nil)
     #expect(!engine.isRunning)
+}
+
+@MainActor
+@Test func closingTheFloatingPaletteStopsItsPreviewAndItCanReopen() throws {
+    _ = NSApplication.shared
+    let manifest = try loadManifestFixture()
+    let model = RemakeViewModel(manifest: manifest) { _, _ in manifest }
+    let directory = try makeAuditionDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("Preview.wav")
+    try writeWAV(to: url)
+    let (engine, _) = try makeOfflineEngine()
+    let player = RemakeChipAuditionPlayer(engine: engine)
+    let palette = RemakeFloatingPaletteController()
+    defer { palette.close() }
+
+    palette.show(viewModel: model, auditionPlayer: player)
+    let panel = try #require(NSApplication.shared.windows.first { $0.delegate === palette })
+    #expect(palette.isVisible)
+    player.toggle(auditionChip(url, role: .vocalBar1, category: .audioGuide))
+    #expect(engine.isRunning)
+    panel.performClose(nil)
+    #expect(!palette.isVisible)
+    #expect(player.activeChipID == nil)
+    #expect(!engine.isRunning)
+
+    palette.show(viewModel: model, auditionPlayer: player)
+    #expect(palette.isVisible)
 }
 
 private func makeAuditionDirectory() throws -> URL {

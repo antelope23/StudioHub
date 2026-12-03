@@ -25,8 +25,17 @@ public final class MultiStemAuditionPlayer {
         let file: AVAudioFile
         let node = AVAudioPlayerNode()
 
+        let frames: Range<AVAudioFramePosition>
         var sampleRate: Double { file.processingFormat.sampleRate }
-        var duration: TimeInterval { Double(file.length) / sampleRate }
+        var duration: TimeInterval { Double(frames.count) / sampleRate }
+
+        init(_ url: URL, frames: Range<AVAudioFramePosition>? = nil) throws {
+            file = try AVAudioFile(forReading: url)
+            self.frames = frames ?? 0..<file.length
+            guard !self.frames.isEmpty, self.frames.lowerBound >= 0, self.frames.upperBound <= file.length else {
+                throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: url])
+            }
+        }
     }
 
     private let engine: AVAudioEngine
@@ -52,17 +61,23 @@ public final class MultiStemAuditionPlayer {
 
     /// Loads specific layers from an artifact list, without also playing a combined mix.
     public func load(files: [URL]) throws {
-        let nextTracks = try files.map { url in
-            let file = try AVAudioFile(forReading: url)
-            guard file.length > 0 else {
-                throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: url])
-            }
-            return Track(file: file)
-        }
+        let tracks = try files.map { try Track($0) }
+        install(tracks, clock: tracks.max { $0.duration < $1.duration })
+    }
 
+    /// The processed file defines the timeline. Both takes start together and
+    /// switching the audible node never reschedules audio or moves the playhead.
+    public func loadComparison(original: URL, result: URL, originalFrames: Range<AVAudioFramePosition>? = nil) throws {
+        let processed = try Track(result)
+        let source = try Track(original, frames: originalFrames)
+        install([source, processed], clock: processed)
+        soloOnly(result)
+    }
+
+    private func install(_ nextTracks: [Track], clock: Track?) {
         unload()
         tracks = nextTracks
-        clockTrack = tracks.max { $0.duration < $1.duration }
+        clockTrack = clock
         duration = clockTrack?.duration ?? 0
         for track in tracks {
             engine.attach(track.node)
@@ -116,6 +131,12 @@ public final class MultiStemAuditionPlayer {
         updateStem(id) { $0.isSoloed = isSoloed }
     }
 
+    public func soloOnly(_ id: Stem.ID) {
+        guard stems.contains(where: { $0.id == id }) else { return }
+        for index in stems.indices { stems[index].isSoloed = stems[index].id == id }
+        applyLevels()
+    }
+
     public func setMute(_ isMuted: Bool, for id: Stem.ID) {
         updateStem(id) { $0.isMuted = isMuted }
     }
@@ -135,6 +156,10 @@ public final class MultiStemAuditionPlayer {
     private func updateStem(_ id: Stem.ID, update: (inout Stem) -> Void) {
         guard let index = stems.firstIndex(where: { $0.id == id }) else { return }
         update(&stems[index])
+        applyLevels()
+    }
+
+    private func applyLevels() {
         let hasSolo = stems.contains(where: \.isSoloed)
         for (stem, track) in zip(stems, tracks) {
             let audible = !stem.isMuted && (!hasSolo || stem.isSoloed)
@@ -146,10 +171,12 @@ public final class MultiStemAuditionPlayer {
         var scheduled: [AVAudioPlayerNode] = []
         for track in tracks {
             guard position < track.duration else { continue }
-            let length = track.file.length
-            let nearestFrame = AVAudioFramePosition((position * track.sampleRate).rounded())
-            let frame = min(length - 1, nearestFrame)
-            if track.node === clockTrack?.node { playbackOrigin = Double(frame) / track.sampleRate }
+            let length = track.frames.upperBound
+            let offset = AVAudioFramePosition((position * track.sampleRate).rounded())
+            let frame = min(length - 1, track.frames.lowerBound + offset)
+            if track.node === clockTrack?.node {
+                playbackOrigin = Double(frame - track.frames.lowerBound) / track.sampleRate
+            }
 
             var next = frame
             while next < length {
@@ -191,7 +218,9 @@ public final class MultiStemAuditionPlayer {
             clearSchedule()
             return
         }
+        // Before the first render quantum the node may return an empty timestamp.
         guard let renderTime = node.lastRenderTime,
+              renderTime.isSampleTimeValid || renderTime.isHostTimeValid,
               let playerTime = node.playerTime(forNodeTime: renderTime),
               playerTime.isSampleTimeValid, playerTime.sampleRate > 0 else { return }
 
