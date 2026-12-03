@@ -54,12 +54,21 @@ def _cut(audio, onset, next_onset, shortest, longest):
     if stop <= peak + round(0.012 * rate):
         return None
     data = _read(audio, start, stop)
+    envelope = np.max(np.abs(data), axis=1)
+    maximum = float(envelope.max())
+    if maximum <= 0:
+        return None
+    if stop < peak + shortest * rate and np.mean(envelope[-max(1, round(0.005 * rate)):]) > 0.1 * maximum:
+        # The next hit would cut through this one's body. Try a more isolated hit.
+        return None
     mono = _strong_channel(data)
     crossings = _crossings(mono)
-    pre_roll = crossings[crossings <= peak - start - round(0.005 * rate)]
+    # An RMS onset can land on the loud body, several ms after a short
+    # transient in either channel. Leave space for the fade before that attack.
+    active = np.flatnonzero(envelope >= maximum * 0.013)
+    earliest = min(peak - start, int(active[0]))
+    pre_roll = crossings[crossings <= earliest - round(0.002 * rate)]
     left = int(pre_roll[-1]) if len(pre_roll) else 0
-    maximum = float(np.max(np.abs(mono)))
-    active = np.flatnonzero(np.abs(mono) >= maximum * 0.013)
     tail = min(len(data) - 1, max(peak - start + round(shortest * rate),
                                  int(active[-1]) + round(0.007 * rate)))
     ends = crossings[(crossings >= tail - round(0.012 * rate)) & (crossings <= tail + round(0.012 * rate))]
@@ -69,7 +78,13 @@ def _cut(audio, onset, next_onset, shortest, longest):
         return None
     fade_in = min(len(hit) // 4, max(2, round(0.0015 * rate)))
     fade_out = min(len(hit) // 3, max(2, round(0.009 * rate)))
-    hit[:fade_in] *= np.linspace(0, 1, fade_in, dtype=np.float32)[:, None]
+    if earliest - left < fade_in:
+        # A hit at the file boundary may have no pre-roll. Insert the ramp
+        # before its first sample so the attack retains its original amplitude.
+        ramp = np.linspace(0, 1, fade_in, endpoint=False, dtype=np.float32)[:, None]
+        hit = np.concatenate((ramp * hit[:1], hit))
+    else:
+        hit[:fade_in] *= np.linspace(0, 1, fade_in, dtype=np.float32)[:, None]
     hit[-fade_out:] *= np.cos(np.linspace(0, np.pi / 2, fade_out, dtype=np.float32))[:, None] ** 2
     hit[-1] = 0
     return hit
@@ -124,9 +139,15 @@ def extract_oneshots(stems, hits, directory, check=lambda: None):
                     continue
                 start = max(0, round((onset - 0.005) * rate))
                 stop = min(source.frames, round((onset + 0.055) * rate))
-                target_power = _power(source, start, stop)
+                attack = _read(source, start, stop)
+                if not attack.size:
+                    continue
+                target_power = float(np.mean(attack * attack))
+                mono_power = float(np.mean(attack.mean(axis=1) ** 2))
+                pre_power = _power(source, max(0, start - round(0.035 * rate)), start)
                 leak = sum(_power(neighbor, start, stop) for role, neighbor in audio.items() if role != stem)
                 score = target_power / (leak + 0.0025 * peak**2)
+                score *= mono_power / max(target_power + 4 * pre_power, 1e-12)
                 candidates.append((score, index))
             count = 0
             for _, index in sorted(candidates, key=lambda pair: (-pair[0], pair[1])):
@@ -136,6 +157,10 @@ def extract_oneshots(stems, hits, directory, check=lambda: None):
                 samples = _cut(source, onset, last_allowed, shortest, longest)
                 if samples is None or not np.any(samples):
                     continue
+                # If stereo fold-down loses over 12 dB, preserve the stronger
+                # original channel as dual mono. Leave ordinary stereo intact.
+                if np.mean(samples.mean(axis=1) ** 2) < 10 ** (-12 / 10) * np.mean(samples * samples):
+                    samples = np.repeat(_strong_channel(samples)[:, None], samples.shape[1], axis=1)
                 if rate != GUIDE_RATE:
                     samples = soxr.resample(samples, rate, GUIDE_RATE, quality="HQ")
                 samples[[0, -1]] = 0

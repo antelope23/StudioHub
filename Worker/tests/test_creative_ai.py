@@ -234,7 +234,8 @@ def test_sam_hann_overlap_and_final_padding(job, seconds, padded):
     sam_audio.separate_file(source, *files, predictor, lambda: None, lambda *counts: progress.append(counts))
     target, residual = (sf.read(file, dtype="float32", always_2d=True)[0] for file in files)
     assert target.shape == residual.shape == (int(seconds * rate), 2)
-    np.testing.assert_allclose(target + residual, 1, atol=1e-7)
+    original, _ = sf.read(source, dtype="float32", always_2d=True)
+    np.testing.assert_allclose(target + residual, original, atol=1e-7)
     assert np.all(target[0] == np.float32(0.1))
     assert np.all(target[-1] == np.float32(len(seen) / 10))
     assert progress == [(index + 1, len(seen)) for index in range(len(seen))]
@@ -242,6 +243,26 @@ def test_sam_hann_overlap_and_final_padding(job, seconds, padded):
     if len(seen) > 1:
         midpoint = 8 * rate + (overlap - 1) // 2
         assert target[midpoint, 0] == pytest.approx(0.15, abs=1e-5)
+
+
+def test_sam_overloading_estimates_reconstruct_normalized_stereo_without_clipping(job):
+    import soxr
+
+    rate = 48_000
+    phase = np.arange(rate, dtype=np.float32) * np.float32(2 * np.pi * 160 / rate)
+    original = np.column_stack((0.82 * np.sin(phase), 0.94 * np.cos(phase))).astype(np.float32)
+    source = job.ssd_root / "hot-input.wav"
+    sf.write(source, original, rate, subtype="FLOAT")
+    target_path, residual_path = [job.work_dir / name for name in ("target.wav", "residual.wav")]
+    def predictor(block):
+        return -1.5 * block, np.zeros_like(block)
+
+    sam_audio.separate_file(source, target_path, residual_path, predictor, lambda: None, lambda *_: None)
+    target, residual = [sf.read(p, dtype="float32", always_2d=True)[0] for p in (target_path, residual_path)]
+    np.testing.assert_allclose(target + residual, original, atol=1e-7)
+    for stem in (target, residual):
+        assert np.max(np.abs(stem)) < 1
+        assert np.max(np.abs(soxr.resample(stem, rate, 4 * rate))) < 1
 
 
 def test_sam_remove_prompts_returns_both_wavs_and_picks_residual(job, monkeypatch):
@@ -440,3 +461,19 @@ def test_catalog_records_revisions_and_weight_licenses():
         assert entry["license"] and entry["license_source"]
         assert len(entry["revision"]) == 40
         assert all(len(checksum) == 64 for checksum in entry["weights"].values())
+
+
+def test_supervising_creative_stage_clears_resident_accelerators_at_soft_limit(job, monkeypatch):
+    from studio_worker.creative_ai.runtime import child_environment, run_child
+
+    gc_calls, mlx_clear, mps_clear = Mock(), Mock(), Mock()
+    monkeypatch.setitem(sys.modules, "mlx.core", SimpleNamespace(clear_cache=mlx_clear))
+    monkeypatch.setitem(sys.modules, "torch.mps", SimpleNamespace(is_available=lambda: True, empty_cache=mps_clear))
+    monkeypatch.setattr(memory.gc, "collect", gc_calls)
+    monkeypatch.setattr(memory, "physical_bytes", lambda: memory.MODEL_MEMORY_TARGET)
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    run_child([sys.executable, "-c", "pass"], cwd=job.work_dir, env=child_environment(job.ssd_root),
+              ctx=job, on_line=lambda _: None)
+    gc_calls.assert_called()
+    mlx_clear.assert_called()
+    mps_clear.assert_called()

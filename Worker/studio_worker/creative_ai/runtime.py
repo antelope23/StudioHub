@@ -13,7 +13,8 @@ from time import monotonic, sleep
 
 from ..storage import SSD
 from ..release3.contracts import V3Artifact
-from ..release3.runtime import MPS_WATERMARKS, StageMemory, is_allocation_failure
+from ..release3.runtime import MPS_WATERMARKS, is_allocation_failure
+from ..vocal_align.runtime import stage_memory
 
 
 WORKER_ROOT = Path(__file__).resolve().parents[2]
@@ -117,7 +118,7 @@ def _reap(process):
 def run_child(argv, *, cwd, env, ctx, on_line, native_logs=False):
     ssd = SSD(ctx.ssd_root)
     cwd = ssd_path(ssd, cwd)
-    memory = StageMemory(CreativeError)
+    memory = stage_memory(CreativeError)
     ctx.check_cancelled()
     memory.check(force=True)
     with subprocess.Popen(

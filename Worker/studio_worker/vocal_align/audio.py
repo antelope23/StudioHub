@@ -60,3 +60,33 @@ def centered_read(audio: sf.SoundFile, start: int, end: int, *, lower=0, upper=N
         audio.seek(first)
         audio.read(last - first, out=result[first - start:last - start])
     return result
+
+
+def protect_delivery_peak(path: Path, check_cancelled) -> None:
+    """Attenuate actual overloads with a single stereo-linked gain after resampling."""
+    import soxr
+
+    with sf.SoundFile(path, "r+") as audio:
+        meter = soxr.ResampleStream(audio.samplerate, 4 * audio.samplerate, audio.channels,
+                                    dtype="float32", quality="HQ")
+        peak = 0.0
+        for block in audio.blocks(blocksize=BLOCK, dtype="float32", always_2d=True):
+            check_cancelled()
+            check_memory()
+            oversampled = meter.resample_chunk(block, last=audio.tell() == audio.frames)
+            for samples in (block, oversampled):
+                maximum = np.max(np.abs(samples), initial=0.0)
+                if not np.isfinite(maximum):
+                    raise AlignmentError("stage_failed", "Delivered vocal contains nonfinite samples.")
+                peak = max(peak, float(maximum))
+        if peak <= 1.0:
+            return
+        gain = 10 ** (-0.1 / 20) / peak
+        audio.seek(0)
+        while audio.tell() < audio.frames:
+            check_cancelled()
+            check_memory()
+            start = audio.tell()
+            block = audio.read(BLOCK, dtype="float32", always_2d=True)
+            audio.seek(start)
+            audio.write(block * gain)

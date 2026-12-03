@@ -20,7 +20,7 @@ result = match_wavs(
 
 Run with `Worker` on `PYTHONPATH` and the SSD virtual environment. The output directory must be new. The Release 3 adapter is `studio_worker.mix_matcher.run`. It uses the Worker context for the model stage, progress, cancellation, and artifact publication. When the SSD provides `bin/studio-preset-render-cli`, `match_wavs` verifies through that renderer. The Release 3 adapter requires it. Standalone analysis without it sets `reference_verified=False` and uses the local DSP preview. The App Group owner publishes the JSON into `vocal_presets/` or `presets/` according to scope.
 
-The vocal fitter uses 160 proposals by default. Its Gaussian prior comes from four original studio starting points covering dry rap, dense lead, melodic lead, and roomy doubles. It scores multi-resolution STFT and loudness together with envelope, echo and stereo features. The preview carries reverb and delay tails.
+The vocal fitter uses 160 proposals by default. Its Gaussian prior comes from four original studio starting points covering dry rap, dense lead, melodic lead, and roomy doubles. It scores multi-resolution STFT and loudness together with envelope, echo and stereo features. Both previews preserve the excerpt frame count by default. When a vocal effect extends past the excerpt, the last 2 ms fade to zero. Set `include_tail=True` in Python or `"include_tail": true` in the worker options to export the natural decay. Gain calibration checks the full vocal render and the published preview against a −1 dBTP ceiling. The report retains the full render's peak and the integrated loudness over the source interval.
 
 The mix fitter uses 120 proposals by default. It searches 46 controls across EQ, saturation, LR4 three-band dynamics, makeup gain, M/S width, and a stereo-linked 4× true-peak limiter. The sub-bass shelf has `Q ≤ 0.7071`, bell centers start at 120 Hz, and the summed EQ response stays within ±3 dB with a slope limit of 4 dB per octave over 20–100 Hz. AFx-Rep refines the search alongside the multiresolution STFT and BS.1770-4 integrated LUFS. Output measurements compare the aligned input-duration frames and report true peak including the tail.
 
@@ -34,7 +34,8 @@ The full mix controls are available on `result.fit.mastering_controls`. Preset v
 - The vocal pipeline follows the DiffVox architecture and Gaussian-prior method with original DSP and studio profiles. Its implementation has no learned vocal weights. [DiffVox](https://github.com/SonyResearch/diffvox), [Gaussian-prior paper](https://arxiv.org/abs/2505.11315)
 
 The matcher reclaims caches from 7 GB of live physical footprint. Its watchdog
-stops the stage on critical macOS pressure or footprint above 8.5 GB for at least
+samples during long fitting kernels and stops the fit at its next cancellation
+check on critical macOS pressure or footprint above 8.5 GB for at least
 300 ms. The AFx-Rep front end uses FP32 STFT and Mel on CPU, with 10-second
 windows and two seconds of overlap. It runs the encoder on MPS by default.
 Use a dedicated process for MPS matching because its allocator settings apply

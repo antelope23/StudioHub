@@ -87,6 +87,7 @@ def test_rigid_shift_removes_45_ms(tmp_path):
     assert rigid_shift(reference[::240], np.r_[np.zeros(9), reference[::240]][:720]) == 9
     warp = align_pair(lead, backing)
     assert_landmarks(warp, LEAD, delayed)
+    assert warp[-1].dst_sec == sf.info(lead).duration
 
 
 def test_pyramid_aligns_nonlinear_harmony_within_five_ms(tmp_path):
@@ -503,3 +504,83 @@ def test_batch_does_not_leave_the_first_render_if_the_second_fails(tmp_path):
     with pytest.raises(ValueError, match="nonfinite"):
         run(request, ctx)
     assert not list(work.iterdir())
+
+
+@pytest.mark.parametrize("late_import", [False, True])
+def test_warning_at_seven_gb_releases_resident_model_caches(monkeypatch, late_import):
+    from studio_worker.release3 import runtime as memory
+    from studio_worker.vocal_align.runtime import check_memory, memory_scope
+
+    calls = []
+    def load_backends():
+        monkeypatch.setitem(sys.modules, "mlx.core", SimpleNamespace(clear_cache=lambda: calls.append("mlx")))
+        monkeypatch.setitem(sys.modules, "torch.mps", SimpleNamespace(
+            is_available=lambda: True, empty_cache=lambda: calls.append("mps")))
+
+    monkeypatch.delitem(sys.modules, "mlx.core", raising=False)
+    monkeypatch.delitem(sys.modules, "torch.mps", raising=False)
+    if not late_import:
+        load_backends()
+    monkeypatch.setattr(memory.gc, "collect", lambda: calls.append("gc"))
+    monkeypatch.setattr(memory, "physical_bytes", lambda: 7_000_000_000)
+    monkeypatch.setattr(memory, "pressure", lambda: 2)
+    with memory_scope():
+        if late_import:
+            load_backends()
+        check_memory()
+    assert calls == ["gc", "mlx", "mps"]
+
+
+def test_v3_resampled_delivery_preserves_stereo_balance_without_overload(tmp_path):
+    import soxr
+    from studio_worker.vocal_align import run
+
+    source = tmp_path / "near-full-scale.wav"
+    samples = np.where(np.sin(np.arange(88_200) * (2 * np.pi * 440 / 44_100)) > 0, 0.98, -0.98)
+    sf.write(source, np.column_stack((samples, 0.5 * samples)), 44_100, subtype="FLOAT")
+    ctx = SimpleNamespace(ssd_root=tmp_path, work_dir=tmp_path, emit=lambda _: None, check_cancelled=lambda: None)
+    request = SimpleNamespace(input=source, options={"reference": str(source), "tightness": 0})
+    aligned, _ = run(request, ctx)
+    audio, rate = sf.read(aligned.path, dtype="float32")
+    assert audio.shape == (96_000, 2)
+    assert np.abs(audio).max() < 1
+    assert np.abs(soxr.resample(audio, rate, 4 * rate)).max() < 1
+    np.testing.assert_allclose(audio[:, 1], 0.5 * audio[:, 0], atol=1e-6)
+
+
+def test_mismatched_mms_lyrics_cannot_move_an_already_aligned_take(tmp_path):
+    from studio_worker.vocal_align.alignment import Settings, ctc_map
+    from studio_worker.vocal_align.audio import resample_wav
+    from studio_worker.vocal_align.features import extract
+    from studio_worker.vocal_align.phonemes import Phone
+
+    path, prepared = tmp_path / "vocal.wav", tmp_path / "16k.wav"
+    samples = take(path, LEAD)
+    resample_wav(path, prepared, 16_000, lambda: None, mono=True)
+    acoustic = extract(prepared, lambda: None)
+    lead = [Phone(a, b, "а", "vowel") for a, b in LEAD]
+    mistranscribed = [Phone(a + 0.1, b + 0.1, "а", "vowel") for a, b in LEAD]
+    warp, warning = ctc_map(lead, mistranscribed, acoustic, acoustic, RATE, len(samples),
+                            Settings(), lambda: None, preserve_duration=True)
+    src, dst = warp.frames(RATE, len(samples))
+    assert warning is not None
+    np.testing.assert_array_equal(src, dst)
+
+
+def test_mms_shift_uses_trailing_room_tone_to_keep_equal_clip_endpoints(tmp_path):
+    from studio_worker.vocal_align.alignment import Settings, lyrics_map
+    from studio_worker.vocal_align.audio import resample_wav
+    from studio_worker.vocal_align.features import extract
+    from studio_worker.vocal_align.phonemes import Phone
+
+    delayed = [(a + 0.08, b + 0.08) for a, b in LEAD]
+    source, prepared = tmp_path / "take.wav", tmp_path / "acoustic.wav"
+    samples = take(source, delayed)
+    resample_wav(source, prepared, 16_000, lambda: None, mono=True)
+    acoustic = extract(prepared, lambda: None)
+    def phones(timing):
+        return [Phone(a, b, "а", "vowel") for a, b in timing] + [Phone(timing[-1][1], 3.6, "SP", "breath")]
+    warp = lyrics_map(phones(LEAD), phones(delayed), RATE, len(samples), Settings(),
+                      stationary_vowels=True, features=acoustic, preserve_duration=True)
+    assert_landmarks(warp, LEAD, delayed)
+    assert warp[-1].dst_sec == 3.6

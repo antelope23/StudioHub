@@ -6,7 +6,8 @@ import sys
 import traceback
 from pathlib import Path
 
-from ..release3.runtime import StageMemory, clear_model_caches, is_allocation_failure, stage_footprint
+from ..release3.runtime import clear_model_caches, is_allocation_failure, stage_footprint
+from ..vocal_align.runtime import stage_memory
 from ..storage import SSD
 from .assets import model_assets
 from .runtime import CreativeError, ssd_path
@@ -28,7 +29,7 @@ def run(stage, model, job, send):
     mx.set_cache_limit(0)
     mx.reset_peak_memory()
     parent = os.getppid()
-    memory = StageMemory(CreativeError, mx=mx)
+    memory = stage_memory(CreativeError)
 
     def check(force=False):
         ssd_path(ssd, payload["scratch"])

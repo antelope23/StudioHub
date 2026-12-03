@@ -296,3 +296,93 @@ def stretch_guide(cli, source, output, mapping, run):
         target_frames[-1], GUIDE_RATE, info.channels, "FLOAT",
     ):
         raise ValueError("studio-stretch-cli returned an invalid guide.")
+
+
+def reconcile_guides(mix_path, vocal_path, backing_path, check):
+    """Reconstruct phase-incoherent estimates against the selected original mix."""
+    from scipy.fft import irfft, rfft
+
+    with sf.SoundFile(mix_path) as mix, sf.SoundFile(vocal_path, "r+") as voice, sf.SoundFile(backing_path, "r+") as backing:
+        streams = (mix, voice, backing)
+        if any((s.frames, s.channels, s.samplerate) != (mix.frames, mix.channels, GUIDE_RATE) for s in streams):
+            raise ValueError("Source and guide stems must share the same 48 kHz timeline.")
+        cross = np.zeros(mix.channels)
+        original_power = np.zeros_like(cross)
+        estimate_power = np.zeros_like(cross)
+        for original in mix.blocks(blocksize=BLOCK_FRAMES, dtype="float32", always_2d=True):
+            check()
+            estimate = voice.read(len(original), dtype="float32", always_2d=True)
+            estimate += backing.read(len(original), dtype="float32", always_2d=True)
+            cross += np.sum(estimate * original, axis=0, dtype=np.float64)
+            original_power += np.sum(original * original, axis=0, dtype=np.float64)
+            estimate_power += np.sum(estimate * estimate, axis=0, dtype=np.float64)
+        residual = original_power + estimate_power - 2 * cross
+        incoherent = (cross < 0.95 * np.sqrt(original_power * estimate_power)) | (original_power == 0) | (estimate_power == 0)
+        if not np.any(incoherent & (residual > 0.01 * original_power)):
+            return
+
+        # A sine window with 50% overlap has unit squared-window overlap.
+        # Each batch has one hop of context on both sides. Retain the original
+        # left context before overwriting either estimate in place.
+        hop = 1024
+        window = np.sin(np.pi * (np.arange(2 * hop) + 0.5) / (2 * hop)).astype("float32")
+        previous = [np.zeros((hop, mix.channels), dtype="float32") for _ in streams]
+        for start in range(0, mix.frames, 64 * hop):
+            check()
+            count = min(64 * hop, mix.frames - start)
+            block_size = math.ceil(count / hop) * hop
+            spectra = []
+            for index, stream in enumerate(streams):
+                stream.seek(start)
+                data = stream.read(block_size + hop, dtype="float32", always_2d=True)
+                padded = np.zeros((block_size + 2 * hop, mix.channels), dtype="float32")
+                padded[:hop] = previous[index]
+                padded[hop:hop + len(data)] = data
+                previous[index] = padded[block_size:block_size + hop].copy()
+                frames = np.lib.stride_tricks.sliding_window_view(padded, 2 * hop, axis=0)[::hop]
+                spectra.append(rfft(frames * window, axis=-1))
+                if index == 0:
+                    original = data[:count]
+            music, vocals, instrumental = spectra
+            vocal_power = (np.abs(vocals) ** 2).sum(axis=1, keepdims=True)
+            total = vocal_power + (np.abs(instrumental) ** 2).sum(axis=1, keepdims=True)
+            # One soft mask for both channels preserves the original stereo
+            # image. Unidentified bins remain in the accompaniment.
+            mask = vocal_power / np.maximum(total, 1e-20)
+            separated = irfft(music * mask, axis=-1) * window
+            joined = separated[:-1, :, hop:] + separated[1:, :, :hop]
+            vocal = joined.transpose(0, 2, 1).reshape(-1, mix.channels)[:count]
+            voice.seek(start)
+            voice.write(vocal)
+            backing.seek(start)
+            backing.write(original - vocal)
+
+
+def protect_guide_levels(pairs, check):
+    """Keep both stems and their summed playback within headroom using one gain."""
+    peak = 0.0
+    for vocal, instrumental in pairs:
+        with sf.SoundFile(vocal) as voice, sf.SoundFile(instrumental) as backing:
+            if (voice.frames, voice.channels) != (backing.frames, backing.channels):
+                raise ValueError("Guide stems have different lengths or channel counts.")
+            for block in voice.blocks(blocksize=BLOCK_FRAMES, dtype="float32", always_2d=True):
+                check()
+                other = backing.read(len(block), dtype="float32", always_2d=True)
+                for signal in (block, other, block + other):
+                    level = float(np.max(np.abs(signal)))
+                    if not math.isfinite(level):
+                        raise ValueError("Non-finite samples in the rendered guides.")
+                    peak = max(peak, level)
+    ceiling = 10 ** (-1 / 20)
+    if peak <= ceiling:
+        return
+    gain = ceiling / peak
+    for pair in pairs:
+        for path in pair:
+            with sf.SoundFile(path, "r+") as stream:
+                while stream.tell() < stream.frames:
+                    check()
+                    start = stream.tell()
+                    block = stream.read(BLOCK_FRAMES, dtype="float32", always_2d=True)
+                    stream.seek(start)
+                    stream.write(block * gain)

@@ -121,7 +121,7 @@ def _step(milliseconds, rate):
     return -np.expm1(-1000 / (milliseconds * rate))
 
 
-@njit(cache=False)
+@njit(cache=False, nogil=True)
 def _follow(values, attack, release, slow_release, state=0.0):
     result = np.empty_like(values)
     for frame in range(len(values)):
@@ -181,7 +181,7 @@ def _image(audio, rate, settings):
     return np.stack((mid + side, mid - side), axis=1)
 
 
-@njit(cache=False)
+@njit(cache=False, nogil=True)
 def _fdn(audio, lengths, feedback, damping, predelay):
     state = np.zeros((4, max(lengths)), dtype=np.float32)
     heads = np.zeros(4, dtype=np.int64)
@@ -218,7 +218,7 @@ def _reverb(audio, rate, settings):
     return audio * (1 - fraction) + wet * fraction
 
 
-@njit(cache=False)
+@njit(cache=False, nogil=True)
 def _ping_pong(audio, delay, feedback, hp, lp):
     out = np.zeros_like(audio)
     ring = np.zeros((delay, audio.shape[1]), dtype=np.float32)
@@ -356,7 +356,7 @@ _TP_FIR = np.concatenate((_TP_HALF, _TP_HALF[::-1, ::-1]))
 _TP_BOUND = np.abs(_TP_FIR).sum(axis=1).max()
 
 
-@njit(cache=False)
+@njit(cache=False, nogil=True)
 def _true_peak_frames(audio, phases):
     frames, channels = audio.shape
     peaks = np.zeros(frames, dtype=np.float32)
@@ -382,7 +382,7 @@ def true_peak_dbtp(audio):
     return float(20 * np.log10(peak)) if peak > 0 else -np.inf
 
 
-@njit(cache=False)
+@njit(cache=False, nogil=True)
 def _limiter_recovery(needed, release):
     gain = 1.0
     for frame in range(len(needed)):

@@ -7,7 +7,7 @@ import sys
 import tempfile
 from contextlib import nullcontext, suppress
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 import soundfile as sf
@@ -15,18 +15,21 @@ import soundfile as sf
 from ..audio import SAMPLE_RATE, combine
 from ..drum_to_midi import _hits
 from ..models import Artifact, ModelCatalog
-from ..release3.runtime import StageMemory
+from ..vocal_align.runtime import stage_memory
 from ..storage import SSD
 from ..suno_rescue.macos import supervise
 from ..vocal_align.warp import sample_frame
-from .beat_analysis import refine_attack
-from .grid_lock import GUIDE_RATE, parse_segments, select_grid, stretch_guide, trim_audio
+from .beat_analysis import reconcile_pulses, refine_attack, short_accelerations
+from .grid_lock import (
+    GUIDE_RATE, parse_segments, protect_guide_levels, reconcile_guides, select_grid, stretch_guide, trim_audio,
+)
 from .midi_extract import (
     PARTS, TimedNote, bass_part, drum_hits, drum_parts, harmonic_parts, key_from_notes, key_label, write_midi,
 )
 from .oneshots import extract_oneshots
 from .runtime import RemakeError, StageRunner, daw_input_active
 from .stem_cache import StemCache, source_digest
+from .transcription import recover_bass
 
 
 CATALOG = Path(__file__).resolve().parents[2] / "presets/models_daw_remake.json"
@@ -194,13 +197,17 @@ def _grid(runner, mix, work, options, duration, *, stems=None, emit):
             sections = sections or analysis.get("segments", [])
 
     need_track = not beats
+    verify_pulse = (stems is not None and not options["beats"] and not options["downbeats"]
+                    and origin is None and options["bpm"] is None and downbeats and short_accelerations(beats))
     energy = ()
-    if need_track or (scope == "hook_loop" and start is None):
+    if need_track or verify_pulse or (scope == "hook_loop" and start is None):
         result = work / "beats.json"
-        runner.stage("beat_grid", {"source": str(mix), "output": str(result), "track": need_track,
+        runner.stage("beat_grid", {"source": str(mix), "output": str(result), "track": bool(need_track or verify_pulse),
                                   "bpm": options["bpm"], "beat_offset": options["beat_offset"]}, work)
         analysis = json.loads(result.read_text(encoding="utf-8"))
         beats = beats or analysis["beats"]
+        if verify_pulse:
+            beats, downbeats = reconcile_pulses(beats, downbeats, analysis["beats"])
         if not downbeats:
             downbeats = analysis["downbeats"]
         energy = analysis["energy"]
@@ -212,7 +219,7 @@ def _grid(runner, mix, work, options, duration, *, stems=None, emit):
                        **{name: options[name] for name in ("bpm", "bpm_step", "bars", "beat_offset")})
 
 
-def _guides(runner, grid, clips, work, output):
+def _guides(runner, grid, clips, mix, work, output):
     instrumental = combine([(clips[part], 1) for part in ("bass", "drums", "other")], work / "instrumental.wav")
     raw = {"vocal": output / "vocal_logic_raw_bar1.wav",
            "instrumental": output / "instrumental_logic_raw_bar1.wav"}
@@ -220,10 +227,18 @@ def _guides(runner, grid, clips, work, output):
     cli = runner.ssd.path("bin/studio-stretch-cli")
     for part, source in (("vocal", clips["vocals"]), ("instrumental", instrumental)):
         trim_audio(source, raw[part], 0, sf.info(source).duration, rate=GUIDE_RATE, check=runner.check)
-        mapping = work / f"{part}-warp.json"
-        grid.warp_map(sf.info(raw[part]).frames).write(mapping)
-        stretch_guide(cli, raw[part], locked[part], mapping,
+    original = work / "selected-mix-48k.wav"
+    trim_audio(mix, original, grid.start_sec, grid.end_sec, rate=GUIDE_RATE, check=runner.check)
+    reconcile_guides(original, raw["vocal"], raw["instrumental"], runner.check)
+    mapping = work / "guide-warp.json"
+    grid.warp_map(sf.info(original).frames).write(mapping)
+    locked_mix = work / "selected-mix-locked.wav"
+    for source, destination in ((raw["vocal"], locked["vocal"]), (raw["instrumental"], locked["instrumental"]),
+                                (original, locked_mix)):
+        stretch_guide(cli, source, destination, mapping,
                       lambda command: runner.call(command, work, name="stretch"))
+    reconcile_guides(locked_mix, locked["vocal"], locked["instrumental"], runner.check)
+    protect_guide_levels((tuple(raw.values()), tuple(locked.values())), runner.check)
     return raw, locked
 
 
@@ -322,8 +337,9 @@ def _run(source, options, runner, work, destination, emit):
         clips[stem] = clips_dir / path.name
         trim_audio(path, clips[stem], start, stop, check=runner.check)
     bass, tonal = transcribe(runner, profile, clips, work)
+    bass = recover_bass(bass, tonal, mix, grid.start_sec, runner.check)
     key = options["key"] or key_from_notes(bass, tonal)
-    chords, melody, progression = harmonic_parts(tonal, grid, key)
+    chords, melody, progression = harmonic_parts(tonal, grid, key, bass=bass)
     bass_notes, root = bass_part(bass, grid, key)
     hits = drum_hits(clips, percussion=_cached_percussion(stems["perc"], runner.ssd, start, stop))
     parts = {"bass_808": bass_notes, "chords": chords, "melody": melody, **drum_parts(hits, grid)}
@@ -331,7 +347,7 @@ def _run(source, options, runner, work, destination, emit):
     output = work / "publish"
     output.mkdir()
     midi = write_midi(output, grid, key, parts)
-    raw, locked = _guides(runner, grid, clips, work, output)
+    raw, locked = _guides(runner, grid, clips, mix, work, output)
     shots = extract_oneshots(clips, hits, output / "one_shots", runner.check)
     document = _manifest(source, options, grid, key, progression, midi, raw, locked, shots, hit, output, destination, root)
     name = "remake_manifest.json"
@@ -354,7 +370,7 @@ def run_remake(source, *, options=None, ssd=None, emit=lambda _: None, check_can
         ssd.path(Path(sys.executable).resolve(strict=True))
         ssd.path(Path(sys.prefix).resolve(strict=True))
     supervise_disk = managed if supervise_disk is None else supervise_disk
-    memory = StageMemory(RemakeError)
+    memory = stage_memory(RemakeError)
     with ssd.temporary_workspace(), (supervise(ssd) if supervise_disk else nullcontext()) as supervisor:
         def checkpoint():
             check_cancelled()
@@ -367,6 +383,11 @@ def run_remake(source, *, options=None, ssd=None, emit=lambda _: None, check_can
                 raise RemakeError("ssd_unavailable", str(exc)) from exc
             memory.check()
 
+        if daw_input_active(supervisor):
+            emit({"event": "progress", "stage": "daw_remake.waiting_for_recording", "progress": 0.0})
+            while daw_input_active(supervisor):
+                checkpoint()
+                sleep(0.15)
         emit({"event": "progress", "stage": "daw_remake.waiting_for_ssd", "progress": 0.0})
         with ssd.model_stage_lock(checkpoint):
             started = monotonic()
