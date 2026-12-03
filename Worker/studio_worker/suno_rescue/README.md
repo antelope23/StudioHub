@@ -6,16 +6,18 @@ The default is 32-bit floating point.
 
 | `mode` | Processing | Output |
 | --- | --- | --- |
-| `suno-spectral-rescue` (default) | BS-RoFormer Karaoke, BS-RoFormer DeReverb, optional DeEffect, Apollo Vocal, UniverSR | Stereo `vocals_lead.wav`, `vocals_backing.wav`, `instrumental.wav` |
+| `suno-spectral-rescue` (default) | BS-RoFormer Karaoke, BS-RoFormer DeReverb, optional DeEffect, Apollo Vocal, UniverSR | Stereo `lead_rescued.wav`, `backing_vocals.wav`, `instrumental.wav` |
 | `dry-lead-extract` | BS-RoFormer Karaoke, BS-RoFormer DeReverb, optional DeEffect | Mono `vocals_lead.wav` for Voice Lab |
 | `dry-rap-speech-rescue` | MossFormer2 SE 48K MLX, optional UniverSR | Mono `vocals.wav` |
 
 For a full mix, the first two modes isolate the full vocal bus with StudioHub's
 existing Viperx 1297 checkpoint before splitting lead from backing. The
-instrumental is the mix minus the vocal bus. The backing is the vocal bus minus
+instrumental is the original mix minus the vocal bus on the 48 kHz export grid. The backing is the vocal bus minus
 the Karaoke lead. Spectral Rescue applies restoration to the lead. Pass
 `source_is_vocals: true` for a pre-separated vocal track, yielding lead and
-backing in Spectral Rescue.
+backing in Spectral Rescue. The exporter measures 4× intersample peaks after
+resampling, then applies the same constant gain to all stems if a peak exceeds
+−1 dBTP. This preserves relative stem levels in both float and PCM exports.
 
 - Set `input_sr` to `24000` for De-Sand 12 kHz or `16000` for Heavy De-Sand 8 kHz.
   UniverSR synthesizes the upper band up to the 24 kHz Nyquist limit using
@@ -82,7 +84,9 @@ The V3 worker runs Apollo on MLX in FP32. It prefers a rights-holder-authorized
 Lew Vocal v2 checkpoint with both pinned files installed on the SSD. If those
 files are absent or fail verification, it uses the original Apollo checkpoint
 by JusperLee under CC BY-SA 4.0. V3 can run MossFormer2 and UniverSR through
-audio.cpp with bounded Metal windows. If the CLI fails or its WAV is invalid,
+audio.cpp with bounded Metal windows. Native UniverSR receives one 5.984-second
+window at a time (561 iSTFT hops at 48 kHz), with a 2-second Hann crossfade
+between predictions. A memory retry uses 4-second windows. If the CLI fails or its WAV is invalid,
 the worker emits a warning and restarts the entire model stage in Python.
 
 The worker clears caches from 7 GB of live combined physical footprint.

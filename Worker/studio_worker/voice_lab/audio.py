@@ -19,11 +19,11 @@ class Chunk:
 
 
 class ChunkPlan:
-    def __init__(self, sample_rate: int, frames: int, seconds: int = 10):
-        if type(seconds) is not int or not 4 <= seconds <= 15 or frames < 1:
-            raise ValueError("Use nonempty audio and a chunk length of 4–15 whole seconds.")
+    def __init__(self, sample_rate: int, frames: int, seconds: float = 10):
+        if not 4 <= seconds <= 15 or frames < 1:
+            raise ValueError("Use nonempty audio and a chunk length of 4–15 seconds.")
         self.frames = frames
-        self.size = sample_rate * seconds
+        self.size = round(sample_rate * seconds)
         self.overlap = sample_rate * OVERLAP_SECONDS
         step = self.size - self.overlap
         last = max(0, (frames - self.size + step - 1) // step) * step
@@ -34,7 +34,7 @@ class ChunkPlan:
         block = samples[chunk.start:chunk.start + chunk.valid]
         return np.pad(block, (0, self.size - chunk.valid)).astype(np.float32, copy=False)
 
-    def join(self, rendered) -> np.ndarray:
+    def join(self, rendered, *, independent_voices=False) -> np.ndarray:
         output = np.empty(self.frames, dtype=np.float32)
         ramp = hann_in(self.overlap)
         for chunk, block in zip(self.chunks, rendered, strict=True):
@@ -43,13 +43,39 @@ class ChunkPlan:
             overlap = self.overlap if chunk.start else 0
             if overlap:
                 old = output[chunk.start:chunk.start + overlap]
-                old += ramp * (block[:overlap] - old)
+                if independent_voices:
+                    block = _splice_voice(old, block)
+                else:
+                    old += ramp * (block[:overlap] - old)
             output[chunk.start + overlap:chunk.start + chunk.valid] = block[overlap:chunk.valid]
         return output
 
 
 def hann_in(frames: int) -> np.ndarray:
     return np.square(np.sin(np.linspace(0, np.pi / 2, frames, dtype=np.float32)))
+
+
+def _splice_voice(old, block):
+    # Each diffusion chunk starts with an independent excitation phase. Use the
+    # middle second as context and crossfade for 40 ms at the closest waveform.
+    # All comparisons use the same timeline; consonants stay on their original grid.
+    width = max(1, len(old) // 50)
+    start = len(old) // 4
+    stop = start + (len(old) // (2 * width)) * width
+    left = old[start:stop].reshape(-1, width)
+    right = block[start:stop].reshape(-1, width)
+    energy = np.sum(left * left + right * right, axis=1)
+    dot = np.einsum("ij,ij->i", left, right)
+    inverted = 2 * dot < -.7 * energy
+    mismatch = energy - 2 * np.where(inverted, -dot, dot)
+    index = int(np.argmin(mismatch))
+    if inverted[index]:
+        block = -block
+    begin = start + index * width
+    end = begin + width
+    old[begin:end] += hann_in(width) * (block[begin:end] - old[begin:end])
+    old[end:] = block[end:len(old)]
+    return block
 
 
 def resample(audio: np.ndarray, in_rate: int, out_rate: int) -> np.ndarray:
@@ -75,6 +101,17 @@ def write_wav(path, samples, rate=SAMPLE_RATE):
         raise ValueError(f"Cannot write empty or non-finite audio: {path}")
     sf.write(path, samples, rate, format="WAV", subtype="FLOAT")
     return path
+
+
+def export_headroom(samples):
+    from ..audio import BLOCK_FRAMES
+    from ..suno_rescue.audio import true_peak_amplitude
+
+    peak = true_peak_amplitude(samples[i:i + BLOCK_FRAMES] for i in range(0, len(samples), BLOCK_FRAMES))
+    ceiling = 10 ** (-1 / 20)
+    if peak > ceiling:
+        return samples * np.float32(ceiling / peak)
+    return samples
 
 
 def highpass(samples, frequency, order=2):

@@ -52,6 +52,14 @@ The Release 3 router and dependency setup are part of T3.8.
 - Each dry voice is a mono IEEE float32 WAV at 48 kHz, named `voice_01.wav`
   onward, starting at frame zero. `voice_layers.json` maps parts such as
   `bass_drone` and `descant_R` to their files, pan and levels.
+- Dry tracks and the final bus use a −1 dBTP ceiling after time warping and
+  optional processing. Excess peaks attenuate the whole export with one gain
+  across channels. The meter checks sample peaks and 4× interpolated peaks.
+- Register matching chooses an octave for each continuous voiced phrase.
+  SoulX uses its trained 20-cent F0 categories and pads the Whisper log-mel
+  features with zeros. Where separately synthesized chunks overlap, the
+  worker selects a 40 ms Hann crossfade on the shared timeline and corrects
+  opposing polarity at the splice.
 - `render_mix` adds `voice_mix.wav`. It defaults to true for a single voice
   or when post-processing is requested. Choir mixes use backing de-essing,
   a 220 Hz side high-pass and a phase check above +0.5. `apply_studio_post_dsp`
@@ -132,8 +140,8 @@ also coordinates with the Release 2 lock. On MPS the child sets a positive
 allocator cap before loading weights and runs Torch stages with autocast off.
 The parent checks full process footprint. SoulX and Seed-VC can render single
 leads through the SSD `audio-cli`. Choir and Pitch Editor use the split Python
-stages to apply each exact F0 curve. UniverSR uses hop-aligned native windows
-of roughly six seconds. A failed native stage emits a warning and restarts
+stages to apply each part’s F0 curve. Native UniverSR runs once per 5.984 s
+window with a two-second Hann overlap. A failed native stage emits a warning and restarts
 through Python. [AudioCPP UniverSR](https://github.com/0xShug0/audio.cpp/blob/main/docs/models/universr.md)
 [AudioCPP SoulX](https://github.com/0xShug0/audio.cpp/blob/main/docs/models/soulx_singer.md)
 

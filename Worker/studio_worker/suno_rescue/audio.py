@@ -6,12 +6,13 @@ import time
 import numpy as np
 import soundfile as sf
 from scipy.fft import irfft, next_fast_len, rfft
-from scipy.signal import resample_poly
+from scipy.signal import firwin, resample_poly
 
 from ..audio import BLOCK_FRAMES
 
 
 STUDIO_RATE = 48_000
+NATIVE_UNIVERSR_FRAMES = 561 * 512  # 5.984 s, exactly 561 native iSTFT hops.
 
 
 def transcode(source, destination, rate, channels, *, subtype="FLOAT", check=lambda: None):
@@ -77,6 +78,83 @@ def _decode(source, output, check):
                 _write(output, _remix(converted.to_ndarray().T, output.channels))
 
 
+def align_export(path, frames):
+    """Resolve the one/two rounding samples introduced by 44.1/48 kHz SRC."""
+    with sf.SoundFile(path, "r+") as wav:
+        delta = frames - wav.frames
+        if abs(delta) > 2:
+            raise ValueError(f"{path} differs from the original export grid by {delta} frames.")
+        if delta < 0:
+            wav.truncate(frames)
+        elif delta > 0:
+            wav.seek(0, 2)
+            wav.write(np.zeros((delta, wav.channels), dtype=np.float32))
+
+
+def instrumental_residual(mix, vocals, destination, check):
+    """Subtract the aligned 48 kHz vocal estimate from the full-band input."""
+    with sf.SoundFile(mix) as master, sf.SoundFile(vocals) as bus, sf.SoundFile(
+        destination, "w", samplerate=STUDIO_RATE, channels=2, subtype="FLOAT",
+    ) as out:
+        if master.frames != bus.frames or master.samplerate != STUDIO_RATE or bus.samplerate != STUDIO_RATE:
+            raise ValueError("Instrumental inputs must share the 48 kHz export grid.")
+        for block in master.blocks(blocksize=BLOCK_FRAMES, dtype="float32", always_2d=True):
+            check()
+            _write(out, block - bus.read(len(block), dtype="float32", always_2d=True))
+    return destination
+
+
+def true_peak_amplitude(blocks, check=lambda: None):
+    """Stream mono or frame-major audio through 4× Annex 2 and long sinc interpolators."""
+    from ..mix_matcher.dsp import _TP_FIR  # Same Annex 2 phases as the StudioHub meter.
+
+    sinc = 4 * firwin(257, 0.25, window=("kaiser", 10))
+    phases = (*_TP_FIR, *(sinc[i::4] for i in range(4)))
+    tail = max(map(len, phases)) - 1
+    history = None
+    peak = 0.0
+
+    def scan(block):
+        nonlocal history, peak
+        joined = np.concatenate((history, block))
+        for channel in joined.T:
+            for phase in phases:
+                filtered = np.convolve(channel, phase, mode="valid")
+                peak = max(peak, float(np.max(np.abs(filtered[-len(block):]))))
+        history = joined[-tail:].copy()
+
+    for block in blocks:
+        check()
+        if not len(block):
+            continue
+        block = np.asarray(block)
+        if block.ndim == 1:
+            block = block[:, None]
+        if history is None:
+            history = np.zeros((tail, block.shape[1]), dtype=block.dtype)
+        if not np.isfinite(block).all():
+            raise ValueError("Non-finite audio samples in true-peak measurement.")
+        peak = max(peak, float(np.max(np.abs(block))))
+        scan(block)
+    if history is not None:
+        scan(np.zeros_like(history))
+    return peak
+
+
+def export_peak(path, check):
+    with sf.SoundFile(path) as wav:
+        return true_peak_amplitude(wav.blocks(blocksize=BLOCK_FRAMES, dtype="float32", always_2d=True), check)
+
+
+def write_export(source, destination, gain, subtype, check):
+    with sf.SoundFile(source) as wav, sf.SoundFile(
+        destination, "w", samplerate=wav.samplerate, channels=wav.channels, subtype=subtype,
+    ) as out:
+        for block in wav.blocks(blocksize=BLOCK_FRAMES, dtype="float32", always_2d=True):
+            check()
+            _write(out, block * gain)
+
+
 def overlap_add(source, destination, seconds, overlap_seconds, predict, on_chunk):
     """Crossfade neighboring predictions with complementary half-Hann weights."""
     if not 4 <= seconds <= 15 or overlap_seconds not in (2, 4) or 2 * overlap_seconds > seconds:
@@ -84,7 +162,7 @@ def overlap_add(source, destination, seconds, overlap_seconds, predict, on_chunk
     with sf.SoundFile(source) as wav, sf.SoundFile(
         destination, "w", samplerate=wav.samplerate, channels=wav.channels, subtype="FLOAT",
     ) as output:
-        window_frames = seconds * wav.samplerate
+        window_frames = round(seconds * wav.samplerate)
         overlap = overlap_seconds * wav.samplerate
         hop = window_frames - overlap
         total = 1 + math.ceil(max(0, wav.frames - window_frames) / hop)

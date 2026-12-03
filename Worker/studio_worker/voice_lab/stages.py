@@ -12,14 +12,17 @@ import time
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+import numpy as np
 import soundfile as sf
 
 from ..release3.audio_cpp_bridge import NATIVE_FALLBACK, audio_cpp_bridge
 from ..release3.runtime import MODEL_MEMORY_CEILING, MPS_WATERMARKS, StageMemory
 from ..storage import SSD
+from ..suno_rescue.audio import NATIVE_UNIVERSR_FRAMES
 from . import bootstrap
+from .audio import ChunkPlan, SAMPLE_RATE, write_wav
 from .models import RVC, VoiceLabError, check_license, read_json, verify_provenance, verify_sha256
 
 
@@ -182,12 +185,14 @@ class Runtime:
         if model_id == "universr" and stage == "universr" and "audio_cpp" in backends and hasattr(self.ctx, "request"):
             try:
                 if self.prepare_native(model_id):
-                    for task in tasks:
+                    def enhance(source, output, seed):
                         audio_cpp_bridge(self.ctx, operation="super_resolution", model_id=model_id,
-                                         input_path=task["input"], output_path=task["output"],
-                                         request_options={"input_sample_rate": 24_000, "seed": task["seed"]},
-                                         on_progress=lambda _: None)
-                        self.check_native_wav(task)
+                                         input_path=source, output_path=output,
+                                         request_options={"input_sample_rate": 24_000, "seed": seed,
+                                                          "audio_chunk_duration_sec": 0}, on_progress=lambda _: None)
+
+                    for task in tasks:
+                        self._native_universr(task, enhance)
                     return
             except Exception as error:
                 self.fallback_native(model_id, error)
@@ -310,19 +315,53 @@ class Runtime:
     def _run_audio_cpp(self, profile, tasks):
         if profile.model_id != "universr" or profile.stage != "universr" or not {"executable", "weights"} <= profile.files.keys():
             raise VoiceLabError("unsupported_backend", "The audio.cpp profile must provide the FP32 UniverSR GGUF.")
-        for task in tasks:
-            input_path, output_path = task["input"], task["output"]
+
+        def enhance(input_path, output_path, seed):
             command = [profile.files["executable"], "--task", "s2s", "--family", "universr",
                        "--model", profile.files["weights"], "--backend", "metal", "--audio", input_path,
                        "--out", output_path, "--out-format", "float32", "--session-option", "universr.weight_type=f32",
-                       "--request-option", "input_sample_rate=24000", "--request-option", "audio_chunk_duration_sec=5.98401",
-                       "--request-option", f"seed={task['seed']}"]
+                       "--request-option", "input_sample_rate=24000", "--request-option", "audio_chunk_duration_sec=0",
+                       "--request-option", f"seed={seed}"]
             status = self.command(command, output_path.parent, model_stage=True)
             if status:
                 message = f"audio-cli UniverSR exited with status {status}. Using Python."
                 self.warning(NATIVE_FALLBACK, message)
                 raise VoiceLabError(NATIVE_FALLBACK, message)
-            self.check_native_wav(task)
+
+        for task in tasks:
+            self._native_universr(task, enhance)
+
+    def _native_universr(self, task, enhance):
+        """One inference per window. audio.cpp concatenates its internal segments without a crossfade."""
+        audio, rate = sf.read(self.volume.path(task["input"]), dtype="float32")
+        if rate != 24_000 or audio.ndim != 1 or task["output_rate"] != SAMPLE_RATE or task["frames"] != 2 * len(audio):
+            raise VoiceLabError("stage_failed", "UniverSR requires a mono 24 kHz input and a matching 48 kHz timeline.")
+        duration = NATIVE_UNIVERSR_FRAMES / SAMPLE_RATE
+        plan = ChunkPlan(SAMPLE_RATE, task["frames"], duration)
+        with TemporaryDirectory(prefix="universr-", dir=task["output"].parent) as scratch:
+            source = Path(scratch) / "input.wav"
+            output = Path(scratch) / "output.wav"
+
+            def blocks():
+                for index, chunk in enumerate(plan.chunks):
+                    self.checkpoint()
+                    start = chunk.start // 2
+                    x = audio[start:start + chunk.valid // 2]
+                    # The output iSTFT rounds down to a 512-frame hop. Pad only
+                    # this model call, then discard the padding on the project grid.
+                    x = np.pad(x, (0, (-len(x)) % 256))
+                    write_wav(source, x, rate)
+                    output.unlink(missing_ok=True)
+                    enhance(source, output, (task["seed"] + index) % 2**32)
+                    self.check_native_wav({"output": output, "output_rate": SAMPLE_RATE, "frames": len(x) * 2})
+                    y, _ = sf.read(output, dtype="float32")
+                    if not np.isfinite(y).all():
+                        message = "UniverSR returned non-finite samples."
+                        self.warning(NATIVE_FALLBACK, message)
+                        raise VoiceLabError(NATIVE_FALLBACK, message)
+                    yield np.pad(y[:chunk.valid], (0, plan.size - chunk.valid))
+
+            write_wav(task["output"], plan.join(blocks()))
 
     def _environment(self, directory):
         env = os.environ.copy()

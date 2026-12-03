@@ -148,7 +148,7 @@ def universr_channel(model, channel, input_sr):
     padded = np.pad(channel, (0, (-len(channel)) % alignment))
     low_rate = limit_bandwidth(padded, input_sr)
     enhanced = model.enhance(low_rate, input_sr=input_sr, target_sr=STUDIO_RATE,
-                             ode_method="midpoint", ode_steps=4, guidance_scale=1.5)
+                             ode_method="midpoint", ode_steps=4, guidance_scale=1.5, seed=42)
     return enhanced.cpu().numpy().reshape(-1)[:len(channel)]
 
 

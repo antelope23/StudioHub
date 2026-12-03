@@ -11,7 +11,7 @@ import soundfile as sf
 
 from ..release3.audio_cpp_bridge import audio_cpp_bridge
 from ..release3.contracts import V3Artifact
-from .audio import (SAMPLE_RATE, ChunkPlan, has_reverb_tail, normalize, phase_correlation,
+from .audio import (SAMPLE_RATE, ChunkPlan, export_headroom, has_reverb_tail, normalize, phase_correlation,
                     pre_filter, read_mono, resample, stereo_bus, studio_post_dsp, write_wav)
 from .choir import ChoirPart, articulation, choir_parts, layer_f0, parse_chords, parse_key
 from .bootstrap import SOULX
@@ -314,7 +314,8 @@ class RenderStages:
                              "frames": SAMPLE_RATE * self.seconds})
         blocks = (self._batch(voice.model, "universr", enhanced, {}, directory, ".wav")
                   if "universr" in voice.model.stages else [item["input"] for item in enhanced])
-        return ChunkPlan(SAMPLE_RATE, len(source), self.seconds).join(read_mono(block) for block in blocks)
+        plan = ChunkPlan(SAMPLE_RATE, len(source), self.seconds)
+        return plan.join((read_mono(block) for block in blocks), independent_voices=True)
 
     def convert(self, voice, source, pitch, references, directory, random_seed, adapted):
         model = voice.model
@@ -371,7 +372,7 @@ class RenderStages:
                 self.runtime.check_wav(wav, model.output_rate_hz, model.output_rate_hz * self.seconds, channels=1)
                 yield read_mono(wav)
 
-        return ChunkPlan(SAMPLE_RATE, len(source), self.seconds).join(collect())
+        return ChunkPlan(SAMPLE_RATE, len(source), self.seconds).join(collect(), independent_voices=True)
 
     def train(self, model):
         training = self.directory / "training"
@@ -467,6 +468,7 @@ def _render(request, runtime, options, directory, published):
             dry = render_warp(dry, warp, part.formant_st, layer_dir, runtime)
 
         name = f"voice_{index+1:02}.wav"
+        dry = export_headroom(dry)
         dry_path = write_wav((export if options.export_dry else layer_dir) / name, dry)
         if options.export_dry:
             files.append(("dry_voice", name, "audio/wav"))
@@ -492,7 +494,7 @@ def _render(request, runtime, options, directory, published):
             mix = render_preset(mix, options.post_preset, export.parent, runtime)
         if mix.ndim == 2:
             metadata["phase_correlation"] = phase_correlation(mix)
-        write_wav(export / "voice_mix.wav", mix)
+        write_wav(export / "voice_mix.wav", export_headroom(mix))
         files.append(("voice_mix", "voice_mix.wav", "audio/wav"))
     if options.export_dry:
         (export / "voice_layers.json").write_text(json.dumps(metadata, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
